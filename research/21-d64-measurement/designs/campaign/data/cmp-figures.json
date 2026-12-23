@@ -1,0 +1,171 @@
+[
+ {
+  "id": "CMP-F2",
+  "type": "bars",
+  "dataset": "cmp_spend",
+  "title": "Spend by phase in the lab's accounting",
+  "headline": "$57.03 of the runs' $274.44 (21%) is Salad billing time that was assumed, never read",
+  "reads": "Each bar is one phase's spend in the lab's accounting, and the last bar all 117 runs, split into machine time and the billing assumed after each machine was deleted.",
+  "why": "Conclusion 5: if Salad bills no tail the runs cost $217.41, and if it bills twice the assumed tail $331.47, so one Salad invoice settles the true spend.",
+  "caption": "Tails: Salad 1,860 s, Vast 600 s, RunPod 300 s per machine, assumed.",
+  "source": "Data: every run's manifest and fleet record (machines, $/h, rented time), summed by phase.",
+  "orientation": "h",
+  "x": {
+   "col": "usd",
+   "label": "Spend in the lab's accounting",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0,
+   "max": 300
+  },
+  "y": {
+   "col": "phase",
+   "label": "Phase"
+  },
+  "roles": {
+   "label": "phase",
+   "value": "usd",
+   "stack": "component"
+  },
+  "filter": null,
+  "labels": {
+   "Phase 1": "1. Proof of concept",
+   "Phase 2": "2. Vendors, kernels, hardware",
+   "Phase 3": "3. Slow D=56 endings",
+   "Phase 4": "4. D=64 measurement",
+   "All runs": "All 117 runs"
+  },
+  "colors": {
+   "Machine time": 6,
+   "Assumed Salad tail": 4,
+   "Assumed Vast and RunPod tails": 5
+  },
+  "value_labels": false,
+  "column_labels": {
+   "phase": "Phase",
+   "component": "Component",
+   "usd": "USD"
+  },
+  "reference": null,
+  "callouts": [
+   {
+    "label": "Phase 1",
+    "side": "e",
+    "text": "$42.46 of a $100 cap"
+   },
+   {
+    "label": "Phase 2",
+    "side": "e",
+    "text": "$67.34 of $100"
+   },
+   {
+    "label": "Phase 3",
+    "side": "e",
+    "text": "$64.07 of $91"
+   },
+   {
+    "label": "Phase 4",
+    "side": "e",
+    "text": "$100.58 of $500"
+   },
+   {
+    "label": "All runs",
+    "series": "Assumed Salad tail",
+    "side": "n",
+    "text": "Salad tails: $57.03 = 21% of $274.44"
+   }
+  ],
+  "facts": [
+   "cmp.cost.salad_tail",
+   "cmp.cost.runs",
+   "cmp.cost.salad_tail_share",
+   "cmp.cost.salad_tail_x0_runs",
+   "cmp.cost.salad_tail_x2_runs",
+   "cmp.cost.p1.runs",
+   "cmp.cost.p1.cap",
+   "cmp.cost.p2.runs",
+   "cmp.cost.p2.cap",
+   "cmp.cost.en.runs",
+   "cmp.cost.en.cap",
+   "d64.cost.total_ledger",
+   "cmp.cost.d64.cap",
+   "p2.salad_tail_s",
+   "p2.vast_tail_s",
+   "p2.runpod_tail_s",
+   "cmp.runs.total"
+  ]
+ },
+ {
+  "id": "CMP-F4",
+  "type": "bars",
+  "dataset": "cmp_cost_per_try",
+  "title": "Machine cost per try, every D=56 run and the D=64 main run",
+  "headline": "Salad-only runs cost $0.066–0.079 per 2^40 tries; the Vast-only run $0.194",
+  "reads": "Each bar is one run's machine time per 2^40 tries, coloured by the providers it rented: the phase-1 D=56 run P1-D56, the phase-2 D=56 runs D2, D4 and D5, the four pre-registered phase-3 runs E1–E4 (E2 the Vast-only control) and the D=64 main run.",
+  "why": "Conclusion 4: these runs differ in cards as well as providers, so the provider's own share is read on one card in the D=64 main run, where Vast cost 1.89 times Salad while searching.",
+  "caption": "Machine time = billed $/h × rented time, over tries searched (partly estimated) in phases 1–2 and measured stat-line tries in phases 3–4; one run per bar, no interval. The phase-3 Salad runs added RTX 5090s to D5's card mix; E2 rented RTX 5080s only.",
+  "source": "Data: each run's fleet record (machines, $/h, rented time) and its tries searched or counted in stat lines.",
+  "orientation": "h",
+  "x": {
+   "col": "usd_per_2p40",
+   "label": "Machine time per 2^40 tries",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0,
+   "max": 0.25,
+   "decimals": 3
+  },
+  "y": {
+   "col": "run",
+   "label": "Run, in time order"
+  },
+  "roles": {
+   "label": "run",
+   "value": "usd_per_2p40",
+   "series": "vendor_mix"
+  },
+  "filter": [
+   {
+    "col": "basis",
+    "eq": "Machine time"
+   }
+  ],
+  "colors": {
+   "Salad only": 1,
+   "Vast only": 2,
+   "Salad and Vast": 5
+  },
+  "column_labels": {
+   "run": "Run",
+   "vendor_mix": "Providers rented",
+   "phase": "Phase",
+   "usd_per_2p40": "$ per 2^40 tries, machine time",
+   "basis": "Basis"
+  },
+  "reference": null,
+  "callouts": [
+   {
+    "label": "D=64 main run",
+    "side": "ne",
+    "dx": 6,
+    "dy": -24,
+    "width": 120,
+    "text": "$34.59 of its $57.73 on Vast"
+   }
+  ],
+  "facts": [
+   "cmp.cpt.d5.machine",
+   "cmp.cpt.d4.machine",
+   "cmp.cpt.e2.machine",
+   "d64.b5.vast_over_salad.intask",
+   "cmp.cpt.block5.machine",
+   "d64.cost.block5.vast",
+   "d64.cost.block5.ledger_delta",
+   "p1.d56.rented_vast",
+   "p1.d56.rented_salad",
+   "p2.d2.rented_salad",
+   "p2.d2.rented_vast",
+   "d64.cost.block5.salad"
+  ]
+ }
+]

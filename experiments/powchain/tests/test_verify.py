@@ -648,3 +648,53 @@ def test_verify_checks_solved_matches_like_matches(tmp_path, monkeypatch):
 def test_the_tasks_solved_matches_cap_is_the_verifiers_cap():
     """A task that lists more than the verifier accepts would fail verification (a strike)."""
     assert powchain.MAX_SOLVED_MATCHES == verify.MAX_MATCHES
+
+
+# ---- measure mode ------------------------------------------------------------------------------
+
+MEAS = [*ROT, "mode=measure"]
+
+
+def test_verify_accepts_measure_result_and_rejects_forged_match(tmp_path, monkeypatch):
+    d = run_rotate_task(tmp_path, monkeypatch, tmp_path / "meas", MEAS)
+    res = load(d)
+    assert res["mode"] == "measure" and res["v_mode"] == "rotate" and res["matches"]
+    assert "solved_matches" not in res
+    assert verify.check(d) is True
+    m0 = res["matches"][0]
+    other = next(k for k in range(1, 7)
+                 if derive.low(derive.key(0, m0["group"], k) ^ int(m0["digest"], 16), 4))
+    cases = {
+        "match digest": lambda r: r["matches"][0].update(digest=flip(m0["digest"])),
+        "match b": lambda r: r["matches"][0].update(b=m0["b"] + 1),
+        "match epoch": lambda r: r["matches"][0].update(epoch=m0["epoch"] + 1),
+        "match key": lambda r: r["matches"][0].update(key=other),
+        "forged extra claim": lambda r: r["matches"].append(
+            {**m0, "b": m0["b"] + 1, "digest": flip(m0["digest"])}),
+        "match repeated": lambda r: r["matches"].append(dict(m0)),
+        "unknown mode": lambda r: r.update(mode="spin"),
+        "mode not a string": lambda r: r.update(mode=1),
+        "measure in chain mode": lambda r: r.update(v_mode="chain"),
+        "measure without v_mode": lambda r: r.pop("v_mode"),
+        "solved_matches in a measure result": lambda r: r.update(solved_matches=[]),
+    }
+    for k, (name, fn) in enumerate(cases.items()):
+        assert tampered(d, tmp_path / f"m{k}", fn) is False, name
+    # held to its assignment: a measure result answers a measure task only, and back
+    rot = run_rotate_task(tmp_path, monkeypatch, tmp_path / "rot")
+    tasks = lambda over: [{"task_id": "t", "overrides": over, "seed": 0}]  # noqa: E731
+    keys = ["measure_target_matches=9", "measure_max_s=600", "measure_max_tries=0"]
+    assert verify.check_result(res, tasks(MEAS), "t") is True
+    assert verify.check_result(res, tasks([*MEAS, *keys]), "t") is True  # the referee's keys
+    assert verify.check_result(res, tasks(ROT), "t") is False
+    assert verify.check_result(res, tasks([*ROT, "mode=search"]), "t") is False
+    assert verify.check_result(load(rot), tasks(MEAS), "t") is False
+    assert verify.check_result(load(rot), tasks([*ROT, "mode=search", *keys]), "t") is True
+    # a dropped mode reads as a search result: self-consistent, but not the measure task's
+    plain = {k: v for k, v in res.items() if k != "mode"}
+    assert verify.check_result(plain) is True
+    assert verify.check_result(plain, tasks(MEAS), "t") is False
+
+
+def test_verify_defaults_carry_the_mode():
+    assert verify.DEFAULTS["mode"] == powchain.DEFAULTS["mode"] == "search"

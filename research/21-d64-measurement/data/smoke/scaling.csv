@@ -1,0 +1,16 @@
+label,run,card,vendors,machines,quantity,value,ci_lo,ci_hi,n,unit,kind,method,note,reason
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,machines_alive,3,,,3,machines,measured,median over steady minutes of machines ready and not ended,,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,log2_aggregate_tries_per_s,30.9796804788,,,3,2^x tries/s,derived,"median over steady minutes of the tries received in the minute from the machines alive all through it, / 60 s",,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,log2_single_machine_tries_per_s,29.3689727436,,,,2^x tries/s,estimated,the run's main card and vendor (RTX 5080 · salad); single-machine rate per card and vendor: RTX 5080 · salad: this run's median machine,,"no one-machine run of RTX 5080 · salad · K=2^21.99 · D=52 among the inputs: this run's median machine stands in, so this is not a measured scaling efficiency"
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,efficiency,1.01800541434,,,3,fraction,estimated,median over steady minutes of aggregate / the sum over the machines alive of their card's single-machine rate (= n x single for one card); single-machine rate per card and vendor: RTX 5080 · salad: this run's median machine,,"no one-machine run of RTX 5080 · salad · K=2^21.99 · D=52 among the inputs: this run's median machine stands in, so this is not a measured scaling efficiency"
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,up_s_p50,1.77850008011,,,82,s,measured,"p50 of the referee call minus the worker's read of the line, each message once",,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,up_s_p95,3.52860002518,,,82,s,measured,"p95 of the referee call minus the worker's read of the line, each message once",,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,down_s_p50,3.0445,,,176,s,measured,p50 of a version's publish to a worker writing it (seen lines),,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,down_s_p95,4.2595,,,176,s,measured,p95 of a version's publish to a worker writing it (seen lines),,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,pass_s_p50,0.299,,,643,s,measured,the lab's own median (manifest fleet.live.pass_s),,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,pass_s_p95,,,,,s,missing,,the lab keeps only the median and max of live pass durations (manifest fleet.live.pass_s); fleet_loop.log carries none,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,pass_s_max,5.006,,,,s,measured,the lab's own max (manifest fleet.live.pass_s),,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,tick_s_p50_scheduled,8.5805,,,46,s,measured,p50 of the scheduled ticks' s= in fleet_loop.log's [tick] lines,,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,tick_s_p95_scheduled,13.60175,,,46,s,measured,p95 of the scheduled ticks' s= in fleet_loop.log's [tick] lines,,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,tick_s_p50_handoff,2.217,,,5,s,measured,p50 of the handoff ticks' s= in fleet_loop.log's [tick] lines,,
+smoke,20261222-194103-4879c1,RTX 5080,salad,3,tick_s_p95_handoff,3.2654,,,5,s,measured,p95 of the handoff ticks' s= in fleet_loop.log's [tick] lines,,

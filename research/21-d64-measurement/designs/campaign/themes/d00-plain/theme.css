@@ -1,0 +1,121 @@
+/* d00-plain: the reference theme. A plain, readable serif document with no genre. */
+:root { color-scheme: light dark; }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+:root {
+  --bg: light-dark(#ffffff, #161616);
+  --ink: light-dark(#1b1b1b, #e6e5e1);
+  --ink-2: light-dark(#5a5a5a, #a8a7a2);
+  --rule: light-dark(#1b1b1b, #cfcec9);
+  --hair: light-dark(#d6d6d6, #3a3a3a);
+  --c-bg: var(--bg);
+  --c-ink: var(--ink);
+  --c-ink-2: var(--ink-2);
+  --c-font: "Source Serif 4", Georgia, "Times New Roman", serif;
+  /* one muted accent for expected, ink for observed */
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (plum), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#2c6fae, #579adc);
+  --series-2: light-dark(#b65e07, #c1681c);
+  --series-3: light-dark(#51a371, #5dae7c);
+  --series-4: light-dark(#83346d, #b15d97);
+  --series-5: light-dark(#8f8f8f, #8a8a8a);
+  --series-6: light-dark(#333333, #d6d5d0);
+  --series-7: light-dark(#707070, #a0a0a0);
+  --series-8: light-dark(#c2273d, #ec6a78);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
+}
+html { background: var(--bg); }
+body { margin: 0; padding: 0 16px; background: var(--bg); color: var(--ink);
+  font-family: "Source Serif 4", Georgia, "Times New Roman", serif; font-size: 17px; line-height: 1.55;
+  font-variant-numeric: lining-nums; -webkit-text-size-adjust: 100%; }
+.page { max-width: 44rem; margin: 0 auto; padding: 2.5rem 0 4rem; min-width: 0; }
+a { color: inherit; text-decoration-color: var(--ink-2); text-underline-offset: 2px; }
+code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: max(12px, .86em); overflow-wrap: anywhere; }
+p, li { overflow-wrap: break-word; }
+sup, sub { font-size: max(12px, .72em); line-height: 0; }
+
+/* title block */
+.c-titleblock { margin-bottom: 2rem; border-bottom: 1px solid var(--hair); padding-bottom: 1.2rem; }
+.c-doc-title { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .4rem; font-weight: 600; }
+.c-doc-subtitle { font-size: 1.1rem; color: var(--ink-2); margin: 0 0 1rem; }
+.c-doc-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .15rem 1rem; margin: 0; font-size: .95rem; }
+.c-doc-meta-row { display: contents; }
+.c-doc-meta dt { color: var(--ink-2); }
+.c-doc-meta dd { margin: 0; }
+
+/* contents */
+.toc-wrap { margin: 0 0 2rem; font-size: .95rem; }
+.toc-wrap > summary { cursor: pointer; font-weight: 600; }
+.c-toc ol { list-style: none; padding-left: 0; margin: .3rem 0; }
+.c-toc .c-toc-sub { padding-left: 1.6rem; }
+.c-toc a { text-decoration: none; }
+.c-toc .c-secnum { display: inline-block; min-width: 2.2rem; color: var(--ink-2); }
+
+/* headings */
+.c-h { line-height: 1.25; font-weight: 600; }
+h1.c-h { font-size: 1.55rem; margin: 2.8rem 0 .8rem; padding-top: .6rem; border-top: 1px solid var(--rule); }
+h2.c-h { font-size: 1.22rem; margin: 2rem 0 .5rem; }
+h3.c-h { font-size: 1.05rem; margin: 1.5rem 0 .4rem; }
+.c-h .c-secnum { margin-right: .45em; }
+.c-finding { margin: 0 0 1rem; padding-left: .8rem; border-left: 2px solid var(--ink); font-style: italic; }
+
+/* prose */
+p { margin: 0 0 .9rem; }
+.c-list { padding-left: 1.3rem; margin: 0 0 1rem; }
+.c-list li { margin: .25rem 0; }
+.c-note { margin: 1rem 0; padding: .1rem 0 .1rem 1rem; border-left: 1px solid var(--hair); color: var(--ink-2); }
+
+/* tables */
+.c-tablefig { margin: 1.6rem 0; }
+.c-tab-caption { font-size: .92rem; margin: 0 0 .4rem; }
+.c-tab-label { font-weight: 600; }
+.c-tab-label::after { content: "."; }
+.c-tab-source, .c-fig-source { font-size: .85rem; color: var(--ink-2); margin: .35rem 0 0; }
+.c-table { font-size: .86rem; line-height: 1.35; margin: 0; }
+.c-table thead th { border-top: 1.2px solid var(--rule); border-bottom: .7px solid var(--rule); font-weight: 600; vertical-align: bottom; }
+.c-table tbody tr:last-child td { border-bottom: 1.2px solid var(--rule); }
+.c-table th, .c-table td { padding: .28rem .55rem; }
+.c-table th:first-child, .c-table td:first-child { padding-left: 0; }
+
+/* figures */
+.c-figure { margin: 2rem 0; }
+/* the finding (headline) leads the figure; the label and short title are the quiet line under it */
+.c-fig-head { margin: 0 0 .5rem; display: flex; flex-direction: column; }
+.c-fig-headline { order: 1; margin: 0; color: var(--ink); font-weight: 600; font-size: 1.12rem; line-height: 1.3; }
+.c-fig-title { order: 2; margin: .2rem 0 0; font-weight: 400; font-size: .9rem; color: var(--ink-2); }
+.c-fig-label-head { display: inline; }
+.c-fig-label-head::after { content: "."; }
+.c-fig-label-cap { display: none; }
+.c-fig-caption { font-size: .9rem; margin: .6rem 0 0; color: var(--ink); }
+.c-data { font-size: .85rem; }
+
+/* equations */
+.c-eq { margin: 1rem 0; }
+.c-eq-num { color: var(--ink-2); }
+
+/* key figures */
+.c-keyfigures { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: .5rem 0; }
+.c-keyfigures .c-kf { padding: .2rem 0; }
+.c-keyfigures .c-kf-value { font-weight: 600; text-align: right; }
+
+/* footnotes */
+.c-footnotes { margin-top: 3rem; border-top: 1px solid var(--hair); font-size: .9rem; }
+.c-fn-ref a { text-decoration: none; }
+
+@media (max-width: 520px) {
+  body { font-size: 16.5px; }
+  .page { padding-top: 1.5rem; }
+  .c-doc-title { font-size: 1.55rem; }
+  h1.c-h { font-size: 1.35rem; }
+}
+
+/* reading aids: title -> what it shows -> chart -> why it matters */
+.c-fig-reads, .c-fig-why { font-size: .95rem; line-height: 1.5; color: var(--ink); }
+.c-fig-reads { margin: .3rem 0 .6rem; }
+.c-fig-why { margin: .55rem 0 .2rem; }

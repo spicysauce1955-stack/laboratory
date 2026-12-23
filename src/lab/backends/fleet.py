@@ -194,14 +194,21 @@ def _vast_client() -> Any:
 def _vast_fleet(
     *, deadline: float | None = None, clock: Callable[[], float] = time.monotonic
 ) -> VastFleet:
-    """The Vast client for a read-path destroy round: every call bounded (see ``_vast_client``),
-    and none started or left running past ``deadline`` (on ``clock``). Builds the SDK client, so
-    it raises when there is none to build (no key, no ``vastai-sdk``); its caller guards it."""
-    from lab.fleet.vast import VastFleet
+    """The Vast client for a read-path destroy round (and the fleet watcher's): every call
+    bounded (see ``_vast_client``), none started or left running past ``deadline`` (on
+    ``clock``), and each made in a turn of the machine-wide pace file
+    (:class:`~lab.fleet.vast.PaceFile`), so it keeps Vast's 2 s from the fleet loops on this
+    machine too -- waiting for another process's turn no longer than the round has left.
+    Builds the SDK client, so it raises when there is none to build (no key, no
+    ``vastai-sdk``); its caller guards it."""
+    from lab.fleet.vast import PACE_LOCK_WAIT_S, PaceFile, VastFleet, vast_pace_path
 
+    wait = (PACE_LOCK_WAIT_S if deadline is None
+            else max(0.0, min(PACE_LOCK_WAIT_S, deadline - clock())))
     return VastFleet(
         BoundedClient(_vast_client(), _VAST_CALL_BOUND_S, deadline=deadline, clock=clock),
         min_interval_s=_VAST_MIN_INTERVAL_S, spacing=_read_path_spacing("vast"),
+        pace=PaceFile(vast_pace_path(), lock_wait_s=wait),
     )
 
 

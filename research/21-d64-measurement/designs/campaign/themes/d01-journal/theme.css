@@ -1,0 +1,276 @@
+/* d01-journal: a physics-journal preprint. One serif column (STIX Two Text), centred title
+   block, the summary set as the abstract, a contents list, numbered sections and equations,
+   booktabs tables captioned above ("TABLE IV."), framed figures with inward ticks captioned
+   below ("FIG. 7."), journal appendices. Dark theme: the same paper at night. */
+:root { color-scheme: light dark; }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+:root {
+  --bg: light-dark(#ffffff, #161616);
+  --ink: light-dark(#111111, #e4e3df);
+  --ink2: light-dark(#4a4a4a, #b4b3ae);
+  --rule: light-dark(#111111, #d9d8d3);
+  --hair: light-dark(#c9c9c9, #4a4a4a);
+  --exp: light-dark(#4d6c8e, #93aecd);
+  --band: light-dark(rgba(77, 108, 142, .19), rgba(147, 174, 205, .22));
+  --serif: "STIX Two Text", "STIX Two", "Times New Roman", Times, serif;
+  --col: 33rem;
+  --rh: 0px;
+
+  /* charts */
+  --c-bg: var(--bg);
+  --c-ink: var(--ink);
+  --c-ink-2: var(--ink2);
+  --c-grid: var(--hair);
+  --c-axis: var(--rule);
+  --c-rule: var(--rule);
+  --c-hover: light-dark(rgba(0, 0, 0, .045), rgba(255, 255, 255, .06));
+  --c-tip-bg: var(--bg);
+  --c-tip-border: var(--rule);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (brick red), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#2a669f, #5995d1);
+  --series-2: light-dark(#db8d42, #cd8134);
+  --series-3: light-dark(#39824c, #5ba46c);
+  --series-4: light-dark(#94221d, #b44238);
+  --series-5: light-dark(#8f8f8f, #8a8a8a);
+  --series-6: light-dark(#333333, #d6d5d0);
+  --series-7: light-dark(#707070, #a0a0a0);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
+  --c-ref: var(--ink2);
+  --c-font: var(--serif);
+  --c-font-size: 13px;
+  --c-tick-size: 12.5px;
+  --c-line-width: 1.5px;
+  --c-observed-width: 1.15px;
+  --c-hist: light-dark(#c4c4c4, #555555);
+  /* journal figure inks: blue, black, then muted print colours (shape and dash carry identity too) */
+}
+html { background: var(--bg); font-size: 17px; }
+body { margin: 0; padding: 0 16px; background: var(--bg); color: var(--ink);
+  font-family: var(--serif); font-size: 1rem; line-height: 1.48;
+  font-variant-numeric: lining-nums; font-kerning: normal; text-rendering: optimizeLegibility;
+  -webkit-hyphens: auto; hyphens: auto; -webkit-text-size-adjust: 100%; }
+.j-paper { max-width: var(--col); margin: 0 auto; padding: 3.4em 0 5em; display: flex; flex-direction: column; }
+.j-paper > * { min-width: 0; }
+.j-front { order: 1; }
+.j-contents { order: 2; }
+.j-matter { order: 3; }
+a { color: inherit; text-decoration-thickness: .06em; text-underline-offset: .14em; }
+a.c-xref, .c-toc a, .c-fn-ref a, .c-fn-back { text-decoration: none; }
+a.c-xref:hover, .c-toc a:hover { text-decoration: underline; }
+i, em { font-style: italic; }
+strong { font-weight: 700; }
+sup, sub { font-size: max(12px, .72em); line-height: 0; }
+code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: max(12px, .84em);
+  overflow-wrap: anywhere; -webkit-hyphens: none; hyphens: none; }
+/* the running head is fixed: anchors stop below it whether or not it is showing yet (--rh-h is
+   its measured height, set once by genre.js; --rh is 0 until it shows) */
+[id] { scroll-margin-top: calc(var(--rh-h, 2.3rem) + 1em); }
+::selection { background: light-dark(rgba(77, 108, 142, .22), rgba(147, 174, 205, .3)); }
+
+/* ------------------------------------------------------------ title block */
+.c-titleblock { text-align: center; margin: 0 0 2.2em; }
+.j-paper .c-titleblock p { text-align: center; }
+.c-doc-title { font-size: 1.5em; font-weight: 700; line-height: 1.25; margin: 0 0 .3em; -webkit-hyphens: manual; hyphens: manual; }
+.c-doc-subtitle { font-size: 1.04em; line-height: 1.35; margin: 0 auto .85em; max-width: 30em; -webkit-hyphens: manual; hyphens: manual; }
+.c-doc-authors { margin: 0; font-size: 1.02em; }
+.c-doc-date { margin: .35em 0 0; font-size: .9em; color: var(--ink2); }
+.c-doc-date::before { content: "(Dated: "; }
+.c-doc-date::after { content: ")"; }
+.c-doc-meta { display: block; margin: .25em auto 0; max-width: 30em; font-size: .9em; color: var(--ink2); line-height: 1.4; }
+.c-doc-meta-row { display: block; }
+.c-doc-meta dt { display: inline; }
+.c-doc-meta dt::after { content: ": "; }
+.c-doc-meta dd { display: inline; margin: 0; }
+.c-doc-abstract { margin: 1.8em auto 0; max-width: 29em; font-size: .9em; line-height: 1.45; text-align: justify; }
+.c-doc-abstract::before { content: "Abstract"; display: block; font-weight: 700; text-align: center; margin: 0 0 .45em; }
+.c-doc-abstract p { margin: 0; text-indent: 1.5em; }
+.c-doc-abstract p:first-child { text-indent: 0; }
+
+/* the summary is set as the abstract: centred head, narrower and smaller */
+.j-front > .c-section.c-level-1 > h1.c-h { text-align: center; font-size: 1em; margin: 0 0 .5em; padding: 0; text-indent: 0; }
+.j-front > .c-section.c-level-1 > :is(p, ol, ul) { max-width: 29em; margin-left: auto; margin-right: auto; font-size: .9em; line-height: 1.45; }
+.j-front > .c-section.c-level-1 > p { text-indent: 1.5em; }
+.j-front > .c-section.c-level-1 > h1 + p { text-indent: 0; }
+.j-front > .c-section.c-level-1 > :is(ol, ul) { padding-left: 1.7em; margin-top: .35em; margin-bottom: .35em; box-sizing: border-box; }
+.j-front > .c-section.c-level-1 > :is(ol, ul) + p { text-indent: 0; }
+.j-front > .c-section.c-level-1 > :is(ol, ul) li { margin: .28em 0; padding-left: .15em; }
+
+/* ------------------------------------------------------------ contents */
+.j-contents { margin: 2.4em 0 1.2em; font-size: .9em; line-height: 1.38; }
+.j-contents-h { font-size: 1em; font-weight: 700; text-align: center; margin: 0 0 .7em; }
+.c-toc ol { list-style: none; margin: 0; padding: 0; }
+.c-toc li { margin: 0; }
+.c-toc li[data-level="1"] { margin-top: .4em; }
+.c-toc li[data-level="1"]:first-child { margin-top: 0; }
+.c-toc a { display: block; padding-left: 2em; text-indent: -2em; -webkit-hyphens: manual; hyphens: manual; }
+.c-toc .c-secnum { display: inline-block; min-width: 2em; text-indent: 0; }
+.c-toc .c-toc-sub { padding-left: 2em; }
+.c-toc .c-toc-sub a { padding-left: 2.4em; text-indent: -2.4em; }
+.c-toc .c-toc-sub .c-secnum { min-width: 2.4em; }
+.c-toc li[data-level="1"] > a .c-title { font-variant-caps: small-caps; letter-spacing: .02em; }
+
+/* ------------------------------------------------------------ headings */
+.c-h { font-weight: 700; line-height: 1.3; -webkit-hyphens: manual; hyphens: manual; }
+.c-h .c-secnum { display: inline-block; text-indent: 0; }
+h1.c-h { font-size: 1.18em; margin: 2.3em 0 .65em; padding-left: 1.7em; text-indent: -1.7em; }
+h1.c-h .c-secnum { min-width: 1.7em; }
+h2.c-h { font-size: 1.02em; margin: 1.7em 0 .45em; padding-left: 2.5em; text-indent: -2.5em; }
+h2.c-h .c-secnum { min-width: 2.5em; }
+h3.c-h { font-size: 1em; font-weight: 400; font-style: italic; margin: 1.3em 0 .35em; padding-left: 3.1em; text-indent: -3.1em; }
+h3.c-h .c-secnum { min-width: 3.1em; font-style: normal; }
+h1.c-unnumbered, h2.c-unnumbered, h3.c-unnumbered { padding-left: 0; text-indent: 0; }
+.j-matter > .c-section.c-level-1:first-child > h1.c-h { margin-top: 1.4em; }
+
+/* appendices, as the journal sets them: "Appendix A: Title" at section rank */
+.c-appendix > h1.c-h.c-unnumbered { text-align: center; font-size: 1em; font-variant-caps: small-caps; letter-spacing: .04em; margin-top: 3.2em; }
+.c-appendix > h2.c-h { font-size: 1.18em; margin-top: 2.2em; padding-left: 0; text-indent: 0; }
+.c-appendix > h2.c-h .c-secnum { min-width: 0; }
+.c-appendix > h2.c-h .c-secnum::before { content: "Appendix "; }
+.c-appendix > h2.c-h .c-secnum::after { content: ":"; }
+.c-appendix h3.c-h { font-size: 1.02em; font-weight: 700; font-style: normal; padding-left: 2.5em; text-indent: -2.5em; }
+.c-appendix h3.c-h .c-secnum { min-width: 2.5em; }
+
+/* ------------------------------------------------------------ text */
+.j-paper p { margin: 0; text-align: justify; }
+.j-paper :is(p, li, dd, dt, figcaption, td, th, blockquote) { overflow-wrap: break-word; }
+.c-section > p { text-indent: 1.5em; }
+.c-section > p:first-child,
+.c-section > :is(.c-h, .c-finding, .c-eq) + p { text-indent: 0; }
+.c-finding { font-style: italic; margin: 0 0 .4em !important; text-indent: 0 !important; }
+.c-list { margin: .45em 0 .55em; padding-left: 1.6em; }
+.c-list li { margin: .18em 0; text-align: justify; }
+.c-list li > p { text-indent: 0; }
+.c-note { margin: .8em 1.5em; font-size: .92em; line-height: 1.42; }
+.c-note p { text-indent: 0; }
+.c-note p + p { text-indent: 1.5em; }
+.c-note .c-list li { text-align: left; }
+.c-pow { font-size: max(12px, .72em); }
+.c-math { -webkit-hyphens: none; hyphens: none; }
+
+/* displayed, numbered equations */
+.c-eq { display: grid; grid-template-columns: 2.4em minmax(0, 1fr) 2.4em; align-items: center; gap: 0; margin: .75em 0; }
+.c-eq-body { grid-column: 2; text-align: center; overflow-x: auto; overflow-y: hidden; padding: .1em 0; }
+.c-eq-num { grid-column: 3; text-align: right; color: var(--ink); }
+.c-eq .katex-display { margin: 0; }
+.c-eq .katex { font-size: 1.1em; }
+.c-math:not(.c-math-display) .katex { font-size: 1.04em; }
+/* an equation too wide for the column uses the margins where there are any (genre.js) */
+.c-eq.j-wide { --ew: max(100%, min(100vw - 32px, 50rem)); width: var(--ew); margin-left: calc((100% - var(--ew)) / 2); }
+.c-eq .c-math-display:not(.c-math-done) { font-style: italic; }
+
+/* ------------------------------------------------------------ tables: booktabs */
+.c-tablefig { --tw: max(100%, min(100vw - 32px, 56rem)); width: var(--tw); margin: 1.5em 0 1.6em calc((100% - var(--tw)) / 2); }
+.c-tab-caption { display: block; width: fit-content; max-width: min(100%, var(--col)); box-sizing: border-box;
+  margin: 0 auto .55em; font-size: .86em; line-height: 1.4; text-align: justify; }
+.c-tab-label { letter-spacing: .02em; text-transform: uppercase; }
+.c-tab-label::after { content: "."; }
+.j-paper .c-tab-source { width: min(100%, var(--col)); margin: .45em auto 0; font-size: .8em;
+  line-height: 1.38; color: var(--ink2); text-align: left !important; }
+.c-tablefig > .c-scroll { width: fit-content; max-width: 100%; margin: 0 auto; }
+.c-table { border-collapse: separate; border-spacing: 0; margin: 0 auto; font-size: .86em; line-height: 1.35;
+  font-variant-numeric: lining-nums tabular-nums; -webkit-hyphens: manual; hyphens: manual; }
+.c-table th, .c-table td { padding: .28em .7em; vertical-align: top; text-align: left; background: var(--bg); }
+.c-table th { font-weight: 400; padding-top: .45em; padding-bottom: .4em; vertical-align: bottom; }
+.c-table thead tr:first-child th { border-top: 1.3px solid var(--rule); }
+.c-table thead tr:last-child th { border-bottom: .7px solid var(--rule); }
+.c-table tbody tr:first-child td { padding-top: .45em; }
+.c-table tbody tr:last-child td { border-bottom: 1.3px solid var(--rule); padding-bottom: .45em; }
+.c-table th:first-child, .c-table td:first-child { padding-left: .15em; }
+.c-table th:last-child, .c-table td:last-child { padding-right: .15em; }
+.c-table .c-num { text-align: right; white-space: nowrap; }
+.c-table code { font-size: max(12px, .9em); }
+/* long tables: the head stays in view (genre.js marks tables that fit their column) */
+.c-tablefig > .c-scroll.j-long.j-fits { overflow: visible; }
+.c-tablefig > .c-scroll.j-long.j-fits thead th { position: sticky; top: var(--rh); z-index: 2; }
+.c-tablefig > .c-scroll.j-long:not(.j-fits) { max-height: 82vh; overflow: auto; }
+.c-tablefig > .c-scroll.j-long:not(.j-fits) thead th { position: sticky; top: 0; z-index: 2; }
+
+/* ------------------------------------------------------------ figures */
+.c-figure { margin: 1.7em 0 1.8em; }
+/* the finding leads the figure: one bold line above the chart; label and short title follow
+   in the caption below */
+.c-fig-head { display: block; margin: 0 0 .55em; }
+.c-fig-headline { margin: 0; font-weight: 700; font-size: 1.04em; line-height: 1.3; text-align: left; hyphens: manual; }
+.c-fig-caption { font-size: .86em; line-height: 1.4; text-align: justify; margin: .6em 0 0; }
+.c-fig-label-cap { letter-spacing: .02em; text-transform: uppercase; }
+.c-fig-label-cap::after { content: "."; }
+.j-stop::after { content: "."; }
+.j-paper .c-fig-source { font-size: .8em; line-height: 1.38; color: var(--ink2); margin: .3em 0 0; text-align: left !important; overflow-wrap: anywhere; }
+.c-data { margin: .35em 0 0; font-size: .8em; }
+.c-data > summary { color: var(--ink2); cursor: pointer; width: fit-content; }
+.c-data > summary:hover { color: var(--ink); }
+.c-data .c-scroll { margin-top: .4em; }
+.c-data .c-table { font-size: 1em; margin: 0; }
+.c-data .c-table thead th { position: sticky; top: 0; z-index: 2; }
+
+/* chart ink: black frame and ticks, black tick labels, no grid */
+.c-svg text { fill: var(--c-ink); }
+.c-svg .c-tick-label, .c-svg .c-axis-title, .c-svg .c-aux-title { fill: var(--c-ink); }
+.c-svg .c-frame, .c-svg .c-domain, .c-svg .c-tick, .c-svg .j-tick { stroke: var(--c-axis); stroke-width: .8; fill: none; }
+.c-svg .c-dot { stroke: var(--c-bg); stroke-width: 1.2; }
+.c-svg .c-direct-label, .c-svg .c-annot, .c-svg .c-ref-label, .c-svg .c-value-label, .c-svg .c-point-label { fill: var(--c-ink); }
+.c-svg .c-annot { font-style: italic; }
+.c-svg .c-ref { stroke: var(--ink2); stroke-width: .8; stroke-dasharray: 4 3; }
+.c-svg .c-facet-title { font-weight: 400; font-style: italic; }
+.c-svg .c-group-label { font-weight: 700; }
+.c-legend { color: var(--c-ink); font-size: 13px; justify-content: center; gap: 3px 16px; margin: 0 0 4px; }
+.c-tip { border-radius: 0; box-shadow: none; font-size: 13px; }
+
+/* ------------------------------------------------------------ key figures (booktabs) */
+.c-keyfigures { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.45fr) minmax(0, .85fr);
+  margin: 1em 0 1.3em; padding: .3em 0; border-top: 1.3px solid var(--rule); border-bottom: 1.3px solid var(--rule);
+  font-size: .86em; line-height: 1.35; font-variant-numeric: lining-nums tabular-nums; }
+.c-keyfigures .c-kf { display: contents; }
+.c-keyfigures .c-kf > * { padding: .22em .7em; margin: 0; }
+.c-keyfigures .c-kf-quantity { padding-left: .15em; }
+.c-keyfigures .c-kf-value { font-weight: 400; text-align: left; }
+.c-keyfigures .c-kf-basis { grid-column: auto; color: var(--ink2); font-size: 1em; font-style: italic; padding-right: .15em; }
+
+/* ------------------------------------------------------------ footnotes */
+.c-footnotes { margin-top: 2.4em; padding-top: .6em; font-size: .86em; line-height: 1.4; position: relative; }
+.c-footnotes::before { content: ""; position: absolute; top: 0; left: 0; width: 8em; border-top: .7px solid var(--rule); }
+.c-footnotes ol { padding-left: 1.6em; margin: 0; }
+.c-footnotes li { margin: .2em 0; text-align: justify; }
+.c-fn-ref { font-size: max(12px, .72em); }
+
+/* ------------------------------------------------------------ running head (genre.js) */
+.j-rh { position: fixed; top: 0; left: 0; right: 0; z-index: 30; background: var(--bg);
+  border-bottom: .7px solid var(--hair); font-size: 13px; line-height: 1.3; color: var(--ink2);
+  transform: translateY(-105%); transition: transform .18s ease-out; }
+.j-rh.j-on { transform: none; }
+.j-rh-in { max-width: var(--col); margin: 0 auto; padding: .5em 16px; display: flex; gap: 1.2em; justify-content: space-between; align-items: baseline; }
+.j-rh a { text-decoration: none; color: inherit; }
+.j-rh-title { flex: none; font-variant-caps: small-caps; letter-spacing: .04em; color: var(--ink); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.j-rh-sec { flex: 1 1 auto; min-width: 0; text-align: right; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.j-rh-sec .j-rh-num { font-style: normal; margin-right: .45em; }
+@media (prefers-reduced-motion: reduce) { .j-rh { transition: none; } }
+
+/* ------------------------------------------------------------ narrow screens */
+@media (max-width: 520px) {
+  html { font-size: 16.5px; }
+  .j-paper { padding-top: 2.2em; }
+  .j-paper p, .c-list li, .c-fig-caption, .c-tab-caption, .c-footnotes li, .c-doc-abstract { text-align: left; }
+  .j-front > .c-section.c-level-1 > :is(p, ol, ul) { max-width: none; }
+  .c-eq { grid-template-columns: 0 minmax(0, 1fr) 2.2em; }
+  .c-note { margin-left: 1em; margin-right: 0; }
+  .c-keyfigures { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+  .c-keyfigures .c-kf-basis { grid-column: 2; padding-top: 0; }
+  .j-rh-title { display: none; }
+  .j-rh-sec { text-align: left; }
+  h1.c-h { padding-left: 1.5em; text-indent: -1.5em; }
+  h1.c-h .c-secnum { min-width: 1.5em; }
+}
+
+/* reading aids: "what it shows" runs in after the caption's title; "why it matters" is the line
+   under the caption, set like it, with an italic run-in label */
+.c-fig-note-label { font-style: italic; font-weight: 400; }
+.j-cap-reads.j-stop::after { content: "."; }
+.c-figure > .c-fig-why { font-size: .86em; line-height: 1.4; margin: .35em 0 0; text-align: left; }

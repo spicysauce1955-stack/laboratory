@@ -1,0 +1,272 @@
+/* d02-tufte: an Edward Tufte handout. Crimson Pro; a 32rem main column and a 17rem right
+   margin carrying figure and table captions, sidenotes, equation numbers and small figures;
+   large figures run the full width; italic section heads; hairline tables; range-frame charts
+   with direct labels; no boxes. Below 960px the margin folds into the column. */
+:root { color-scheme: light dark; }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+:root {
+  --bg: light-dark(#ffffff, #151515);
+  --ink: light-dark(#111111, #dddcd7);
+  --ink2: light-dark(#555555, #a7a6a0);
+  --grey: light-dark(#8c8c8c, #8f8e89);
+  --band: light-dark(#e7e7e7, #2c2c2b);
+  --hair: light-dark(#bdbdbd, #545452);
+  --accent: light-dark(#a3271b, #e0806f);
+  --serif: "Crimson Pro", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --main: 32rem;
+  --gap: 2.5rem;
+  --side: 17rem;
+  --page: 51.5rem;
+
+  /* charts */
+  --c-bg: var(--bg);
+  --c-ink: var(--ink);
+  --c-ink-2: var(--ink2);
+  --c-grid: var(--band);
+  --c-axis: var(--grey);
+  --c-rule: var(--hair);
+  --c-hover: light-dark(rgba(0, 0, 0, .04), rgba(255, 255, 255, .05));
+  --c-tip-bg: var(--bg);
+  --c-tip-border: var(--hair);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (red), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#2b6ba3, #5696d1);
+  --series-2: light-dark(#d59149, #be7b32);
+  --series-3: light-dark(#458554, #589967);
+  --series-4: light-dark(#a01916, #b6322b);
+  --series-5: light-dark(#8f8f8f, #8a8a8a);
+  --series-6: light-dark(#333333, #d6d5d0);
+  --series-7: light-dark(#707070, #a0a0a0);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
+  --c-ref: var(--grey);
+  --c-font: var(--serif);
+  --c-font-size: 13px;
+  --c-tick-size: 13px;
+  --c-line-width: 1.3px;
+  --c-observed-width: 1.1px;
+  --c-hist: light-dark(#cfcfcf, #4a4a48);
+  /* greys first, one accent, then muted inks; marker shape and dash carry identity too */
+}
+html { font-size: 18px; background: var(--bg); }
+body { margin: 0; padding: 0 16px; background: var(--bg); color: var(--ink); font-family: var(--serif);
+  font-size: 1rem; line-height: 1.5; font-variant-numeric: lining-nums; font-kerning: normal;
+  text-rendering: optimizeLegibility; -webkit-text-size-adjust: 100%; }
+.t-article { width: var(--page); max-width: 100%; margin: 0 auto; padding: 3.6rem 0 6rem;
+  display: flex; flex-direction: column; }
+.t-article > * { min-width: 0; }
+.t-front { order: 1; }
+.t-contents { order: 2; }
+.t-matter { order: 3; }
+a { color: inherit; text-decoration-thickness: .06em; text-underline-offset: .15em; }
+a.c-xref, .c-toc a, .c-fn-ref a { text-decoration: none; }
+a.c-xref:hover, .c-toc a:hover { text-decoration: underline; }
+i, em { font-style: italic; }
+strong { font-weight: 600; }
+sup, sub { font-size: max(12px, .7em); line-height: 0; }
+code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: max(12px, .8em); overflow-wrap: anywhere; }
+p { margin: 0 0 1.05rem; }
+.t-article :is(p, li, dd, dt, figcaption, td, th, blockquote, aside) { overflow-wrap: break-word; }
+[id] { scroll-margin-top: 1rem; }
+::selection { background: light-dark(rgba(163, 39, 27, .14), rgba(224, 128, 111, .25)); }
+
+/* everything sits in the main column unless it is full width */
+.c-section { min-width: 0; }
+.c-section > :not(.c-section):not(.t-full):not(.t-wide):not(.t-margin):not(.c-h) { width: var(--main); max-width: 100%; box-sizing: border-box; }
+.c-h { max-width: var(--main); }
+
+/* ------------------------------------------------------------ title block */
+.c-titleblock { display: grid; grid-template-columns: minmax(0, var(--main)) var(--gap) minmax(0, var(--side));
+  margin: 0 0 2.4rem; }
+.c-titleblock > * { grid-column: 1; }
+.c-doc-title { font-weight: 400; font-size: 2.35rem; line-height: 1.12; margin: 0 0 .55rem; letter-spacing: -.005em; }
+.c-doc-subtitle { font-style: italic; font-size: 1.22rem; line-height: 1.35; margin: 0 0 .7rem; }
+.c-doc-authors { margin: 0; color: var(--ink2); }
+.c-doc-date { margin: 0; color: var(--ink2); }
+.c-doc-meta { grid-column: 3; grid-row: 1 / span 4; align-self: start; margin: .5rem 0 0;
+  font-size: .8rem; line-height: 1.38; color: var(--ink2); }
+.c-doc-meta-row { display: block; margin: 0 0 .25rem; }
+.c-doc-meta dt { display: inline; font-style: italic; }
+.c-doc-meta dt::after { content: ": "; }
+.c-doc-meta dd { display: inline; margin: 0; }
+.c-doc-abstract { margin-top: 1.2rem; }
+
+/* ------------------------------------------------------------ headings */
+.c-h { font-weight: 400; font-style: italic; line-height: 1.2; }
+.c-h .c-secnum { font-style: normal; color: var(--ink2); margin-right: .45em; font-variant-numeric: lining-nums; }
+h1.c-h { font-size: 1.75rem; margin: 3.4rem 0 1rem; }
+h2.c-h { font-size: 1.35rem; margin: 2.4rem 0 .8rem; }
+h3.c-h { font-size: 1.12rem; margin: 1.8rem 0 .55rem; }
+.t-front > .c-section:first-child > h1.c-h { margin-top: 0; }
+.c-appendix > h1.c-h { margin-top: 4rem; }
+.c-appendix > h2.c-h { font-size: 1.55rem; margin-top: 2.8rem; }
+.c-appendix > h2.c-h .c-secnum::before { content: "Appendix "; }
+
+/* ------------------------------------------------------------ text */
+.c-finding::first-line { font-variant-caps: small-caps; letter-spacing: .025em; }
+.c-list { margin: 0 0 1.05rem; padding-left: 1.4rem; }
+.c-list li { margin: 0 0 .3rem; }
+.c-note { margin: .2rem 0 1.2rem; padding-left: 1.4rem; font-size: .95rem; line-height: 1.45; }
+.c-note p:last-child { margin-bottom: 0; }
+.c-pow { font-size: max(12px, .72em); }
+.c-math:not(.c-math-display) .katex { font-size: 1.04em; }
+
+/* displayed equations: centred on the main column, the number set in the margin */
+.c-eq { display: block; position: relative; margin: .4rem 0 1.05rem; }
+.c-eq-body { overflow-x: auto; overflow-y: hidden; text-align: center; padding: .1rem 0; }
+.c-eq .katex-display { margin: 0; }
+.c-eq .katex { font-size: 1.07em; }
+.c-eq-num { position: absolute; left: calc(100% + var(--gap)); top: 50%; transform: translateY(-50%);
+  font-size: .8rem; color: var(--ink2); white-space: nowrap; }
+
+/* ------------------------------------------------------------ margin notes */
+.t-sn, .c-tablefig > .c-tab-caption, .c-figure.t-main > .c-fig-caption {
+  float: right; clear: right; width: var(--side); margin: .3rem calc(-1 * (var(--side) + var(--gap))) 1rem 0;
+  font-size: .8rem; line-height: 1.38; color: var(--ink2); }
+.t-sn::before { content: attr(data-fn); font-size: max(12px, .72em); vertical-align: .42em; line-height: 0;
+  margin-right: .3em; color: var(--ink); }
+.c-fn-ref { font-size: max(12px, .72em); }
+.c-fn-ref a { color: var(--ink); }
+
+/* captions */
+.c-fig-caption, .c-tab-caption { font-size: .8rem; line-height: 1.38; color: var(--ink2); }
+.c-fig-label-cap, .c-tab-label { color: var(--ink); font-weight: 500; }
+.c-fig-label-cap::after, .c-tab-label::after { content: "."; }
+.t-stop::after { content: "."; }
+.c-fig-source, .c-tab-source { display: block; margin: .35rem 0 0; font-size: 1em; color: var(--ink2); overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------ figures */
+.c-figure { margin: 1.4rem 0 2rem; }
+/* the finding leads the figure: an italic line above the chart, larger than the text; the
+   label and short title open the margin caption */
+.c-fig-head { display: block; margin: 0 0 .5rem; }
+.c-fig-headline { margin: 0; font-size: 1.16rem; line-height: 1.28; font-style: italic; color: var(--ink); }
+.c-figure.t-margin .c-fig-headline { font-size: 1rem; }
+.c-figure .c-chart { min-width: 0; }
+.c-figure.t-full { display: flex; flex-direction: column; width: 100%; }
+.c-figure.t-full, .c-tablefig.t-wide, .c-keyfigures, .t-contents, .c-appendix > h1.c-h { clear: both; }
+.c-figure.t-full > .c-chart { order: 1; }
+.c-figure.t-full > .c-fig-caption { order: 2; max-width: var(--main); margin: .55rem 0 0; }
+.c-figure.t-full > .c-data { order: 3; max-width: var(--main); }
+/* a margin figure is a direct child of its (page-wide) section: it floats to the page's right edge */
+.c-figure.t-margin { float: right; clear: right; width: var(--side); margin: .3rem 0 1.2rem 0;
+  display: flex; flex-direction: column; }
+.c-figure.t-margin > .c-chart { order: 1; }
+.c-figure.t-margin > .c-fig-caption { order: 2; margin: .45rem 0 0; }
+.c-figure.t-margin > .c-data { order: 3; }
+.c-data { margin: .4rem 0 0; font-size: .8rem; }
+.c-data > summary { cursor: pointer; color: var(--ink2); font-style: italic; width: fit-content; }
+.c-data > summary:hover { color: var(--ink); }
+.c-data .c-scroll { margin-top: .35rem; }
+.c-data .c-table { font-size: 1em; }
+.c-data .c-table thead th { position: sticky; top: 0; z-index: 2; }
+
+/* chart ink: grey range frame, outward ticks, grey text, italic direct labels */
+.c-svg text { fill: var(--c-ink-2); }
+.c-svg .c-domain, .c-svg .c-tick { stroke: var(--grey); stroke-width: .8; }
+.c-svg .c-axis-title, .c-svg .c-aux-title { fill: var(--c-ink-2); }
+.c-svg .c-facet-title { fill: var(--c-ink); font-weight: 400; font-style: italic; font-size: 14px; }
+.c-svg .c-direct-label, .c-svg .c-annot, .c-svg .c-ref-label { fill: var(--c-ink); font-style: italic; }
+.c-svg .c-value-label, .c-svg .c-point-label { fill: var(--c-ink); }
+.c-svg .c-cat-label { fill: var(--c-ink); }
+.c-svg .c-group-label { fill: var(--c-ink); font-weight: 400; font-style: italic; font-size: 14px; }
+.c-svg .c-dot { stroke: var(--c-bg); stroke-width: 1.5; }
+.c-svg .c-ref { stroke: var(--grey); stroke-width: .9; stroke-dasharray: 3 3; }
+.c-svg .c-annot-dot { fill: var(--accent); }
+.c-legend { color: var(--c-ink-2); font-size: 13px; font-style: italic; gap: 3px 16px; margin: 0 0 6px; }
+.c-tip { border-radius: 0; box-shadow: none; }
+
+/* ------------------------------------------------------------ tables: a hairline under the head */
+.c-tablefig { margin: 1.2rem 0 1.6rem; }
+.c-tablefig > .c-scroll { clear: none; }
+.c-table { border-collapse: separate; border-spacing: 0; font-size: .9rem; line-height: 1.35;
+  font-variant-numeric: lining-nums proportional-nums; }
+.c-table th { font-weight: 400; font-style: italic; text-align: left; vertical-align: bottom; color: var(--ink2);
+  padding: 0 .9rem .3rem 0; border-bottom: 1px solid var(--hair); background: var(--bg); }
+.c-table td { padding: .24rem .9rem .24rem 0; vertical-align: top; background: var(--bg); }
+.c-table tbody tr:first-child td { padding-top: .45rem; }
+.c-table th:last-child, .c-table td:last-child { padding-right: 0; }
+.c-table .c-num { text-align: right; white-space: nowrap; }
+.c-table td.c-num { font-variant-numeric: lining-nums tabular-nums; }
+.c-table code { font-size: max(12px, .88em); }
+.c-tablefig.t-wide { width: 100%; }
+.c-tablefig.t-wide > .c-tab-caption { float: none; width: auto; max-width: var(--main); margin: 0 0 .6rem; }
+.c-tablefig > .c-scroll.j-long.j-fits { overflow: visible; }
+.c-tablefig > .c-scroll.j-long.j-fits thead th { position: sticky; top: 0; z-index: 2; }
+.c-tablefig > .c-scroll.j-long:not(.j-fits) { max-height: 82vh; overflow: auto; }
+.c-tablefig > .c-scroll.j-long:not(.j-fits) thead th { position: sticky; top: 0; z-index: 2; }
+
+/* ------------------------------------------------------------ key figures: a plain list, basis in the margin */
+.c-keyfigures { display: grid; grid-template-columns: minmax(0, 12.5rem) minmax(0, 19.5rem) var(--gap) minmax(0, var(--side));
+  width: var(--page) !important; max-width: 100% !important; margin: .2rem 0 1.6rem;
+  font-variant-numeric: lining-nums tabular-nums; }
+.c-keyfigures .c-kf { display: contents; }
+.c-keyfigures .c-kf > * { margin: 0; padding: .16rem 0; }
+.c-keyfigures .c-kf-quantity { font-style: italic; color: var(--ink2); padding-right: 1.2rem; }
+.c-keyfigures .c-kf-value { font-size: 1.08rem; font-weight: 400; text-align: left; }
+.c-keyfigures .c-kf-basis { grid-column: 4; font-size: .8rem; line-height: 1.38; color: var(--ink2); padding-top: .3rem; }
+
+/* ------------------------------------------------------------ contents */
+.t-contents { margin: 3rem 0 .5rem; }
+.t-contents-h { font-weight: 400; font-style: italic; font-size: 1.75rem; line-height: 1.2; margin: 0 0 1rem; }
+.c-toc { columns: 2; column-gap: var(--gap); font-size: .9rem; line-height: 1.4; }
+.c-toc ol { list-style: none; margin: 0; padding: 0; }
+.c-toc li { margin: 0; break-inside: avoid; }
+.c-toc li[data-level="1"] { margin-top: .55rem; font-size: 1.05rem; break-after: avoid; }
+.c-toc .c-toc-list > li[data-level="1"]:first-child { margin-top: 0; }
+.c-toc a { display: block; padding-left: 2.2rem; text-indent: -2.2rem; }
+.c-toc .c-secnum { display: inline-block; min-width: 2.2rem; text-indent: 0; color: var(--ink2); }
+.c-toc li[data-level="1"] .c-title { font-style: italic; }
+.c-toc .c-toc-sub { padding-left: 1.2rem; break-before: avoid; }
+
+/* ------------------------------------------------------------ footnotes left as endnotes */
+.c-footnotes { margin-top: 3rem; font-size: .8rem; color: var(--ink2); width: var(--main); max-width: 100%; }
+
+/* ------------------------------------------------------------ narrow: the margin folds into the column */
+@media (max-width: 960px) {
+  .t-article { width: auto; padding-top: 2.4rem; }
+  .c-section > :not(.c-section):not(.t-full):not(.t-wide):not(.t-margin):not(.c-h) { width: auto; }
+  .c-titleblock { display: block; }
+  .c-doc-meta { margin: .8rem 0 0 1.1rem; }
+  .c-doc-title { font-size: 2rem; }
+  .t-sn, .c-tablefig > .c-tab-caption, .c-figure.t-main > .c-fig-caption, .c-figure.t-margin {
+    float: none; width: auto; margin: 0; }
+  .t-nr { display: flex; flex-direction: column; }
+  .t-nr > * { min-width: 0; }
+  .t-nr > .t-sn { order: 2; margin: -.35rem 0 1.15rem 1.1rem; }
+  .c-list .t-sn { display: block; margin: .3rem 0 .3rem 1.1rem; }
+  .c-figure.t-main, .c-figure.t-margin { display: flex; flex-direction: column; }
+  .c-figure > .c-chart { order: 1; }
+  .c-figure > .c-fig-caption { order: 2; margin: .55rem 0 0 !important; }
+  .c-figure > .c-data { order: 3; }
+  .c-tablefig > .c-tab-caption { margin: 0 0 .55rem; }
+  .c-eq { display: flex; align-items: center; gap: .8rem; }
+  .c-eq-body { flex: 1 1 auto; min-width: 0; }
+  .c-eq-num { position: static; transform: none; flex: none; }
+  .c-keyfigures { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); width: auto !important; }
+  .c-keyfigures .c-kf-basis { grid-column: 2; padding-top: 0; padding-bottom: .35rem; }
+  .c-toc { columns: 1; }
+}
+@media (max-width: 520px) {
+  html { font-size: 17px; }
+  .c-doc-title { font-size: 1.8rem; }
+  h1.c-h { font-size: 1.55rem; }
+}
+
+/* reading aids: "what it shows" is in the margin caption after its title; "why it matters"
+   stays in the main column under the chart, in italic */
+.c-fig-note-label { font-variant: small-caps; letter-spacing: .03em; font-weight: 400; color: var(--ink); }
+.t-cap-reads.t-stop::after { content: "."; }
+.c-figure > .c-fig-why { font-style: italic; margin: .5rem 0 0; max-width: var(--main); }
+.c-figure > .c-fig-why .c-fig-note-label { font-style: normal; }
+/* where the caption sits under the chart (full-width and margin figures, narrow screens), the
+   sentence follows the caption (same order; the caption comes first in the markup) */
+.c-figure.t-full > .c-fig-why, .c-figure.t-margin > .c-fig-why { order: 2; }
+.c-figure.t-margin > .c-fig-why { font-size: .8rem; line-height: 1.38; }
+@media (max-width: 960px) { .c-figure > .c-fig-why, .c-figure.t-margin > .c-fig-why { order: 2; } }

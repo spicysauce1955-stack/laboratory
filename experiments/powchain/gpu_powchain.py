@@ -27,9 +27,12 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 import re
+import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -607,6 +610,99 @@ def recommend_chains(work: int, target: int, prefer: int = 4096) -> int:
     return best
 
 
+_SMI_QUERY = "clocks.sm,clocks.mem,temperature.gpu,power.draw,clocks_throttle_reasons.active"
+
+
+def _smi_field(raw: str, kind: Callable[[str], Any]) -> Any:
+    try:
+        v = kind(raw.strip())
+    except (ValueError, TypeError):  # "[N/A]", "[Not Supported]", garbage
+        return None
+    return v if isinstance(v, int) or math.isfinite(v) else None  # nan/inf are not JSON
+
+
+def read_gpu_telemetry(run: Callable[..., Any] = subprocess.run,
+                       timeout_s: float = 2.0) -> dict[str, Any] | None:
+    """One ``nvidia-smi`` read of the first GPU: ``{"sm_mhz", "mem_mhz", "temp_c", "power_w",
+    "throttle", "read_s"}`` (throttle = the active-reasons bitmask; ``read_s`` the read's own
+    duration, s), a field that is ``[N/A]`` or unparsable null (nan/inf too, so the line stays
+    valid JSON). None when the binary is missing, it times out or hangs (even in uninterruptible
+    sleep: the read runs in an abandoned daemon thread), exits non-zero, or prints nothing
+    parsable. Reads GPU 0 (no ``-i``): the benchmark uses one GPU, and on a multi-GPU host this is
+    not ``CUDA_VISIBLE_DEVICES``-aware.
+    Never raises: telemetry must not stop the search, and it costs at most ``timeout_s``. The
+    search never waits for it: :func:`start_gpu_telemetry` runs it in its own thread."""
+    cmd = ["nvidia-smi", f"--query-gpu={_SMI_QUERY}", "--format=csv,noheader,nounits"]
+    box: list[Any] = []
+
+    def work() -> None:
+        try:
+            box.append(run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False))
+        except Exception:  # noqa: BLE001 - missing binary, timeout, odd OS error
+            pass
+
+    # subprocess.run waits on the child after killing it, which blocks forever on a process in
+    # uninterruptible driver sleep: the bound is the join, and a stuck thread is abandoned.
+    t0 = time.monotonic()
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    th.join(timeout_s)
+    read_s = time.monotonic() - t0
+    if th.is_alive() or not box or box[0].returncode != 0:
+        return None
+    lines = str(box[0].stdout).strip().splitlines()
+    if not lines:
+        return None
+    f = lines[0].split(",") + [""] * 5
+    out = {"sm_mhz": _smi_field(f[0], int), "mem_mhz": _smi_field(f[1], int),
+           "temp_c": _smi_field(f[2], int), "power_w": _smi_field(f[3], float),
+           "throttle": _smi_field(f[4], lambda x: int(x, 16))}
+    if all(v is None for v in out.values()):
+        return None
+    out["read_s"] = round(read_s, 3)
+    return out
+
+
+def start_gpu_telemetry(read: Callable[[], dict[str, Any] | None] = read_gpu_telemetry,
+                        ) -> Callable[[], dict[str, Any] | None]:
+    """Start one telemetry read in a daemon thread and return at once (measure mode, at an epoch
+    switch). The returned getter gives the read's result if it has finished and None if it has
+    not (or failed); it never waits, so the search never idles for ``nvidia-smi``."""
+    box: list[dict[str, Any] | None] = []
+
+    def work() -> None:
+        try:
+            box.append(read())
+        except Exception:  # noqa: BLE001 - never stops the search
+            box.append(None)
+
+    threading.Thread(target=work, daemon=True).start()
+    return lambda: box[0] if box else None
+
+
+def _telemetry_start(rotate: dict[str, Any]) -> Callable[[], Any] | None:
+    """Start this epoch's read (``rotate["telemetry"]``, a :func:`start_gpu_telemetry`-like
+    starter returning a getter); None when there is none or it fails."""
+    fn = rotate.get("telemetry")
+    if fn is None:
+        return None
+    try:
+        return fn()  # type: ignore[no-any-return]
+    except Exception:  # noqa: BLE001 - never stops the search
+        return None
+
+
+def _telemetry_take(pending: Callable[[], Any] | None) -> dict[str, Any] | None:
+    """The result of the read started at the last switch, if it has finished; never waits."""
+    if pending is None:
+        return None
+    try:
+        got = pending()
+    except Exception:  # noqa: BLE001 - never stops the search
+        return None
+    return got if isinstance(got, dict) else None
+
+
 def run_launches(
     *, k: Any, cp: Any, pc: Any, tab: Any, kt: keytable.KeyTable, ys: Any, buf: dict[str, Any],
     block: int, batch: int, split: int, total_k: int, base: int, steps_user: int,
@@ -632,19 +728,30 @@ def run_launches(
     the epoch the launch ran in), the kernel rows read, the owners they resolved to, those
     written, and the owners skipped as solved (``[b, i, j]``, capped, count exact); the skipped
     owners' hit records are returned as ``solved_matches``. The result also carries
-    ``rows_total``, ``owners_total`` and ``owners_solved_total`` (all launches, any mode)."""
+    ``rows_total``, ``owners_total`` and ``owners_solved_total`` (all launches, any mode).
+
+    ``rotate["measure"]`` true is measure mode (``mode=measure``): ``LAB_LIVE_IN`` is never read
+    (no solved mask), no hit line is written, and every owner goes into ``matches`` and into its
+    epoch's stat line (``EpochStats(measure=True)``: ``matches`` capped, ``matches_n`` exact).
+    GPU telemetry (``rotate["telemetry"]``, a starter returning a getter) is read without
+    waiting: a read starts at each epoch switch and the next stat line written carries its result
+    if it has finished (else null), so the first line's ``gpu`` is null."""
     field = "epoch" if rotate else "swaps"
-    solved = pc.read_solved(live_in) if rotate else 0
-    stats = pc.EpochStats(swaps, out, rotate.get("stat_every", 1)) if rotate else None
+    measure = bool(rotate and rotate.get("measure"))
+    solved = pc.read_solved(live_in) if rotate and not measure else 0
+    stats = (pc.EpochStats(swaps, out, rotate.get("stat_every", 1), measure=measure)
+             if rotate else None)
     matches: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    gpu_read: Callable[[], Any] | None = None  # the telemetry read started at the last switch
     done = launches = n_hits = rows_total = owners_total = owners_solved = 0
     kernel_s = 0.0
     last_report = time.monotonic()
     while done < total_k:
         if done:
             if rotate:
-                solved = pc.read_solved(live_in)
+                if not measure:
+                    solved = pc.read_solved(live_in)
                 e = derive.epoch_of(rotate["clock"](), rotate["rotate_s"])
                 news = (e, rotate["v_of"](e)) if e > swaps else None
             else:
@@ -652,6 +759,9 @@ def run_launches(
             if news is not None and news[0] > swaps:
                 swaps, v = news
                 if stats is not None:
+                    if measure:  # the read started as the epoch it leaves began; no wait
+                        stats.gpu = _telemetry_take(gpu_read)
+                        gpu_read = _telemetry_start(rotate or {})
                     stats.switch(swaps)
                 switches.append(pc.switch_record(swaps, v, done * split, field))
                 k.set_multiplier(v, split)
@@ -694,6 +804,10 @@ def run_launches(
                     m = pc.hit_record(swaps, b, i, j, h, field)
                     matches.append(m)
                     n_hits += 1
+                    if measure:  # counted in its stat line, never written as a hit
+                        assert stats is not None
+                        stats.matched(b, i, j)
+                        continue
                     l_open += 1
                     if out:
                         out.write(json.dumps(m) + "\n")
@@ -710,6 +824,8 @@ def run_launches(
             metrics.log("tries", done * batch)
         n_steps = max(1, min(int(n * launch_s / max(dt, 1e-6)), 4 * n))
     if stats is not None:
+        if measure:
+            stats.gpu = _telemetry_take(gpu_read)
         stats.close()  # the search ended: the last epoch's line
     return {"matches": matches, "launches": launches, "kernel_s": kernel_s, "hits": n_hits,
             "done": done, "solved_matches": skipped, "rows_total": rows_total,
@@ -742,7 +858,8 @@ def scan_gpu(
     lookup = resolve_lookup(asked, cc, impl)
     k = kernels(variant, impl, lookup)
     cp = k.cp
-    kt = keytable.build(r, density_shift)
+    kt = keytable.build_fast(r.prime_seed, r.key_seed, r.groups, r.group_size, r.difficulty,
+                             density_shift)
     tab = DeviceTable(cp, kt)
     k.set_modulus(p)
     k.set_multiplier(r.v0, 1)  # placeholder constants so tuning (scratch values) can run
@@ -778,7 +895,9 @@ def scan_gpu(
         started_live = False
         rotate = {"v_of": lambda e: derive.derive_v(c["key_seed"], e, p),
                   "rotate_s": c["rotate_s"], "clock": clock,
-                  "stat_every": c.get("stat_every", 1)}
+                  "stat_every": c.get("stat_every", 1), "measure": c.get("mode") == "measure"}
+        if rotate["measure"]:  # one nvidia-smi read per epoch, in a thread, measure mode only
+            rotate["telemetry"] = start_gpu_telemetry
     else:
         swaps, v, started_live, switches = powchain.start_state(live_in, r)
     k.set_multiplier(v, split)
@@ -817,7 +936,7 @@ def scan_gpu(
     (run_dir / "gpu.json").write_text(json.dumps(details, indent=1))
     res = {"digest_xor": xor, "matches": matches, "switches": switches,
            "started_live": started_live}
-    if rotate:
+    if rotate and not rotate["measure"]:  # measure mode skips nothing
         res["solved_matches"] = ran["solved_matches"]
     return res
 

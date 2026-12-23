@@ -1,0 +1,250 @@
+<h2 id="s7"><span class="secno">7</span>Phase 4: <var>D</var> = 64 measurement programme (22–23 December)</h2>
+
+<h3 id="s7-1"><span class="secno">7.1</span>Questions and design</h3>
+
+<p>The owner's goal for this phase was to measure matches as a function of time, more precisely than solved groups, without running to completion: only until the results were
+“more than sufficient”. Three further questions were set: hardware performance and performance per dollar; the effect of <var>N</var> and <var>M</var>; and whether throughput is linear
+in the number of machines. <var>D</var> = 64 was the main concern, with <var>D</var> = 52 beside it; both Salad and Vast were to be used; the budget was $500 and one 16-hour window (HO).</p>
+
+<p>The design rests on two facts from §2. Per-try speed does not depend on <var>D</var>, and at <var>D</var> = 52 matches are 2<sup>12</sup> times more frequent than at <var>D</var> = 64. So each
+hardware setup ran twice for about 20 minutes, once at each <var>D</var>: speed and cost are exact from either run, and the <var>D</var> = 52 run reaches ±5% on (1) in minutes. One long run
+then tested (1) at <var>D</var> = 64 itself. Two alternatives were rejected: everything at <var>D</var> = 64 to ±10% (about $3,000), and a single mixed run (it cannot vary <var>K</var> or fleet size).
+The owner approved the written specification on 22 December and instructed the build and the window to proceed without further input (L4).</p>
+
+<p>The build added a <em>measure mode</em>, in which the referee counts every match, never declares the run done when all groups are solved, and ends the run on a stopping rule:
+a target of 1,537 matches (±5% by (2)) or a time cap. Stat lines carry tries, match counts and GPU telemetry per 30 s epoch, and the referee re-checks two listed matches per line.
+Key tables were extended to 2<sup>26</sup> keys with an on-disk cache, because a task is a new process and would otherwise rebuild the table
+([[82;n;m;L4 Task 1]] s at 2<sup>26</sup>). The final review found no critical and six important issues, all in the orchestration, and all were fixed before the window.
+Phase 3's verdict opened the gate at 19:07 UTC and the window opened at 19:39:53.</p>
+
+<<blocks_table>>
+
+<p>Two rules were written into the ledger before the data they govern existed. The order of blocks was smoke, 3, 2, 4, 5, so that the table-size result would be known first.
+And block 5's <var>K</var> would be the largest of 2<sup>22</sup>, 2<sup>24</sup> and 2<sup>26</sup> at which the RTX 5080's rate in block 3 was at least 0.8 times its rate at 2<sup>22</sup>, defaulting to 2<sup>22</sup> (L4, ruling R-M16).
+All runs used rotate mode with 30 s epochs, one code commit and a key seed of their own. Parameters of every run are in Table §T:regA4§.</p>
+
+<h3 id="s7-2"><span class="secno">7.2</span>Matches against the law</h3>
+
+<p><b>At <var>D</var> = 64.</b> Block 5 ran RTX 5080s on Salad and Vast against <var>K</var> = 2<sup>26</sup> keys (<var>N</var> = 2<sup>10</sup> groups of <var>M</var> = 2<sup>16</sup>).
+In [[@b5.elapsed_min;f1]] minutes it searched [[@b5.log2_tries;p2]] tries (measured, [[@b5.stat_lines;n]] stat lines, none invalid) and found [[@b5.matches_observed;n]] matches against
+[[@b5.matches_expected;f1]] expected from (1). The ratio is [[@b5.match_ratio;f3]] ([[@b5.match_ratio.lo;f3]] to [[@b5.match_ratio.hi;f3]]; exact Poisson, <var>n</var> = [[@b5.match_ratio.n;n]]).
+The interval is ±5% because that was the stopping rule. Stopping on a count biases the ratio by about 1/<var>n</var> ([[@b5.stopping_bias;pct2]]), negligible here.</p>
+
+<p>The matches also arrive with the right shape. The cumulative count stayed inside the 95% Poisson band of the expectation at all [[@b5.matches_t.minutes;n]] minute marks (Figure §F:matches§).
+The time-rescaling test over 20 bins gives <var>P</var> = [[@b5.rescaling_p;f2]], and the dispersion index across stat lines is [[@b5.dispersion_index;f3]] (two-sided <var>P</var> = [[@b5.dispersion_p;f2]]).
+The two providers agree with each other and with the law: Salad [[@b5.salad.match_ratio;f3]] ([[@b5.salad.match_ratio.lo;f3]] to [[@b5.salad.match_ratio.hi;f3]]; [[@b5.salad.matches_observed;n]] matches) and
+Vast [[@b5.vast.match_ratio;f3]] ([[@b5.vast.match_ratio.lo;f3]] to [[@b5.vast.match_ratio.hi;f3]]; [[@b5.vast.matches_observed;n]]).
+The seven short <var>D</var> = 64 runs of block 2 add [[@b2.D64.matches_observed;n]] matches against [[@b2.D64.matches_expected;f2]] expected. Over all [[@all.D64.runs;n]] runs at <var>D</var> = 64
+the ratio is [[@all.D64.match_ratio;f3]] ([[@all.D64.match_ratio.lo;f3]] to [[@all.D64.match_ratio.hi;f3]]).</p>
+
+<figure class="fig" id="fig-matches">
+<div class="legend"><span><svg width="22" height="14"><line class="obs" x1="0" y1="7" x2="22" y2="7"/></svg>observed</span>
+<span><svg width="22" height="14"><line class="exp" x1="0" y1="7" x2="22" y2="7"/></svg>expected, eq. (1)</span>
+<span><svg width="22" height="14"><rect class="band" x="0" y="3" width="22" height="8"/></svg>95% Poisson band</span></div>
+<div class="chart" id="c-matches"></div>
+<div class="chart" id="c-matches-res"></div>
+<figcaption><!--F:matches--><b>Figure §F:matches§.</b> Block 5, <var>D</var> = 64, <var>K</var> = 2<sup>26</sup>: cumulative matches against time (upper panel) and the same data as observed minus expected (lower panel). Observed counts are measured; the expectation is the cumulative
+tries received by each minute times <var>K</var>/2<sup>64</sup> (derived), with the 2.5% and 97.5% Poisson quantiles as the band. The expectation bends because machines arrive over the first 20 minutes.
+Source: programme analysis, block 5 <span class="nw">matches_t.csv</span>.</figcaption>
+</figure>
+
+<p><b>At <var>D</var> = 52.</b> The [[@all.D52.runs;n]] runs of blocks 2 to 4 searched [[@all.D52.log2_tries;p2]] tries in total and found [[@all.D52.matches_observed;n]] matches against
+[[@all.D52.matches_expected;n]] expected: [[@all.D52.match_ratio;f3]] ([[@all.D52.match_ratio.lo;f3]] to [[@all.D52.match_ratio.hi;f3]]).
+The interval of every one of the [[@all.D52.runs_ci_contains_1;n]] runs contains 1 (Figure §F:funnel§). These runs span <var>K</var> from 2<sup>18</sup> to 2<sup>26</sup>, <var>N</var> from 2<sup>6</sup> to 2<sup>14</sup>,
+four card models, two providers and fleets of 1 to 113 machines. The law therefore holds to about ±0.4% where there are enough matches to say, and <var>D</var> = 64 agrees with it to the ±5% that was bought.
+Nothing at <var>D</var> = 64 was seen to behave differently from <var>D</var> = 52 except that a match needs 2<sup>12</sup> times more tries.</p>
+
+<figure class="fig" id="fig-funnel">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot n" cx="7" cy="7" r="4"/></svg>one <var>D</var> = 52 run, with its 95% interval</span>
+<span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg>block 5, <var>D</var> = 64</span>
+<span><svg width="22" height="14"><rect class="band" x="0" y="3" width="22" height="8"/></svg>1 ± 1.96/√expected</span></div>
+<div class="chart" id="c-funnel"></div>
+<figcaption><!--F:funnel--><b>Figure §F:funnel§.</b> Observed over expected matches for the 26 <var>D</var> = 52 runs and the long <var>D</var> = 64 run, against each run's expected count.
+Ratios derived, intervals exact Poisson (2); the band is where 95% of runs should fall if (1) holds. The seven 20-minute <var>D</var> = 64 runs (0 to 2 matches each) are omitted.
+Source: programme analysis, all <span class="nw">summary.json</span>.</figcaption>
+</figure>
+
+<p><b>Checks on the counts.</b> The referee's live check covered [[@b5.live_checked;n]] of block 5's [[@b5.matches_observed;n]] listed matches and found none bad; why three were not checked is not recorded in the files.
+[[@b5.tasks_verified;n]] of [[@b5.tasks_total;n]] tasks had finished and been verified when the run stopped. For [[@b5.matches_sum_ok;n]] of them the matches summed over stat lines equal the matches in the task's result;
+the other [[@b5.matches_sum_restart;n]] restarted a pass within an attempt and reconcile to the last pass. Over the whole programme two stat lines were flagged as Poisson outliers after adjustment
+(<var>P</var> = [[@all.line_outlier1.p_adjusted;f2]] and [[@all.line_outlier2.p_adjusted;f2]], among [[@all.line_outlier1.lines;n]] and [[@all.line_outlier2.lines;n]] lines), which chance explains.
+Listed matches were not recomputed exhaustively offline; that step was dropped from the programme by a ledger ruling (R-M18) and is a stated limitation (§10).</p>
+
+<h3 id="s7-3"><span class="secno">7.3</span>Solved groups</h3>
+
+<p>Solved groups are the quantity a full run is judged by, and in block 5 they tracked (3) less cleanly than matches tracked (1). At the end [[@b5.solved_observed;n]] of 1,024 groups were solved against
+[[@b5.solved_expected;f1]] expected (band [[@b5.solved_expected.lo;f0]] to [[@b5.solved_expected.hi;f0]]): a ratio of [[@b5.solved_ratio;f3]] and +[[@b5.solved_z;f1]] standard deviations.
+At [[@b5.matches_expected_per_group;f2]] expected matches per group the law predicts [[@b5.solved_fraction_if_law;pct1]] solved; [[@b5.solved_fraction_observed;pct1]] was observed.</p>
+
+<figure class="fig" id="fig-solved">
+<div class="legend"><span><svg width="22" height="14"><line class="obs" x1="0" y1="7" x2="22" y2="7"/></svg>observed</span>
+<span><svg width="22" height="14"><line class="exp" x1="0" y1="7" x2="22" y2="7"/></svg>expected, eq. (3)</span>
+<span><svg width="22" height="14"><rect class="band" x="0" y="3" width="22" height="8"/></svg>±1.96 sd, pointwise</span></div>
+<div class="chart" id="c-solved"></div>
+<div class="chart" id="c-solved-res"></div>
+<figcaption><!--F:solved--><b>Figure §F:solved§.</b> Block 5: groups solved against time (upper panel) and observed minus expected (lower panel). Observed is measured, expected is derived from the tries received; one point per minute from the [[@b5.stat_lines;n]] stat lines.
+The band is pointwise; successive points are strongly dependent. Source: programme analysis, block 5 <span class="nw">solved_groups_t.csv</span>.</figcaption>
+</figure>
+
+<p>Through the run the observed curve ran above expectation (Figure §F:solved§). [[@b5.solved_t.frac_in_band;pct1]] of the [[@b5.solved_t.frac_in_band.n;n]] stat-line points lie inside the pointwise band;
+all of the [[@b5.solved_t.frac_above_band;pct1]] outside lie above it, between minute [[4.8;f1;d;F4 b5.solved_t.first_out_s = 287.8 s]] and minute [[72.8;f1;d;F4 b5.solved_t.last_out_s = 4369.9 s]].
+After the first 100 expected solves the largest excursion is +[[@b5.solved_t.max_z_after_100;f1]] standard deviations. A single trajectory with serially dependent points and a pointwise band is not a test,
+and the match count itself (+[[@b5.matches_z;f1]] standard deviations) shows no excess. The reading adopted here is one fluctuation. A bias of up to a few percent in solved groups cannot be excluded from this run alone.</p>
+
+<<solved52_note>>
+
+<h3 id="s7-4"><span class="secno">7.4</span>Hardware against price</h3>
+
+<p>Block 2 ran four cards on two providers, three machines per run, once at <var>D</var> = 52 and once at <var>D</var> = 64. The two runs of a pair serve as replicates, on the assumption (not testable in these data)
+that <var>D</var> does not change per-try speed. Both runs exist for [[@noise.replicate_pairs;n]] card-and-provider pairs; Salad had no RTX 4090 supply and both of its runs were cancelled having rented nothing.
+The pairs differ by at most [[@noise.rate_max_pair_diff;f2]] in log<sub>2</sub> rate. The per-run noise is [[@noise.rate_log2_sd_per_run;f3]] log<sub>2</sub> units on rate (about 5%) and
+[[@noise.cost_ln_sd_per_run;pct1]] on in-task cost, so two single runs differ by more than a factor of [[@noise.cost_two_run_95pct_factor;f2]] in in-task cost only about one time in twenty from noise alone.
+Across [[@machine_rate.sd_pooled.n;n]] machines of the programme, the spread between machines of one card and provider is [[@machine_rate.sd_pooled;f3]] log<sub>2</sub> units (about 9%).</p>
+
+<<b2_table>>
+
+<figure class="fig" id="fig-rate">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot h" cx="7" cy="7" r="4.5"/></svg><var>D</var> = 52 run</span>
+<span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg><var>D</var> = 64 run</span>
+<span>whiskers: 95% bootstrap over the run's three machines</span></div>
+<div class="chart" id="c-rate"></div>
+<figcaption><!--F:rate--><b>Figure §F:rate§.</b> Block 2: sustained rate per machine by card and provider, the two replicate runs of each pair. Median over three machines (derived from measured stat lines).
+Source: programme <span class="nw">facts.json</span>, keys hw.*.rate.</figcaption>
+</figure>
+
+<figure class="fig" id="fig-cost">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot h" cx="7" cy="7" r="4.5"/></svg><var>D</var> = 52 run</span>
+<span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg><var>D</var> = 64 run</span>
+<span>whiskers: 95% bootstrap over three machines</span></div>
+<div class="chart" id="c-cost"></div>
+<figcaption><!--F:cost--><b>Figure §F:cost§.</b> Block 2: in-task cost per 2<sup>40</sup> tries by card and provider. Vast prices are billed prices (measured), Salad prices its batch list price (assumed), so every Salad point is assumed.
+Source: programme <span class="nw">facts.json</span>, keys hw.*.usd_per_2p40_in_task.</figcaption>
+</figure>
+
+<p>Three readings follow, each limited by the noise just stated. Within Salad the RTX 3090, 5080 and 5090 cost [[@hw.3090.salad.mean.usd_per_2p40_in_task;f3]], [[@hw.5080.salad.mean.usd_per_2p40_in_task;f3]] and
+[[@hw.5090.salad.mean.usd_per_2p40_in_task;f3]] dollars per 2<sup>40</sup> tries in-task; the spread is close to the noise bound and they are not ranked here. Within Vast the RTX 4090
+([[@hw.4090.vast.mean.usd_per_2p40_in_task;f3]]) is ahead of the 5080 ([[@hw.5080.vast.mean.usd_per_2p40_in_task;f3]]), 5090 ([[@hw.5090.vast.mean.usd_per_2p40_in_task;f3]]) and 3090
+([[@hw.3090.vast.mean.usd_per_2p40_in_task;f3]]); only the 3090's gap to the 4090 clearly exceeds noise. Between providers the difference is large: Vast is 1.5 to 2.0 times Salad in-task for every
+card both carry, on the assumption that Salad bills its list price. Costs that include the billing tail are not usable for ranking on 20-minute runs: the assumed tail is most of the bill, and the two
+replicates differ by up to a factor of [[@noise.tail_max_pair_ratio;f1]].</p>
+
+<p>Block 5 is the better test of provider against provider, because it is long, large and concurrent: both ran the same card in the same hour (Table §T:b5prov§).</p>
+
+<<b5_table>>
+
+<p>In-task, Vast cost [[@b5.vast_over_salad.intask;f2]] times Salad ([[@b5.vast_over_salad.intask.lo;f2]] to [[@b5.vast_over_salad.intask.hi;f2]]). Once dead launches and one tail per machine are paid the factor is
+[[@b5.vast_over_salad.tail;f2]] ([[@b5.vast_over_salad.tail.lo;f2]] to [[@b5.vast_over_salad.tail.hi;f2]]): Salad's advantage shrinks because [[39;n;d;F4 1 − b5.salad.launch_yield (0.607)]]% of the Salad machines rented never
+searched, against [[8;n;d;F4 1 − b5.vast.launch_yield (0.923)]]% on Vast. The card runs at the same speed on both to within 7% (ratio [[@b5.vast_over_salad.rate;f2]]).
+For the fleet as a whole the cost was [[@b5.all.usd_per_2p40_in_task;f3]] dollars per 2<sup>40</sup> tries in-task ([[@b5.all.usd_per_2p40_in_task.lo;f3]] to [[@b5.all.usd_per_2p40_in_task.hi;f3]]) and
+[[@b5.all.usd_per_2p40_all_rented_tail_k1;f3]] with dead launches and tails ([[@b5.all.usd_per_2p40_all_rented_tail_k1.lo;f3]] to [[@b5.all.usd_per_2p40_all_rented_tail_k1.hi;f3]]).</p>
+
+<p>These figures agree with phase 2, which measured different machines a day earlier with a different method: Salad RTX 3090 [[0.046;c40;a;SYN Cost per try]] then and [[@hw.3090.salad.mean.usd_per_2p40_in_task;f3]] now,
+Salad RTX 5080 [[0.057;c40;a;SYN Cost per try]] and [[@hw.5080.salad.mean.usd_per_2p40_in_task;f3]], Vast RTX 5080 [[0.085;c40;m;SYN Cost per try]] and [[@hw.5080.vast.mean.usd_per_2p40_in_task;f3]].
+Block 5's Vast figure is higher ([[@b5.vast.usd_per_2p40_in_task;f3]]) because its 91 rentals paid a higher median price ([[@b5.vast.dph;f3]] against [[@hw.5080.vast.D52.dph;f3]] $/h): a large fleet reaches further up the offer book.</p>
+
+<h3 id="s7-5"><span class="secno">7.5</span>The effect of <var>N</var> and <var>M</var></h3>
+
+<p>By (1), <var>N</var> and <var>M</var> enter the match rate only through <var>K</var> = <var>N</var><var>M</var>. What had to be measured is whether a larger table slows the try. Block 3 varied <var>K</var> from 2<sup>18</sup>
+to 2<sup>26</sup> at <var>N</var> = 2<sup>10</sup> on three cards, and split <var>K</var> = 2<sup>22</sup> three ways (Table §T:kruns§, Figure §F:krate§).</p>
+
+<figure class="fig" id="fig-krate">
+<div class="chart" id="c-krate"></div>
+<figcaption><!--F:krate--><b>Figure §F:krate§.</b> Block 3: sustained rate per machine against table size <var>K</var> at <var>N</var> = 2<sup>10</sup>, Salad, <var>D</var> = 52. Each point is the median of one run of three machines with its 95% bootstrap interval (derived).
+Source: programme <span class="nw">facts.json</span>, keys k.*.rate.</figcaption>
+</figure>
+
+<<k_table>>
+
+<p><b>RTX 5080.</b> The rate at 2<sup>26</sup> was [[@k.5080.ratio_2p26_over_2p22.block3;f2]] of the rate at 2<sup>22</sup>. This is the number the pre-registered rule used (threshold [[@k.rule.threshold;f1]]), and it set block 5 to <var>K</var> = 2<sup>26</sup>.
+Each point is one run of three machines, so the larger fleets are better evidence. On Salad, [[@k.5080.salad.K26.fleet51.rate.n;n]] machines at 2<sup>26</sup> (block 5) against [[@k.5080.salad.K22.fleet44.rate.n;n]] at 2<sup>22</sup> (block 4) give
+[[@k.5080.salad.ratio_2p26_over_2p22.largen;f2]] ([[@k.5080.salad.ratio_2p26_over_2p22.largen.lo;f2]] to [[@k.5080.salad.ratio_2p26_over_2p22.largen.hi;f2]]). On Vast, 84 against 20 give
+[[@k.5080.vast.ratio_2p26_over_2p22.largen;f2]] ([[@k.5080.vast.ratio_2p26_over_2p22.largen.lo;f2]] to [[@k.5080.vast.ratio_2p26_over_2p22.largen.hi;f2]]), but these are different hosts at a different hour.
+Over all RTX 5080 machines the ratio is [[@k.5080.machines.ratio_2p26_over_2p22;f3]] ([[@k.5080.machines.ratio_2p26_over_2p22.lo;f3]] to [[@k.5080.machines.ratio_2p26_over_2p22.hi;f3]]; <var>n</var> = [[@k.5080.machines.ratio_2p26_over_2p22.n;n]], Welch; machines within a run are not independent).
+At 2<sup>26</sup> the RTX 5080 loses a few percent at most.</p>
+
+<p><b>RTX 3090.</b> It does lose. Its runs read [[@k.3090.K22.N1024.rate;p2]], [[@k.3090.K24.N1024.rate;p2]] and [[@k.3090.K26.N1024.rate;p2]] tries/s at 2<sup>22</sup>, 2<sup>24</sup> and 2<sup>26</sup>, a ratio of
+[[@k.3090.ratio_2p26_over_2p22;f2]] for the run pair. Against all [[@k.3090.salad_vs_vast_split.ratio_machines_le2p24;n]] earlier RTX 3090 machines the three machines at 2<sup>26</sup> are at
+[[@k.3090.machines.ratio_2p26_over_le2p24;f2]] ([[@k.3090.machines.ratio_2p26_over_le2p24.lo;f2]] to [[@k.3090.machines.ratio_2p26_over_le2p24.hi;f2]]). The two estimates bracket a drop of 10 to 20%.
+The cause (table size against the card's cache or memory) was not tested. <b>RTX 5090.</b> Taken only to 2<sup>24</sup>, where it was at [[@k.5090.ratio_2p24_over_2p22;f2]] of its 2<sup>22</sup> rate, one run each.</p>
+
+<p><b>Splits.</b> At <var>K</var> = 2<sup>22</sup> on the RTX 5080, (<var>N</var>, <var>M</var>) = (2<sup>14</sup>, 2<sup>8</sup>), (2<sup>10</sup>, 2<sup>12</sup>) and (2<sup>6</sup>, 2<sup>16</sup>) gave
+[[@split.N16384_M256.rate;p2]], [[@split.N1024_M4096.rate;p2]] and [[@split.N64_M65536.rate;p2]] tries/s. The two larger-<var>M</var> splits agree to 2%. <var>M</var> = 2<sup>8</sup> was
+[[14;n;d;F4 split.N16384_M256.over_ref (1.144)]]% faster, which is [[@split.range_in_run_sds;f1]] standard deviations of a three-machine median: suggestive, not established.
+Within what was measured, how <var>K</var> is split between <var>N</var> and <var>M</var> did not slow the RTX 5080.</p>
+
+<p><b>Yield per dollar.</b> Expected matches per dollar equal <var>K</var>/2<sup><var>D</var></sup> times tries per dollar, so at fixed <var>D</var> they should scale with <var>K</var> × rate. The fitted log–log slope of matches per dollar against <var>K</var>
+over 2<sup>18</sup> to 2<sup>26</sup> is [[@mpd_slope.5080;f2]] ([[@mpd_slope.5080.lo;f2]] to [[@mpd_slope.5080.hi;f2]]; <var>n</var> = 5 runs) for the RTX 5080 and [[@mpd_slope.3090;f2]] ([[@mpd_slope.3090.lo;f2]] to [[@mpd_slope.3090.hi;f2]])
+for the RTX 3090, both consistent with 1 (Salad price assumed). For the goal of solving all <var>N</var> groups, (6) says cost scales as 1/<var>M</var> at fixed <var>N</var>, so a larger <var>M</var> is cheaper until the rate drops;
+2<sup>26</sup> is the largest <var>K</var> measured.</p>
+
+<h3 id="s7-6"><span class="secno">7.6</span>Scaling with the number of machines</h3>
+
+<p>Block 4 ran the same setup (RTX 5080, <var>K</var> = 2<sup>22</sup>, <var>D</var> = 52) on fleets of nominally 1, 4, 16, 64 and as many machines as the market gave; block 5 adds a sixth point.
+The aggregate rate is the median, over steady minutes, of tries received per minute from the machines alive throughout the minute (Table §T:scaling§, Figure §F:scale§).</p>
+
+<<scaling_table>>
+
+<figure class="fig" id="fig-scale">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg>observed aggregate rate</span>
+<span><svg width="22" height="14"><line class="exp" x1="0" y1="7" x2="22" y2="7"/></svg>linear: <var>n</var> × the one-machine rate</span></div>
+<div class="chart" id="c-scale"></div>
+<figcaption><!--F:scale--><b>Figure §F:scale§.</b> Aggregate rate against machines alive, both on base-2 logarithmic scales. Observed values derived from measured stat lines (median over steady minutes);
+the line has slope 1 through the one-machine run. Source: programme <span class="nw">facts.json</span>, keys scale.*.</figcaption>
+</figure>
+
+<p>On the log–log scale the slope is [[@scale.loglog_slope;f3]] ([[@scale.loglog_slope.lo;f3]] to [[@scale.loglog_slope.hi;f3]]; <var>n</var> = 6 fleets), where 1 is linear.
+Per machine the rate falls from [[@scale.n1.log2_per_machine;p2]] to [[@scale.n115.log2_per_machine;p2]] tries/s, [[@scale.per_machine_loss_1_to_115;pct]] over the range. The reference is a single machine,
+and one machine differs from another by about 9%, so the efficiencies in Table §T:scaling§ are 1 within about ±0.1. No loss of throughput with fleet size was detected up to
+[[@scale.n115.machines_alive;n]] machines. The largest block-4 fleet asked for [[@b4.max.machines_requested;n]] machines, rented [[@b4.max.machines_rented;n]], had [[@b4.61816f.machines_searching;n]] searching and a median of
+[[@scale.n94.machines_alive;n]] alive in its steady minutes: supply, not the runner, set the size. Block 5 rented [[@b5.all.machines_rented;n]] machines in all and reached [[@b5.all.machines_searching;n]] searching.</p>
+
+<p><b>Live latency.</b> The time for a published state to reach a worker stayed flat, [[@scale.down_s_p50.min;f1]] to [[@scale.down_s_p50.max;f1]] s (median) at every size.
+The time for a line to reach the referee grew from [[@scale.n4.up_s_p50;f1]] s with 4 machines to [[@scale.n115.up_s_p50;f1]] s with 115, and the median duration of the loop's live pass from
+[[@scale.n1.pass_s_p50;f1]] s to [[@scale.n115.pass_s_p50;f1]] s. None of this limited the measurement.</p>
+
+<figure class="fig" id="fig-tick">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg>median scheduled tick</span>
+<span><svg width="14" height="14"><circle class="dot h" cx="7" cy="7" r="4.5"/></svg>95th percentile</span>
+<span><svg width="22" height="14"><line class="exp" x1="0" y1="7" x2="22" y2="7"/></svg>least-squares line through the medians</span>
+<span><svg width="22" height="14"><line class="proj" x1="0" y1="7" x2="22" y2="7"/></svg>its extrapolation (projected, untested)</span></div>
+<div class="chart" id="c-tick"></div>
+<figcaption><!--F:tick--><b>Figure §F:tick§.</b> Duration of the laptop loop's scheduled tick against machines alive (measured; <var>n</var> = 27 to 85 ticks per fleet). The loop is designed to tick every 30 s.
+Source: programme <span class="nw">facts.json</span>, keys scale.*.tick_s_*.</figcaption>
+</figure>
+
+<p><b>The loop is the limit.</b> The median scheduled tick grew by [[@scale.tick_p50_slope;f2]] s per machine ([[@scale.tick_p50_slope.lo;f2]] to [[@scale.tick_p50_slope.hi;f2]]; <var>R</var><sup>2</sup> = [[@scale.tick_p50_r2;f3]]):
+[[@scale.n1.tick_s_p50_scheduled;f1]] s at 1 machine, [[@scale.n62.tick_s_p50_scheduled;f0]] s at 62, [[@scale.n94.tick_s_p50_scheduled;f0]] s at 94 and [[@scale.n115.tick_s_p50_scheduled;f0]] s at 115,
+with 95th percentiles of [[@scale.n94.tick_s_p95_scheduled;f0]] s at 94 and [[@scale.n115.tick_s_p95_scheduled;f0]] s at 115 (Figure §F:tick§). A straight line gives [[@scale.tick_p50_at135;f0]] s at 135 machines and
+[[@scale.tick_p50_at300;f0]] s at 300 (projected). A load test before the window, on a simulated provider, had predicted 13 to 15 s at 256 machines; the real figure is several times that (L4).
+Throughput did not suffer, because the live pass runs on its own thread and a searching machine does not wait for a tick. But rents, replacements and hand-offs do, so a fleet well beyond 150 machines
+should not be trusted until the tick is made cheaper or the loop is split.</p>
+
+<h3 id="s7-7"><span class="secno">7.7</span>Projection: solving every group at <var>D</var> = 64</h3>
+
+<p>The projection converts (4) and (6) to card-hours and dollars with block 5's measured rate per card ([[@proj.rate_per_card;p2]] tries/s, <var>n</var> = [[@proj.rate_per_card.n;n]]) and its two unit costs.
+The in-task price ([[@proj.unit_usd_in_task;f3]] dollars per 2<sup>40</sup> tries) is the cost of tries performed. The rented-plus-tail price ([[@proj.unit_usd_rented_tail;f3]]) also pays for dead launches, boot and one assumed tail per machine
+at machine lives of about 90 minutes. A campaign with longer machine lives would pay less of those, so the true cost should lie between the two.</p>
+
+<<proj_table>>
+
+<figure class="fig" id="fig-proj">
+<div class="legend"><span><svg width="22" height="14"><line class="obs" x1="0" y1="7" x2="22" y2="7"/></svg>block 5, observed</span>
+<span><svg width="22" height="14"><line class="exp" x1="0" y1="7" x2="22" y2="7"/></svg>eq. (4), measured range</span>
+<span><svg width="22" height="14"><line class="proj" x1="0" y1="7" x2="22" y2="7"/></svg>eq. (4), projected</span>
+<span><svg width="22" height="14"><rect class="band" x="0" y="3" width="22" height="8"/></svg>±1.96 sd of eq. (3)</span></div>
+<div class="chart" id="c-proj"></div>
+<figcaption><!--F:proj--><b>Figure §F:proj§.</b> Fraction of the 2<sup>10</sup> groups solved against cumulative tries at <var>D</var> = 64, <var>M</var> = 2<sup>16</sup>. Block 5 covers the range to 2<sup>48.56</sup> tries (measured);
+beyond it the curve is the law (projected). Marked: the tries at which 90% and 99% of the groups are expected solved, and the expected tries to solve all of them (“all”).
+Sources: block 5 <span class="nw">solved_groups_t.csv</span>; programme <span class="nw">facts.json</span>, keys proj.M2p16.*.</figcaption>
+</figure>
+
+<p>The completion time is random: its standard deviation is [[@proj.sd_over_mean;pct]] of the mean for 2<sup>10</sup> equal groups, and the intervals in Table §T:proj§ are that spread with the price held at its point value.
+The price's own 95% interval adds [[−22;raw;p;F4 proj.M2p16.usd_in_task_price_ci_rel_lo = −0.224]]% to +[[8;n;p;F4 proj.M2p16.usd_in_task_price_ci_rel_hi = 0.085]]% to the in-task figure. Block 5 itself stopped
+[[2.35;f2;d;F4 proj.block5_log2_tries_over_M16_all_solved = −2.353]] log<sub>2</sub> units short of the all-solved expectation, a factor of [[5.1;f1;d;OWN 2^2.353]].
+With <var>M</var> = 2<sup>16</sup> a full solve fits under the $500 cap with room for the unlucky tail of the spread. With <var>M</var> = 2<sup>12</sup> it costs [[@proj.ratio_M16_over_M12_cost;f0]] times as much and does not.
+If group sizes vary, (6) must be integrated over the actual sizes: sizes spread evenly over 3,072 to 5,120 cost [[8;n;p;F4 proj.unequal_sizes_over_equal = 1.083]]% more than equal groups of the mean size.</p>
+
+<p>The projection assumes equal group sizes, 135 cards searching continuously, linear scaling (shown to 115 machines), block 5's rates and prices for both values of <var>M</var>
+(the rate was flat to <var>K</var> = 2<sup>26</sup> on the RTX 5080; an RTX 3090 would lose 10 to 20%), and Salad's list price and both tails as assumed.
+It is consistent with the phase-2 projection it replaces: for Salad RTX 5080s in-task, phase 2 gave [[2077;usd0;p;FP §6 (same in-task basis)]] at unequal sizes, and phase 4 gives [[@proj.M2p12.usd_in_task_salad;usd0]] at equal sizes,
+which becomes [[2098;usd0;p;OWN 1,937 × 1.083 (unequal-size factor)]] after the 8% size correction, within 1%.</p>

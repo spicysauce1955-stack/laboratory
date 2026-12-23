@@ -1,0 +1,2698 @@
+{
+ "en.prereg.sha256": {
+  "value": "d48431a11787b908a2945c3d001f4749f943b8db5be363d5e1960cef194387ea",
+  "unit": "sha256",
+  "basis": "measured",
+  "source": "sha256 of item2/analysis-operationalised.md; recorded as 'd48431a1...' in item2/VERDICT.md:4 and in full in the investigating session's preregistered.sha256"
+ },
+ "en.prereg.sealed_utc": {
+  "value": "2026-12-22T14:56:26Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "preregistered.sha256 line 1 (investigating session scratchpad item2/)"
+ },
+ "en.prereg.analysis_code_utc": {
+  "value": "2026-12-22T15:08:17Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "file time of the investigating session's analysis/analyse_item2.py (scratchpad)"
+ },
+ "en.prereg.analysis_tests": {
+  "value": 18,
+  "unit": "tests",
+  "basis": "measured",
+  "source": "item2/VERDICT.md:46; item2/analysis/test_analyse_item2.py (13 tests + 5 parametrised cases)"
+ },
+ "en.prereg.first_launch_utc": {
+  "value": "2026-12-22T14:58:39Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/manifest.json created_at (E2, the first launch)"
+ },
+ "en.prereg.lead_min": {
+  "value": 2.22745,
+  "unit": "min",
+  "basis": "derived",
+  "source": "en.prereg.first_launch_utc - en.prereg.sealed_utc"
+ },
+ "en.law.K_ks1": {
+  "value": 4194813,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv total_keys"
+ },
+ "en.law.ew_over_2pD": {
+  "value": 0.001985809,
+  "unit": "x 2^D tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv E_tries_to_finish_over_2^D"
+ },
+ "en.law.ew_ks1_log2": {
+  "value": 47.0239,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "A.expected_max(key_seed 1 sizes, 56); equals facts/stats/data/model_summary.csv E_tries_D56 1.4309e14"
+ },
+ "en.law.cv": {
+  "value": 0.184,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv CV_tries_to_finish"
+ },
+ "en.law.q01": {
+  "value": 0.7042,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q01_over_mean"
+ },
+ "en.law.q05": {
+  "value": 0.7634,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q05_over_mean"
+ },
+ "en.law.q10": {
+  "value": 0.7998,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q10_over_mean"
+ },
+ "en.law.q25": {
+  "value": 0.8707,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q25_over_mean"
+ },
+ "en.law.q50": {
+  "value": 0.9684,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q50_over_mean"
+ },
+ "en.law.q75": {
+  "value": 1.0939,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q75_over_mean"
+ },
+ "en.law.q90": {
+  "value": 1.2391,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q90_over_mean"
+ },
+ "en.law.q95": {
+  "value": 1.3443,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q95_over_mean"
+ },
+ "en.law.q99": {
+  "value": 1.5852,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv q99_over_mean"
+ },
+ "en.law.equal_size_bias": {
+  "value": -0.0769,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv equal_size_approx_bias"
+ },
+ "en.def.mask_slack_s": {
+  "value": 5.0,
+  "unit": "",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md; constant in item2/analysis/analyse_item2.py"
+ },
+ "en.def.end_n": {
+  "value": 50,
+  "unit": "",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md; constant in item2/analysis/analyse_item2.py"
+ },
+ "en.def.tail_epochs": {
+  "value": 10,
+  "unit": "",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md; constant in item2/analysis/analyse_item2.py"
+ },
+ "en.def.epoch_s": {
+  "value": 30.0,
+  "unit": "",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md; constant in item2/analysis/analyse_item2.py"
+ },
+ "en.def.solved_hits_cap": {
+  "value": 60,
+  "unit": "entries",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md 'Measure 2' (the 60 cap); item2/brief.md:36"
+ },
+ "en.def.calib_first": {
+  "value": 2,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md Measure 4"
+ },
+ "en.def.calib_last": {
+  "value": 974,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md Measure 4"
+ },
+ "en.prior.D2.est_share_last2": {
+  "value": 0.93,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/stats/findings.md:37 (93% of D2's last-two-groups exposure is estimated)"
+ },
+ "en.law.q025": {
+  "value": 0.73466,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "A.max_quantile(key_seed 1, 0.025)/E[W]"
+ },
+ "en.law.q975": {
+  "value": 1.44817,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "A.max_quantile(key_seed 1, 0.975)/E[W]"
+ },
+ "en.law.share_last24": {
+  "value": 0.5227,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/stats/data/model_orderstats.csv: 1 - share_of_E_total at k = 1000"
+ },
+ "en.law.share_last2": {
+  "value": 0.21211,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/stats/data/model_orderstats.csv: 1 - share_of_E_total at k = 1022"
+ },
+ "en.law.share_last1": {
+  "value": 0.14265,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/stats/data/model_orderstats.csv: 1 - share_of_E_total at k = 1023"
+ },
+ "en.d64.ew_log2": {
+  "value": 55.0239,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv d64.EW (3.6631e16 tries)"
+ },
+ "en.prior.P1.w_over_ew": {
+  "value": 1.438,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv tries_used_over_mean_need (calibrated effective tries; claims L1-P1)"
+ },
+ "en.prior.P1.pct": {
+  "value": 97.34,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_percentile (run time against 50,000 simulations of its own fleet)"
+ },
+ "en.prior.P1.goal_min": {
+  "value": 312.6,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_min (goal clock)"
+ },
+ "en.prior.P1.expected_min": {
+  "value": 217.7,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv expected_min"
+ },
+ "en.prior.P1.c": {
+  "value": 0.9645,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv c_bulk"
+ },
+ "en.prior.P1.est_share": {
+  "value": 0.0407,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/stats/data/tries_summary.csv estimated_share"
+ },
+ "en.prior.P1.verified_w_over_ew": {
+  "value": 1.42922,
+  "unit": "x E[W]",
+  "basis": "measured",
+  "source": "facts/perf/data/luck_d56.csv tries_verified (verified tasks only: a lower bound on W)"
+ },
+ "en.prior.P1.verified_pct": {
+  "value": 97.1624,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "facts/perf/data/luck_d56.csv tries_verified model_cdf"
+ },
+ "en.prior.P1.perf_mid_w_over_ew": {
+  "value": 1.48936,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/perf/data/luck_d56.csv tries_searched_mid (uncalibrated)"
+ },
+ "en.prior.P1.end_ratio": {
+  "value": 0.787352,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv observed/all_calibrated, bins 11-50+3-10+2-2+1-1 summed; interval as build_claims.gamma_rate_ci",
+  "lo": 0.584388,
+  "hi": 1.0201,
+  "n": 50
+ },
+ "en.prior.P1.end_p_slow": {
+  "value": 0.0353914,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "Gamma(n,1).sf(calibrated end exposure), as facts/stats/scripts/endphase.py"
+ },
+ "en.prior.P1.rented": {
+  "value": 21,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv machines_rented (20261221-175959-dcc264)"
+ },
+ "en.prior.D2.w_over_ew": {
+  "value": 1.005,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv tries_used_over_mean_need (calibrated effective tries; claims L1-D2)"
+ },
+ "en.prior.D2.pct": {
+  "value": 58.82,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_percentile (run time against 50,000 simulations of its own fleet)"
+ },
+ "en.prior.D2.goal_min": {
+  "value": 78.0,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_min (goal clock)"
+ },
+ "en.prior.D2.expected_min": {
+  "value": 77.8,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv expected_min"
+ },
+ "en.prior.D2.c": {
+  "value": 1.0233,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv c_bulk"
+ },
+ "en.prior.D2.est_share": {
+  "value": 0.2644,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/stats/data/tries_summary.csv estimated_share"
+ },
+ "en.prior.D2.verified_w_over_ew": {
+  "value": 0.722294,
+  "unit": "x E[W]",
+  "basis": "measured",
+  "source": "facts/perf/data/luck_d56.csv tries_verified (verified tasks only: a lower bound on W)"
+ },
+ "en.prior.D2.verified_pct": {
+  "value": 1.76703,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "facts/perf/data/luck_d56.csv tries_verified model_cdf"
+ },
+ "en.prior.D2.perf_mid_w_over_ew": {
+  "value": 0.982789,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/perf/data/luck_d56.csv tries_searched_mid (uncalibrated)"
+ },
+ "en.prior.D2.end_ratio": {
+  "value": 0.919709,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv observed/all_calibrated, bins 11-50+3-10+2-2+1-1 summed; interval as build_claims.gamma_rate_ci",
+  "lo": 0.682626,
+  "hi": 1.19159,
+  "n": 50
+ },
+ "en.prior.D2.end_p_slow": {
+  "value": 0.258805,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "Gamma(n,1).sf(calibrated end exposure), as facts/stats/scripts/endphase.py"
+ },
+ "en.prior.D2.rented": {
+  "value": 56,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv machines_rented (20261221-203415-f5e513)"
+ },
+ "en.prior.D4.w_over_ew": {
+  "value": 1.559,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv tries_used_over_mean_need (calibrated effective tries; claims L1-D4)"
+ },
+ "en.prior.D4.pct": {
+  "value": 98.84,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_percentile (run time against 50,000 simulations of its own fleet)"
+ },
+ "en.prior.D4.goal_min": {
+  "value": 150.7,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_min (goal clock)"
+ },
+ "en.prior.D4.expected_min": {
+  "value": 107.5,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv expected_min"
+ },
+ "en.prior.D4.c": {
+  "value": 0.9652,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv c_bulk"
+ },
+ "en.prior.D4.est_share": {
+  "value": 0.1814,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/stats/data/tries_summary.csv estimated_share"
+ },
+ "en.prior.D4.verified_w_over_ew": {
+  "value": 1.32164,
+  "unit": "x E[W]",
+  "basis": "measured",
+  "source": "facts/perf/data/luck_d56.csv tries_verified (verified tasks only: a lower bound on W)"
+ },
+ "en.prior.D4.verified_pct": {
+  "value": 94.1899,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "facts/perf/data/luck_d56.csv tries_verified model_cdf"
+ },
+ "en.prior.D4.perf_mid_w_over_ew": {
+  "value": 1.60087,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/perf/data/luck_d56.csv tries_searched_mid (uncalibrated)"
+ },
+ "en.prior.D4.end_ratio": {
+  "value": 0.790214,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv observed/all_calibrated, bins 11-50+3-10+2-2+1-1 summed; interval as build_claims.gamma_rate_ci",
+  "lo": 0.586512,
+  "hi": 1.02381,
+  "n": 50
+ },
+ "en.prior.D4.end_p_slow": {
+  "value": 0.0376139,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "Gamma(n,1).sf(calibrated end exposure), as facts/stats/scripts/endphase.py"
+ },
+ "en.prior.D4.rented": {
+  "value": 83,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv machines_rented (20261221-231839-20e3bf)"
+ },
+ "en.prior.D5.w_over_ew": {
+  "value": 1.53,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv tries_used_over_mean_need (calibrated effective tries; claims L1-D5)"
+ },
+ "en.prior.D5.pct": {
+  "value": 98.61,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_percentile (run time against 50,000 simulations of its own fleet)"
+ },
+ "en.prior.D5.goal_min": {
+  "value": 148.3,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv observed_min (goal clock)"
+ },
+ "en.prior.D5.expected_min": {
+  "value": 101.4,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv expected_min"
+ },
+ "en.prior.D5.c": {
+  "value": 0.9067,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv c_bulk"
+ },
+ "en.prior.D5.est_share": {
+  "value": 0.2029,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/stats/data/tries_summary.csv estimated_share"
+ },
+ "en.prior.D5.verified_w_over_ew": {
+  "value": 1.3447,
+  "unit": "x E[W]",
+  "basis": "measured",
+  "source": "facts/perf/data/luck_d56.csv tries_verified (verified tasks only: a lower bound on W)"
+ },
+ "en.prior.D5.verified_pct": {
+  "value": 95.0143,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "facts/perf/data/luck_d56.csv tries_verified model_cdf"
+ },
+ "en.prior.D5.perf_mid_w_over_ew": {
+  "value": 1.69187,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/perf/data/luck_d56.csv tries_searched_mid (uncalibrated)"
+ },
+ "en.prior.D5.end_ratio": {
+  "value": 0.944144,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv observed/all_calibrated, bins 11-50+3-10+2-2+1-1 summed; interval as build_claims.gamma_rate_ci",
+  "lo": 0.700762,
+  "hi": 1.22324,
+  "n": 50
+ },
+ "en.prior.D5.end_p_slow": {
+  "value": 0.323734,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "Gamma(n,1).sf(calibrated end exposure), as facts/stats/scripts/endphase.py"
+ },
+ "en.prior.D5.rented": {
+  "value": 78,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv machines_rented (20261222-015309-78a1a8)"
+ },
+ "en.prior.fisher_p": {
+  "value": 0.0008644,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv L2"
+ },
+ "en.prior.verified_fisher_p": {
+  "value": 0.0156918,
+  "unit": "p",
+  "basis": "derived",
+  "source": "facts/perf/data/luck_d56.csv tries_verified Fisher combined"
+ },
+ "en.prior.perf_mid_fisher_p": {
+  "value": 0.000257728,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/perf/data/luck_d56.csv tries_searched_mid Fisher combined"
+ },
+ "en.prior.end_ratio_pooled": {
+  "value": 0.854,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv E1-D56_all",
+  "lo": 0.74,
+  "hi": 0.977,
+  "n": 200
+ },
+ "en.prior.end_p_pooled": {
+  "value": 0.0105,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv E1-D56_all note (one-sided P(this slow) = 0.0105)"
+ },
+ "en.prior.end_ratio_noD5": {
+  "value": 0.828,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv E1-D56_without_D5",
+  "lo": 0.701,
+  "hi": 0.966,
+  "n": 150
+ },
+ "en.prior.end_ratio_verified": {
+  "value": 0.825,
+  "unit": "x bulk rate",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:102 (verified tries only, P = 0.002)"
+ },
+ "en.prior.end_p_verified": {
+  "value": 0.002,
+  "unit": "p",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:102"
+ },
+ "en.prior.end_ratio_lost_delivered": {
+  "value": 0.855,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_pooled.csv lost_delivered u<=50"
+ },
+ "en.prior.group_corr_lo": {
+  "value": -0.0428,
+  "unit": "Spearman rho",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv E9"
+ },
+ "en.prior.group_corr_hi": {
+  "value": 0.0291,
+  "unit": "Spearman rho",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv E9"
+ },
+ "en.prior.alive_at_goal": {
+  "value": 157,
+  "unit": "attempts",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv E12",
+  "n": 158
+ },
+ "en.prior.lost_hits": {
+  "value": 58,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/SYNTHESIS.md:47 (P1 9, D2 5, D4 24, D5 20)"
+ },
+ "en.prior.detection_3_50": {
+  "value": 0.928,
+  "unit": "observed/expected",
+  "basis": "measured",
+  "source": "facts/stats/data/detection_by_bin.csv all 3-50 (verified tasks)",
+  "lo": 0.802,
+  "hi": 1.0681
+ },
+ "en.prior.detection_all": {
+  "value": 0.9798,
+  "unit": "observed/expected",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv H1 (3,765 matches, 627 verified tasks)",
+  "lo": 0.9488,
+  "hi": 1.0117
+ },
+ "en.prior.fixed_lost_hits_after_D5_utc": {
+  "value": "2026-12-22T04:56:11Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "git log e-run: 2bf32a3 'merge: live re-run messages that reuse a delivered seq reach the referee' 2026-12-22T06:56:11+02:00; D5 ended 04:24:29Z (facts/perf/data/run_summary.csv)"
+ },
+ "en.d64.excess": {
+  "value": 1.441,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv d64.assumption.excess",
+  "lo": 0.983,
+  "hi": 1.692
+ },
+ "en.d64.salad3090_usd": {
+  "value": 1965.0,
+  "unit": "USD",
+  "basis": "estimated",
+  "source": "facts/perf/claims.csv d64.SaladRTX3090.usd_EW.tail1",
+  "lo": 1880.0,
+  "hi": 2090.0
+ },
+ "en.d64.salad3090_days": {
+  "value": 16.62,
+  "unit": "days",
+  "basis": "estimated",
+  "source": "facts/perf/claims.csv d64.SaladRTX3090.days48"
+ },
+ "en.d64.salad3090_usd_x_excess": {
+  "value": 2831.57,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "en.d64.salad3090_usd x en.d64.excess"
+ },
+ "en.d64.salad3090_days_x_excess": {
+  "value": 23.9494,
+  "unit": "days",
+  "basis": "projected",
+  "source": "en.d64.salad3090_days x en.d64.excess"
+ },
+ "en.d64.salad3090_usd_added": {
+  "value": 866.565,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "en.d64.salad3090_usd x (en.d64.excess - 1)"
+ },
+ "en.E1.run_id": {
+  "value": "20261222-145947-e21b88",
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/"
+ },
+ "en.E1.key_seed": {
+  "value": 2,
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_spec.json overrides"
+ },
+ "en.E1.K": {
+  "value": 4192516,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "group_sizes.json sum for this key_seed"
+ },
+ "en.E1.budget_usd": {
+  "value": 28.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_spec.json"
+ },
+ "en.E1.spent_usd": {
+  "value": 14.49911141,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/manifest.json fleet.spent_usd (accounted, tails included)"
+ },
+ "en.E1.loop_min": {
+  "value": 90.507955,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/manifest.json started_at -> ended_at"
+ },
+ "en.E1.goal_min": {
+  "value": 87.20355,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/state.json published_at[0] -> last accepted solution (live/log.jsonl)"
+ },
+ "en.E1.start_utc": {
+  "value": "2026-12-22T14:59:55Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/manifest.json started_at"
+ },
+ "en.E1.end_utc": {
+  "value": "2026-12-22T16:30:26Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/manifest.json ended_at"
+ },
+ "en.E1.rented": {
+  "value": 70,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json"
+ },
+ "en.E1.ready": {
+  "value": 68,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json ready_at"
+ },
+ "en.E1.peak": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json max concurrent rented_at..ended_at"
+ },
+ "en.E1.cards.3090": {
+  "value": 35,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json gpu_name"
+ },
+ "en.E1.cards.4090": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json gpu_name"
+ },
+ "en.E1.cards.5080": {
+  "value": 14,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json gpu_name"
+ },
+ "en.E1.cards.5090": {
+  "value": 20,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json gpu_name"
+ },
+ "en.E1.ends.goal": {
+  "value": 45,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json end_reason"
+ },
+ "en.E1.ends.self": {
+  "value": 18,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json end_reason"
+ },
+ "en.E1.ends.dead": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json end_reason"
+ },
+ "en.E1.ends.upgrade": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json end_reason"
+ },
+ "en.E1.ends.silent": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json end_reason"
+ },
+ "en.E1.tasks_verified": {
+  "value": 105,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/manifest.json fleet.tasks_verified",
+  "n": 280
+ },
+ "en.E1.stat_lines": {
+  "value": 7294,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/log.jsonl"
+ },
+ "en.E1.stat_lines_multi_epoch": {
+  "value": 0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/log.jsonl stat payloads with epochs > 1"
+ },
+ "en.E1.hit_lines": {
+  "value": 1038,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/log.jsonl"
+ },
+ "en.E1.clock_ahead_max_s": {
+  "value": 23.2,
+  "unit": "s",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) data notes (payload delivered before its own worker time)"
+ },
+ "en.E1.accept_lag_median_s": {
+  "value": 3.75045,
+  "unit": "s",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/log.jsonl: accept at minus earliest found_at, per group (mixed clocks)"
+ },
+ "en.E1.rerun_messages": {
+  "value": 249,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/state.json rerun_messages"
+ },
+ "en.E1.already_solved": {
+  "value": 14,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/log.jsonl verdicts"
+ },
+ "en.E1.invalid": {
+  "value": 0,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145947-e21b88/live/state.json summary.invalid"
+ },
+ "en.E1.tries_log2": {
+  "value": 47.0863,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level total_tries_measured"
+ },
+ "en.E1.usd_per_2p40": {
+  "value": 0.106701,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "spent_usd / (measured stat-line tries / 2^40)"
+ },
+ "en.E1.tail_usd": {
+  "value": 5.3785,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json billed_dph x billing_tail_s (1,860 s, assumed)"
+ },
+ "en.E1.tail_share": {
+  "value": 0.370954,
+  "unit": "fraction",
+  "basis": "assumed",
+  "source": "en.E1.tail_usd / spent_usd"
+ },
+ "en.E2.run_id": {
+  "value": "20261222-145839-a37830",
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/"
+ },
+ "en.E2.key_seed": {
+  "value": 3,
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_spec.json overrides"
+ },
+ "en.E2.K": {
+  "value": 4156118,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "group_sizes.json sum for this key_seed"
+ },
+ "en.E2.budget_usd": {
+  "value": 30.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_spec.json"
+ },
+ "en.E2.spent_usd": {
+  "value": 26.15674982,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/manifest.json fleet.spent_usd (accounted, tails included)"
+ },
+ "en.E2.loop_min": {
+  "value": 71.982707,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/manifest.json started_at -> ended_at"
+ },
+ "en.E2.goal_min": {
+  "value": 68.894983,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/state.json published_at[0] -> last accepted solution (live/log.jsonl)"
+ },
+ "en.E2.start_utc": {
+  "value": "2026-12-22T14:58:49Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/manifest.json started_at"
+ },
+ "en.E2.end_utc": {
+  "value": "2026-12-22T16:10:48Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/manifest.json ended_at"
+ },
+ "en.E2.rented": {
+  "value": 65,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json"
+ },
+ "en.E2.ready": {
+  "value": 55,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json ready_at"
+ },
+ "en.E2.peak": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json max concurrent rented_at..ended_at"
+ },
+ "en.E2.cards.5080": {
+  "value": 65,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json gpu_name"
+ },
+ "en.E2.ends.goal": {
+  "value": 47,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json end_reason"
+ },
+ "en.E2.ends.preempted": {
+  "value": 7,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json end_reason"
+ },
+ "en.E2.ends.dead": {
+  "value": 10,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json end_reason"
+ },
+ "en.E2.ends.other": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json end_reason"
+ },
+ "en.E2.tasks_verified": {
+  "value": 83,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/manifest.json fleet.tasks_verified",
+  "n": 280
+ },
+ "en.E2.stat_lines": {
+  "value": 5517,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/log.jsonl"
+ },
+ "en.E2.stat_lines_multi_epoch": {
+  "value": 0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/log.jsonl stat payloads with epochs > 1"
+ },
+ "en.E2.hit_lines": {
+  "value": 1038,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/log.jsonl"
+ },
+ "en.E2.accept_lag_median_s": {
+  "value": 3.75881,
+  "unit": "s",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/log.jsonl: accept at minus earliest found_at, per group (mixed clocks)"
+ },
+ "en.E2.rerun_messages": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/state.json rerun_messages"
+ },
+ "en.E2.already_solved": {
+  "value": 14,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/log.jsonl verdicts"
+ },
+ "en.E2.invalid": {
+  "value": 0,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-145839-a37830/live/state.json summary.invalid"
+ },
+ "en.E2.tries_log2": {
+  "value": 46.7555,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level total_tries_measured"
+ },
+ "en.E2.usd_per_2p40": {
+  "value": 0.242086,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "spent_usd / (measured stat-line tries / 2^40)"
+ },
+ "en.E3.run_id": {
+  "value": "20261222-163515-8c744e",
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/"
+ },
+ "en.E3.key_seed": {
+  "value": 4,
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_spec.json overrides"
+ },
+ "en.E3.K": {
+  "value": 4211940,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "group_sizes.json sum for this key_seed"
+ },
+ "en.E3.budget_usd": {
+  "value": 28.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_spec.json"
+ },
+ "en.E3.spent_usd": {
+  "value": 11.75732213,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/manifest.json fleet.spent_usd (accounted, tails included)"
+ },
+ "en.E3.loop_min": {
+  "value": 72.668714,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/manifest.json started_at -> ended_at"
+ },
+ "en.E3.goal_min": {
+  "value": 69.737667,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/state.json published_at[0] -> last accepted solution (live/log.jsonl)"
+ },
+ "en.E3.start_utc": {
+  "value": "2026-12-22T16:35:27Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/manifest.json started_at"
+ },
+ "en.E3.end_utc": {
+  "value": "2026-12-22T17:48:07Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/manifest.json ended_at"
+ },
+ "en.E3.rented": {
+  "value": 63,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json"
+ },
+ "en.E3.ready": {
+  "value": 61,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json ready_at"
+ },
+ "en.E3.peak": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json max concurrent rented_at..ended_at"
+ },
+ "en.E3.cards.3090": {
+  "value": 27,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json gpu_name"
+ },
+ "en.E3.cards.4090": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json gpu_name"
+ },
+ "en.E3.cards.5080": {
+  "value": 25,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json gpu_name"
+ },
+ "en.E3.cards.5090": {
+  "value": 10,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json gpu_name"
+ },
+ "en.E3.ends.goal": {
+  "value": 44,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json end_reason"
+ },
+ "en.E3.ends.self": {
+  "value": 15,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json end_reason"
+ },
+ "en.E3.ends.dead": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json end_reason"
+ },
+ "en.E3.ends.upgrade": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json end_reason"
+ },
+ "en.E3.ends.silent": {
+  "value": 2,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json end_reason"
+ },
+ "en.E3.tasks_verified": {
+  "value": 61,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/manifest.json fleet.tasks_verified",
+  "n": 280
+ },
+ "en.E3.stat_lines": {
+  "value": 5438,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/log.jsonl"
+ },
+ "en.E3.stat_lines_multi_epoch": {
+  "value": 0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/log.jsonl stat payloads with epochs > 1"
+ },
+ "en.E3.hit_lines": {
+  "value": 1042,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/log.jsonl"
+ },
+ "en.E3.clock_ahead_max_s": {
+  "value": 2.32,
+  "unit": "s",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) data notes (payload delivered before its own worker time)"
+ },
+ "en.E3.accept_lag_median_s": {
+  "value": 4.75774,
+  "unit": "s",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/log.jsonl: accept at minus earliest found_at, per group (mixed clocks)"
+ },
+ "en.E3.rerun_messages": {
+  "value": 484,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/state.json rerun_messages"
+ },
+ "en.E3.already_solved": {
+  "value": 18,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/log.jsonl verdicts"
+ },
+ "en.E3.invalid": {
+  "value": 0,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-163515-8c744e/live/state.json summary.invalid"
+ },
+ "en.E3.tries_log2": {
+  "value": 46.6169,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level total_tries_measured"
+ },
+ "en.E3.usd_per_2p40": {
+  "value": 0.119794,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "spent_usd / (measured stat-line tries / 2^40)"
+ },
+ "en.E3.tail_usd": {
+  "value": 4.56733,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json billed_dph x billing_tail_s (1,860 s, assumed)"
+ },
+ "en.E3.tail_share": {
+  "value": 0.388467,
+  "unit": "fraction",
+  "basis": "assumed",
+  "source": "en.E3.tail_usd / spent_usd"
+ },
+ "en.E4.run_id": {
+  "value": "20261222-175056-cbb33b",
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/"
+ },
+ "en.E4.key_seed": {
+  "value": 5,
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_spec.json overrides"
+ },
+ "en.E4.K": {
+  "value": 4194694,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "group_sizes.json sum for this key_seed"
+ },
+ "en.E4.budget_usd": {
+  "value": 28.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_spec.json"
+ },
+ "en.E4.spent_usd": {
+  "value": 11.65183688,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/manifest.json fleet.spent_usd (accounted, tails included)"
+ },
+ "en.E4.loop_min": {
+  "value": 74.049959,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/manifest.json started_at -> ended_at"
+ },
+ "en.E4.goal_min": {
+  "value": 71.063383,
+  "unit": "min",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/state.json published_at[0] -> last accepted solution (live/log.jsonl)"
+ },
+ "en.E4.start_utc": {
+  "value": "2026-12-22T17:51:08Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/manifest.json started_at"
+ },
+ "en.E4.end_utc": {
+  "value": "2026-12-22T19:05:11Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/manifest.json ended_at"
+ },
+ "en.E4.rented": {
+  "value": 62,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json"
+ },
+ "en.E4.ready": {
+  "value": 59,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json ready_at"
+ },
+ "en.E4.peak": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json max concurrent rented_at..ended_at"
+ },
+ "en.E4.cards.3090": {
+  "value": 29,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json gpu_name"
+ },
+ "en.E4.cards.5080": {
+  "value": 21,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json gpu_name"
+ },
+ "en.E4.cards.5090": {
+  "value": 12,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json gpu_name"
+ },
+ "en.E4.ends.goal": {
+  "value": 46,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json end_reason"
+ },
+ "en.E4.ends.self": {
+  "value": 10,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json end_reason"
+ },
+ "en.E4.ends.upgrade": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json end_reason"
+ },
+ "en.E4.ends.silent": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json end_reason"
+ },
+ "en.E4.tasks_verified": {
+  "value": 69,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/manifest.json fleet.tasks_verified",
+  "n": 280
+ },
+ "en.E4.stat_lines": {
+  "value": 5758,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/log.jsonl"
+ },
+ "en.E4.stat_lines_multi_epoch": {
+  "value": 0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/log.jsonl stat payloads with epochs > 1"
+ },
+ "en.E4.hit_lines": {
+  "value": 1037,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/log.jsonl"
+ },
+ "en.E4.clock_ahead_max_s": {
+  "value": 16.55,
+  "unit": "s",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) data notes (payload delivered before its own worker time)"
+ },
+ "en.E4.accept_lag_median_s": {
+  "value": 4.69214,
+  "unit": "s",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/log.jsonl: accept at minus earliest found_at, per group (mixed clocks)"
+ },
+ "en.E4.rerun_messages": {
+  "value": 836,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/state.json rerun_messages"
+ },
+ "en.E4.already_solved": {
+  "value": 13,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/log.jsonl verdicts"
+ },
+ "en.E4.invalid": {
+  "value": 0,
+  "unit": "verdicts",
+  "basis": "measured",
+  "source": "e-run/runs/20261222-175056-cbb33b/live/state.json summary.invalid"
+ },
+ "en.E4.tries_log2": {
+  "value": 46.6913,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level total_tries_measured"
+ },
+ "en.E4.usd_per_2p40": {
+  "value": 0.112748,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "spent_usd / (measured stat-line tries / 2^40)"
+ },
+ "en.E4.tail_usd": {
+  "value": 4.526,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json billed_dph x billing_tail_s (1,860 s, assumed)"
+ },
+ "en.E4.tail_share": {
+  "value": 0.388437,
+  "unit": "fraction",
+  "basis": "assumed",
+  "source": "en.E4.tail_usd / spent_usd"
+ },
+ "en.param.N": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4)"
+ },
+ "en.param.M_lo": {
+  "value": 3072,
+  "unit": "keys",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4) group_size"
+ },
+ "en.param.M_hi": {
+  "value": 5120,
+  "unit": "keys",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4) group_size"
+ },
+ "en.param.D": {
+  "value": 56,
+  "unit": "bits",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4)"
+ },
+ "en.param.work_log2": {
+  "value": 40.0,
+  "unit": "log2 tries per task",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4)"
+ },
+ "en.param.tasks": {
+  "value": 280,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "fleet_spec.json tasks"
+ },
+ "en.param.stat_every": {
+  "value": 1,
+  "unit": "epochs per stat line",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4)"
+ },
+ "en.param.rotate_s": {
+  "value": 30,
+  "unit": "s",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4)"
+ },
+ "en.param.prime_seed": {
+  "value": 1,
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4)"
+ },
+ "en.param.chains": {
+  "value": 4096,
+  "unit": "",
+  "basis": "measured",
+  "source": "e-run/runs/<id>/fleet_spec.json tasks[*].overrides (identical in E1-E4)"
+ },
+ "en.param.max_machines": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_spec.json max_machines (E1, E3, E4) and machines (E2)"
+ },
+ "en.cost.total_usd": {
+  "value": 64.06502024,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "sum of en.E*.spent_usd; item2/ledger.md"
+ },
+ "en.cost.cap_usd": {
+  "value": 91,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "item2/run-plan.md:4 (hard cap $91 accounted)"
+ },
+ "en.cost.salad_tail_s": {
+  "value": 1860,
+  "unit": "s per machine",
+  "basis": "assumed",
+  "source": "e-run/runs/<id>/fleet_state.json billing_tail_s (E1, E3, E4); unmeasured"
+ },
+ "en.prior.sims": {
+  "value": 50000,
+  "unit": "simulations per run",
+  "basis": "estimated",
+  "source": "facts/stats/findings.md:137 (50,000 draws); facts/stats/claims.csv L1-*"
+ },
+ "en.def.fisher_threshold": {
+  "value": 0.05,
+  "unit": "p",
+  "basis": "measured",
+  "source": "item2/analysis-operationalised.md 'Decision thresholds'"
+ },
+ "en.cost.budget_total": {
+  "value": 114.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "sum of en.E*.budget_usd (E4's was conditional on the cap)"
+ },
+ "en.cost.approved_lo_usd": {
+  "value": 43,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "item2/run-plan.md:3 ($43-91)"
+ },
+ "en.cost.share_of_cap": {
+  "value": 0.704011,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "en.cost.total_usd / 91"
+ },
+ "en.cost.salad_tail_usd": {
+  "value": 14.4718,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "sum of en.E1/E3/E4.tail_usd"
+ },
+ "en.cost.salad_runs_usd": {
+  "value": 37.90827042,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "en.E1/E3/E4.spent_usd summed"
+ },
+ "en.cost.salad_tail_share": {
+  "value": 0.381759,
+  "unit": "fraction",
+  "basis": "assumed",
+  "source": "en.cost.salad_tail_usd / en.cost.salad_runs_usd"
+ },
+ "en.cost.vast_over_salad_lo": {
+  "value": 2.02085,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "en.E2.usd_per_2p40 / the dearest Salad run's"
+ },
+ "en.cost.vast_over_salad_hi": {
+  "value": 2.26884,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "en.E2.usd_per_2p40 / the cheapest Salad run's"
+ },
+ "en.E.machines_rented": {
+  "value": 260,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "sum of en.E*.rented"
+ },
+ "en.E.stat_lines": {
+  "value": 24007,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "sum of en.E*.stat_lines"
+ },
+ "en.E.hit_lines": {
+  "value": 4155,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "sum of en.E*.hit_lines"
+ },
+ "en.det.E1.gt200": {
+  "value": 0.955042,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145947-e21b88 >200",
+  "lo": 0.910191,
+  "hi": 1.00153,
+  "n": 1701,
+  "expected": 1781.07,
+  "lines": 1638
+ },
+ "en.det.E1.51-200": {
+  "value": 0.977968,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145947-e21b88 51-200",
+  "lo": 0.930275,
+  "hi": 1.02747,
+  "n": 1576,
+  "expected": 1611.51,
+  "lines": 1474
+ },
+ "en.det.E1.11-50": {
+  "value": 1.00362,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145947-e21b88 11-50",
+  "lo": 0.951131,
+  "hi": 1.05824,
+  "n": 1368,
+  "expected": 1363.07,
+  "lines": 1238
+ },
+ "en.det.E1.3-10": {
+  "value": 1.02681,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145947-e21b88 3-10",
+  "lo": 0.989623,
+  "hi": 1.06504,
+  "n": 2876,
+  "expected": 2800.9,
+  "lines": 2180
+ },
+ "en.det.E1.1-2": {
+  "value": 1.01042,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145947-e21b88 1-2",
+  "lo": 0.952808,
+  "hi": 1.0706,
+  "n": 1148,
+  "expected": 1136.16,
+  "lines": 763
+ },
+ "en.det.E1.le50": {
+  "value": 1.01733,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145947-e21b88 <=50",
+  "lo": 0.990357,
+  "hi": 1.04486,
+  "n": 5392,
+  "expected": 5300.14,
+  "lines": 4181
+ },
+ "en.det.E2.gt200": {
+  "value": 1.04719,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145839-a37830 >200",
+  "lo": 1.00013,
+  "hi": 1.0959,
+  "n": 1859,
+  "expected": 1775.22,
+  "lines": 1424
+ },
+ "en.det.E2.51-200": {
+  "value": 0.995234,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145839-a37830 51-200",
+  "lo": 0.947325,
+  "hi": 1.04494,
+  "n": 1618,
+  "expected": 1625.75,
+  "lines": 1318
+ },
+ "en.det.E2.11-50": {
+  "value": 1.00568,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145839-a37830 11-50",
+  "lo": 0.957802,
+  "hi": 1.05532,
+  "n": 1655,
+  "expected": 1645.66,
+  "lines": 1319
+ },
+ "en.det.E2.3-10": {
+  "value": 1.02853,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145839-a37830 3-10",
+  "lo": 0.97896,
+  "hi": 1.07996,
+  "n": 1614,
+  "expected": 1569.23,
+  "lines": 1268
+ },
+ "en.det.E2.1-2": {
+  "value": 0.986413,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145839-a37830 1-2",
+  "lo": 0.863813,
+  "hi": 1.12154,
+  "n": 233,
+  "expected": 236.209,
+  "lines": 188
+ },
+ "en.det.E2.le50": {
+  "value": 1.01475,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-145839-a37830 <=50",
+  "lo": 0.981417,
+  "hi": 1.04893,
+  "n": 3502,
+  "expected": 3451.1,
+  "lines": 2775
+ },
+ "en.det.E3.gt200": {
+  "value": 0.975293,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-163515-8c744e >200",
+  "lo": 0.929636,
+  "hi": 1.02261,
+  "n": 1712,
+  "expected": 1755.37,
+  "lines": 1556
+ },
+ "en.det.E3.51-200": {
+  "value": 0.99429,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-163515-8c744e 51-200",
+  "lo": 0.943886,
+  "hi": 1.04669,
+  "n": 1457,
+  "expected": 1465.37,
+  "lines": 1320
+ },
+ "en.det.E3.11-50": {
+  "value": 1.00343,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-163515-8c744e 11-50",
+  "lo": 0.943424,
+  "hi": 1.06626,
+  "n": 1042,
+  "expected": 1038.43,
+  "lines": 919
+ },
+ "en.det.E3.3-10": {
+  "value": 1.02354,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-163515-8c744e 3-10",
+  "lo": 0.972084,
+  "hi": 1.07701,
+  "n": 1482,
+  "expected": 1447.92,
+  "lines": 1176
+ },
+ "en.det.E3.1-2": {
+  "value": 1.00057,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-163515-8c744e 1-2",
+  "lo": 0.922165,
+  "hi": 1.08386,
+  "n": 601,
+  "expected": 600.657,
+  "lines": 467
+ },
+ "en.det.E3.le50": {
+  "value": 1.01231,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-163515-8c744e <=50",
+  "lo": 0.977121,
+  "hi": 1.04843,
+  "n": 3125,
+  "expected": 3087.01,
+  "lines": 2562
+ },
+ "en.det.E4.gt200": {
+  "value": 0.98164,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-175056-cbb33b >200",
+  "lo": 0.936014,
+  "hi": 1.02892,
+  "n": 1737,
+  "expected": 1769.49,
+  "lines": 1619
+ },
+ "en.det.E4.51-200": {
+  "value": 1.00161,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-175056-cbb33b 51-200",
+  "lo": 0.953162,
+  "hi": 1.05189,
+  "n": 1602,
+  "expected": 1599.42,
+  "lines": 1478
+ },
+ "en.det.E4.11-50": {
+  "value": 1.1015,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-175056-cbb33b 11-50",
+  "lo": 1.03764,
+  "hi": 1.16825,
+  "n": 1110,
+  "expected": 1007.72,
+  "lines": 865
+ },
+ "en.det.E4.3-10": {
+  "value": 0.975043,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-175056-cbb33b 3-10",
+  "lo": 0.904826,
+  "hi": 1.04926,
+  "n": 714,
+  "expected": 732.276,
+  "lines": 596
+ },
+ "en.det.E4.1-2": {
+  "value": 0.985558,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-175056-cbb33b 1-2",
+  "lo": 0.936046,
+  "hi": 1.03701,
+  "n": 1484,
+  "expected": 1505.75,
+  "lines": 1200
+ },
+ "en.det.E4.le50": {
+  "value": 1.01918,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins 20261222-175056-cbb33b <=50",
+  "lo": 0.984743,
+  "hi": 1.05452,
+  "n": 3308,
+  "expected": 3245.74,
+  "lines": 2661
+ },
+ "en.det.pooled.gt200": {
+  "value": 0.989811,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins pooled_all >200",
+  "lo": 0.966772,
+  "hi": 1.01326,
+  "n": 7009,
+  "expected": 7081.15,
+  "lines": 6237
+ },
+ "en.det.pooled.51-200": {
+  "value": 0.992219,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins pooled_all 51-200",
+  "lo": 0.967776,
+  "hi": 1.01712,
+  "n": 6253,
+  "expected": 6302.04,
+  "lines": 5590
+ },
+ "en.det.pooled.11-50": {
+  "value": 1.02376,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins pooled_all 11-50",
+  "lo": 0.996057,
+  "hi": 1.05204,
+  "n": 5175,
+  "expected": 5054.89,
+  "lines": 4341
+ },
+ "en.det.pooled.3-10": {
+  "value": 1.02071,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins pooled_all 3-10",
+  "lo": 0.996391,
+  "hi": 1.04548,
+  "n": 6686,
+  "expected": 6550.33,
+  "lines": 5220
+ },
+ "en.det.pooled.1-2": {
+  "value": 0.996328,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins pooled_all 1-2",
+  "lo": 0.963431,
+  "hi": 1.03006,
+  "n": 3466,
+  "expected": 3478.78,
+  "lines": 2618
+ },
+ "en.det.pooled.le50": {
+  "value": 1.01611,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) detection_bins pooled_all <=50",
+  "lo": 1.00009,
+  "hi": 1.03233,
+  "n": 15327,
+  "expected": 15084.0,
+  "lines": 12179
+ },
+ "en.det.per_run_bins": {
+  "value": 20,
+  "unit": "bins",
+  "basis": "derived",
+  "source": "en_detection_all, runs x 5 bins"
+ },
+ "en.det.per_run_bins_excluding_1": {
+  "value": 2,
+  "unit": "bins",
+  "basis": "derived",
+  "source": "en_detection_all rows whose Garwood interval excludes 1: E2 >200; E4 11–50"
+ },
+ "en.expl.E4_11_50_excess": {
+  "value": 102.28,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "en_detection_all E4 11-50: observed - expected (exploratory)"
+ },
+ "en.expl.E4_11_50_z": {
+  "value": 3.22196,
+  "unit": "Poisson sd",
+  "basis": "derived",
+  "source": "(observed - expected) / sqrt(expected), E4 11-50 (exploratory)"
+ },
+ "en.det.late_shortfall": {
+  "value": false,
+  "unit": "",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) (pooled <=50 CI upper < 1)"
+ },
+ "en.mask.listed": {
+  "value": 24442,
+  "unit": "entries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) mask_check listed"
+ },
+ "en.mask.unlisted": {
+  "value": 0,
+  "unit": "entries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) solved_hits_n - listed"
+ },
+ "en.mask.cases": {
+  "value": 0,
+  "unit": "cases",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) mask_check cases"
+ },
+ "en.mask.after_t": {
+  "value": 0,
+  "unit": "cases",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) exploratory solve > t"
+ },
+ "en.mask.no_t": {
+  "value": 0,
+  "unit": "entries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) entries without t"
+ },
+ "en.mask.E1.listed": {
+  "value": 7632,
+  "unit": "entries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) mask_check listed"
+ },
+ "en.mask.E2.listed": {
+  "value": 5942,
+  "unit": "entries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) mask_check listed"
+ },
+ "en.mask.E3.listed": {
+  "value": 5256,
+  "unit": "entries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) mask_check listed"
+ },
+ "en.mask.E4.listed": {
+  "value": 5612,
+  "unit": "entries",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) mask_check listed"
+ },
+ "en.deliv.E1.incarnations": {
+  "value": 174,
+  "unit": "incarnations",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E1.written": {
+  "value": 1037,
+  "unit": "hit lines",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E1.loss": {
+  "value": 0,
+  "unit": "hit lines",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E2.incarnations": {
+  "value": 137,
+  "unit": "incarnations",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E2.written": {
+  "value": 1037,
+  "unit": "hit lines",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E2.loss": {
+  "value": 0,
+  "unit": "hit lines",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E3.incarnations": {
+  "value": 133,
+  "unit": "incarnations",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E3.written": {
+  "value": 1038,
+  "unit": "hit lines",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E3.loss": {
+  "value": 0,
+  "unit": "hit lines",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E4.incarnations": {
+  "value": 154,
+  "unit": "incarnations",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E4.written": {
+  "value": 1035,
+  "unit": "hit lines",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.E4.loss": {
+  "value": 0,
+  "unit": "hit lines",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery"
+ },
+ "en.deliv.incarnations": {
+  "value": 598,
+  "unit": "incarnations",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery, 4 runs"
+ },
+ "en.deliv.written": {
+  "value": 4147,
+  "unit": "hit lines",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery, 4 runs"
+ },
+ "en.deliv.delivered": {
+  "value": 4147,
+  "unit": "hit lines",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery, 4 runs"
+ },
+ "en.deliv.loss": {
+  "value": 0,
+  "unit": "hit lines",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery, 4 runs"
+ },
+ "en.deliv.after_last_upload": {
+  "value": 8,
+  "unit": "hit lines",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) delivery hits_after_E (not judged)"
+ },
+ "en.deliv.liveout_tasks": {
+  "value": 318,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) liveout_crosscheck (exploratory)"
+ },
+ "en.deliv.liveout_written_not_delivered": {
+  "value": 0,
+  "unit": "hits",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) liveout_crosscheck (exploratory)"
+ },
+ "en.deliv.liveout_written_hits": {
+  "value": 3582,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) liveout_crosscheck (exploratory)"
+ },
+ "en.E1.ew_log2": {
+  "value": 47.0281,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E1.w_log2": {
+  "value": 47.1054,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E1.w_over_ew": {
+  "value": 1.05508,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 0.734463,
+  "hi": 1.4483
+ },
+ "en.E1.pct": {
+  "value": 68.5641,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E1.upper_tail_p": {
+  "value": 0.314359,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E1.tail_share_w": {
+  "value": 0.0132303,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level W_tail_share_estimated"
+ },
+ "en.E1.tails": {
+  "value": 173,
+  "unit": "incarnations",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E1.w_accept_over_ew": {
+  "value": 1.0561,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level (exploratory)"
+ },
+ "en.E1.c": {
+  "value": 0.934431,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level c"
+ },
+ "en.E1.end_ratio": {
+  "value": 1.10581,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 0.820755,
+  "hi": 1.45788,
+  "n": 50
+ },
+ "en.E1.end_p_slow": {
+  "value": 0.742778,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E1.end_p_fast": {
+  "value": 0.257222,
+  "unit": "p",
+  "basis": "derived",
+  "source": "1 - en.E1.end_p_slow"
+ },
+ "en.E2.ew_log2": {
+  "value": 47.0341,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E2.w_log2": {
+  "value": 46.7736,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E2.w_over_ew": {
+  "value": 0.834765,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 0.735333,
+  "hi": 1.44635
+ },
+ "en.E2.pct": {
+  "value": 16.5541,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E2.upper_tail_p": {
+  "value": 0.834459,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E2.tail_share_w": {
+  "value": 0.0124475,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level W_tail_share_estimated"
+ },
+ "en.E2.tails": {
+  "value": 137,
+  "unit": "incarnations",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E2.w_accept_over_ew": {
+  "value": 0.83511,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level (exploratory)"
+ },
+ "en.E2.c": {
+  "value": 0.979169,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level c"
+ },
+ "en.E2.end_ratio": {
+  "value": 1.07042,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 0.794489,
+  "hi": 1.41122,
+  "n": 50
+ },
+ "en.E2.end_p_slow": {
+  "value": 0.665819,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E2.end_p_fast": {
+  "value": 0.334181,
+  "unit": "p",
+  "basis": "derived",
+  "source": "1 - en.E2.end_p_slow"
+ },
+ "en.E3.ew_log2": {
+  "value": 47.0122,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E3.w_log2": {
+  "value": 46.6374,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E3.w_over_ew": {
+  "value": 0.77121,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 0.73533,
+  "hi": 1.44677
+ },
+ "en.E3.pct": {
+  "value": 5.82435,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E3.upper_tail_p": {
+  "value": 0.941757,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E3.tail_share_w": {
+  "value": 0.0141448,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level W_tail_share_estimated"
+ },
+ "en.E3.tails": {
+  "value": 133,
+  "unit": "incarnations",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E3.w_accept_over_ew": {
+  "value": 0.772005,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level (exploratory)"
+ },
+ "en.E3.c": {
+  "value": 0.992749,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level c"
+ },
+ "en.E3.end_ratio": {
+  "value": 1.30004,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 0.964918,
+  "hi": 1.71395,
+  "n": 50
+ },
+ "en.E3.end_p_slow": {
+  "value": 0.958147,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E3.end_p_fast": {
+  "value": 0.0418527,
+  "unit": "p",
+  "basis": "derived",
+  "source": "1 - en.E3.end_p_slow"
+ },
+ "en.E4.ew_log2": {
+  "value": 47.0239,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E4.w_log2": {
+  "value": 46.7137,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E4.w_over_ew": {
+  "value": 0.806581,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 0.734872,
+  "hi": 1.44746
+ },
+ "en.E4.pct": {
+  "value": 11.117,
+  "unit": "percentile",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E4.upper_tail_p": {
+  "value": 0.88883,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E4.tail_share_w": {
+  "value": 0.0154269,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level W_tail_share_estimated"
+ },
+ "en.E4.tails": {
+  "value": 154,
+  "unit": "incarnations",
+  "basis": "estimated",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E4.w_accept_over_ew": {
+  "value": 0.807147,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level (exploratory)"
+ },
+ "en.E4.c": {
+  "value": 0.949155,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level c"
+ },
+ "en.E4.end_ratio": {
+  "value": 1.78748,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level",
+  "lo": 1.3267,
+  "hi": 2.35657,
+  "n": 50
+ },
+ "en.E4.end_p_slow": {
+  "value": 0.99989,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level"
+ },
+ "en.E4.end_p_fast": {
+  "value": 0.000109568,
+  "unit": "p",
+  "basis": "derived",
+  "source": "1 - en.E4.end_p_slow"
+ },
+ "en.end.pooled": {
+  "value": 1.26296,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) pooled_end",
+  "lo": 1.09398,
+  "hi": 1.45064,
+  "n": 200
+ },
+ "en.end.pooled_p_slow": {
+  "value": 0.999195,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) pooled_end"
+ },
+ "en.end.pooled_p_fast": {
+  "value": 0.000805443,
+  "unit": "p",
+  "basis": "derived",
+  "source": "1 - en.end.pooled_p_slow"
+ },
+ "en.expl.bulk_rate_vs_law": {
+  "value": 0.963318,
+  "unit": "x law",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level: sum n_early / sum S_early over E1-E4 (exploratory; the pooled c)",
+  "lo": 0.933289,
+  "hi": 0.993816,
+  "n": 3892
+ },
+ "en.expl.end_rate_vs_law": {
+  "value": 1.21725,
+  "unit": "x law",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) run_level: 200 / sum S_end over E1-E4, uncalibrated (exploratory)",
+  "lo": 1.05439,
+  "hi": 1.39164,
+  "n": 200
+ },
+ "en.verdict.fisher_p": {
+  "value": 0.932327,
+  "unit": "p",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) verdict"
+ },
+ "en.verdict.fisher_chi2": {
+  "value": 3.0321,
+  "unit": "chi2 (8 df)",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) verdict"
+ },
+ "en.verdict.above_p90": {
+  "value": 0,
+  "unit": "runs",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) verdict",
+  "n": 4
+ },
+ "en.verdict.text": {
+  "value": "chance and selection: no defect",
+  "unit": "",
+  "basis": "derived",
+  "source": "item2/analysis/analyse_item2.py re-run on e-run/runs/<id> (reproduces item2/analysis-summary.md) verdict"
+ },
+ "en.law.seed_quantile_max_rel_diff": {
+  "value": 0.00125501,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "max over E1-E4 of |q/E[W] / key_seed 1's - 1| at the 2.5% and 97.5% quantiles"
+ },
+ "en.E.w_over_ew_min": {
+  "value": 0.77121,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "min of en.E*.w_over_ew"
+ },
+ "en.E.w_over_ew_max": {
+  "value": 1.05508,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "max of en.E*.w_over_ew"
+ },
+ "en.E.ew_rel_spread": {
+  "value": 0.0151959,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "(max - min of E1-E4 E[W]) / E[W] key_seed 1"
+ },
+ "en.prior.rate_bin.gt200": {
+  "value": 1.00551,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv summed over 4 runs",
+  "lo": 0.971472,
+  "hi": 1.04012,
+  "n": 3296
+ },
+ "en.prior.rate_bin.51-200": {
+  "value": 0.969515,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv summed over 4 runs",
+  "lo": 0.893481,
+  "hi": 1.04861,
+  "n": 600
+ },
+ "en.prior.rate_bin.11-50": {
+  "value": 0.885808,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv summed over 4 runs",
+  "lo": 0.75387,
+  "hi": 1.02823,
+  "n": 160
+ },
+ "en.prior.rate_bin.3-10": {
+  "value": 0.92515,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv summed over 4 runs",
+  "lo": 0.632802,
+  "hi": 1.27214,
+  "n": 32
+ },
+ "en.prior.rate_bin.1-2": {
+  "value": 0.423594,
+  "unit": "x bulk rate",
+  "basis": "estimated",
+  "source": "facts/stats/data/endphase_bins.csv summed over 4 runs",
+  "lo": 0.182878,
+  "hi": 0.76367,
+  "n": 8
+ },
+ "en.expl.rate_bin.gt200": {
+  "value": 1.00334,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "build_en.py: time-change exposure per found-order solution, calibrated by each run's c, summed over E1-E4 (exploratory)",
+  "lo": 0.969376,
+  "hi": 1.03788,
+  "n": 3296
+ },
+ "en.expl.rate_bin.51-200": {
+  "value": 0.975461,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "build_en.py: time-change exposure per found-order solution, calibrated by each run's c, summed over E1-E4 (exploratory)",
+  "lo": 0.898961,
+  "hi": 1.05504,
+  "n": 600
+ },
+ "en.expl.rate_bin.11-50": {
+  "value": 1.29536,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "build_en.py: time-change exposure per found-order solution, calibrated by each run's c, summed over E1-E4 (exploratory)",
+  "lo": 1.10242,
+  "hi": 1.50362,
+  "n": 160
+ },
+ "en.expl.rate_bin.3-10": {
+  "value": 1.06787,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "build_en.py: time-change exposure per found-order solution, calibrated by each run's c, summed over E1-E4 (exploratory)",
+  "lo": 0.730421,
+  "hi": 1.46839,
+  "n": 32
+ },
+ "en.expl.rate_bin.1-2": {
+  "value": 1.64132,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "build_en.py: time-change exposure per found-order solution, calibrated by each run's c, summed over E1-E4 (exploratory)",
+  "lo": 0.708604,
+  "hi": 2.95902,
+  "n": 8
+ },
+ "en.E1.solved_t.max_z": {
+  "value": -3.24502,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "largest (observed - expected)/sd over en_solved_t rows with expected >= 100 (serially correlated points: descriptive, not a test)"
+ },
+ "en.E1.expected_solved_at_end": {
+  "value": 1023.62,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "sum_g 1 - exp(-m_g T/2^56) at the last group's found time, T = measured tries + tails"
+ },
+ "en.E2.solved_t.max_z": {
+  "value": -2.57457,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "largest (observed - expected)/sd over en_solved_t rows with expected >= 100 (serially correlated points: descriptive, not a test)"
+ },
+ "en.E2.expected_solved_at_end": {
+  "value": 1022.2,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "sum_g 1 - exp(-m_g T/2^56) at the last group's found time, T = measured tries + tails"
+ },
+ "en.E3.solved_t.max_z": {
+  "value": 2.12998,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "largest (observed - expected)/sd over en_solved_t rows with expected >= 100 (serially correlated points: descriptive, not a test)"
+ },
+ "en.E3.expected_solved_at_end": {
+  "value": 1021.16,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "sum_g 1 - exp(-m_g T/2^56) at the last group's found time, T = measured tries + tails"
+ },
+ "en.E4.solved_t.max_z": {
+  "value": -2.95024,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "largest (observed - expected)/sd over en_solved_t rows with expected >= 100 (serially correlated points: descriptive, not a test)"
+ },
+ "en.E4.expected_solved_at_end": {
+  "value": 1021.81,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "sum_g 1 - exp(-m_g T/2^56) at the last group's found time, T = measured tries + tails"
+ },
+ "en.solved_t.frac_in_band": {
+  "value": 0.906875,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "en_solved_t rows with observed inside the band",
+  "n": 1600
+ },
+ "en.solved_t.rows_below": {
+  "value": 93,
+  "unit": "rows",
+  "basis": "derived",
+  "source": "en_solved_t rows below the band"
+ },
+ "en.solved_t.rows_above": {
+  "value": 56,
+  "unit": "rows",
+  "basis": "derived",
+  "source": "en_solved_t rows above the band"
+ },
+ "en.law.p_outside_hist": {
+  "value": 0.00244095,
+  "unit": "probability",
+  "basis": "derived",
+  "source": "1 - P(0.6 <= W/E[W] < 1.8), key_seed 1"
+ },
+ "en.d56.above_p95": {
+  "value": 3,
+  "unit": "runs",
+  "basis": "derived",
+  "source": "count of the eight D=56 runs (en.prior.*.pct, en.E*.pct) above the law's 95th percentile: P1-D56, D4, D5"
+ },
+ "en.d56.runs": {
+  "value": 8,
+  "unit": "runs",
+  "basis": "derived",
+  "source": "P1-D56, D2, D4, D5, E1-E4"
+ },
+ "en.end.pooled_gamma_lo": {
+  "value": 1.09398,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "Gamma interval (chi2 2n both ends) on the pooled E1-E4 end ratio, for comparison"
+ },
+ "en.end.pooled_gamma_hi": {
+  "value": 1.44389,
+  "unit": "x bulk rate",
+  "basis": "derived",
+  "source": "Gamma interval (chi2 2n both ends) on the pooled E1-E4 end ratio, for comparison"
+ }
+}

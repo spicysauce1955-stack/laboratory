@@ -1,0 +1,179 @@
+<header>
+<h1>Fleet benchmark campaign, 21–23 December 2026</h1>
+<p class="docmeta">Technical report · laboratory project, research note 21 · issued 2026-12-23 ·
+<span>prepared for the project owner</span><br>
+Covers: live tasks in the fleet runner; vendor, kernel and hardware work; the <var>D</var> = 56 end-phase investigation; the <var>D</var> = 64 measurement programme</p>
+</header>
+
+<section class="abstract" aria-labelledby="abs">
+<h2 id="abs">Summary</h2>
+<p>Over three days the laboratory's fleet runner was given a channel to running tasks, and a
+synthetic benchmark was run on rented GPUs from Vast, Salad and RunPod to exercise it. One try of the
+benchmark is a 2048-bit modular multiplication, a hash and a lookup in a table of <var>K</var> = <var>N</var> × <var>M</var> keys; a try
+matches a given key with probability 2<sup>−<var>D</var></sup>. The campaign spent <<total_spend>> of lab-accounted money
+against approved caps of <<total_caps>>, in four phases.</p>
+<p>The law that predicts matches, <var>W</var><var>K</var>/2<sup><var>D</var></sup> for <var>W</var> tries, held wherever it was tested. At
+<var>D</var> = 52 the pooled ratio of observed to expected matches over [[@all.D52.runs;n]] runs was [[@all.D52.match_ratio;f3]]
+([[@all.D52.match_ratio.lo;f3]] to [[@all.D52.match_ratio.hi;f3]]; <var>n</var> = [[@all.D52.matches_observed;n]] matches). At <var>D</var> = 64 one run of
+[[@b5.log2_tries;p2]] tries found [[@b5.matches_observed;n]] matches against [[@b5.matches_expected;n]] expected, a ratio of [[@b5.match_ratio;f3]]
+([[@b5.match_ratio.lo;f3]] to [[@b5.match_ratio.hi;f3]]). Solved groups ran slightly above expectation in that run
+([[@b5.solved_observed;n]] against [[@b5.solved_expected;f1]], +[[@b5.solved_z;f1]] standard deviations). An apparent
+slowness at the end of four early <var>D</var> = 56 runs did not recur in four instrumented runs and was ruled chance plus selection
+under rules fixed in advance.</p>
+<p>Per try, the provider matters more than the card: on the same RTX 5080, Vast cost [[@b5.vast_over_salad.intask;f2]] times Salad
+while searching ([[@b5.vast_over_salad.intask.lo;f2]] to [[@b5.vast_over_salad.intask.hi;f2]]) and [[@b5.vast_over_salad.tail;f2]] times
+once dead launches and assumed billing tails are paid; every Salad price is an assumed list price. Throughput was linear in
+machine count to within a few percent up to [[@scale.n115.machines_alive;n]] machines. Table size up to <var>K</var> = 2<sup>26</sup>
+cost the RTX 5080 at most a few percent of its speed. Solving all 2<sup>10</sup> groups at <var>D</var> = 64 with <var>M</var> = 2<sup>16</sup> is
+projected at [[@proj.M2p16.usd_in_task;usd0]] to [[@proj.M2p16.usd_rented_tail;usd0]]; with <var>M</var> = 2<sup>12</sup> it costs 16 times as much.</p>
+</section>
+
+<nav class="toc" aria-labelledby="toc">
+<h2 id="toc">Contents</h2>
+<ol>
+<li><a href="#s1"><span class="n">1</span>Scope and outline of the campaign</a></li>
+<li><a href="#s2"><span class="n">2</span>The benchmark and the laws that predict it</a></li>
+<li><a href="#s3"><span class="n">3</span>Apparatus and method</a></li>
+<li><a href="#s4"><span class="n">4</span>Phase 1: proof of concept</a></li>
+<li><a href="#s5"><span class="n">5</span>Phase 2: vendors, kernels, hardware</a></li>
+<li><a href="#s6"><span class="n">6</span>Phase 3: slow <var>D</var> = 56 endings</a></li>
+<li><a href="#s7"><span class="n">7</span>Phase 4: <var>D</var> = 64 measurement programme</a></li>
+<li><a href="#s8"><span class="n">8</span>Cost of the campaign</a></li>
+<li><a href="#s9"><span class="n">9</span>Decisions</a></li>
+<li><a href="#s10"><span class="n">10</span>Limitations and open questions</a></li>
+<li><a href="#s11"><span class="n">11</span>Conclusions</a></li>
+<li><a href="#sA"><span class="n">A</span>Run registers</a></li>
+<li><a href="#sB"><span class="n">B</span>Disagreements between sources</a></li>
+<li><a href="#sC"><span class="n">C</span>Sources and traceability</a></li>
+</ol>
+</nav>
+
+<h2 id="s1"><span class="secno">1</span>Scope and outline of the campaign</h2>
+
+<p>The laboratory project runs experiments on rented machines. Its fleet runner hands the tasks of one run
+to machines it rents directly from Vast, Salad and RunPod, under a hard budget. Until this campaign a task's
+inputs were fixed when it started. The campaign added <em>live tasks</em>, whose inputs change while they run,
+and used a benchmark to test the feature and then to measure the fleet itself. The owner's note on the workload
+is the frame for everything below: “we are only doing 2048 modmult as a benchmark for general experiments.”</p>
+
+<p>The work fell into four phases (Table §T:campaign§). Phase 1 built live tasks and proved them on real machines, first with
+a value that changed on every accepted match (chain mode), then with a fresh value per 30 s epoch (rotate mode).
+Phase 2 raised the number of tries bought per dollar through vendor support, faster kernels and hardware probes.
+Phase 3 was a pre-registered investigation of why four <var>D</var> = 56 runs had ended slowly. Phase 4 measured
+matches through time at <var>D</var> = 64 and <var>D</var> = 52, hardware against price, the effect of <var>N</var> and <var>M</var>, and scaling with machine count.</p>
+
+<<campaign_table>>
+
+<p>Quantities in this report carry one of five labels. <em>Measured</em> values were read from a run's files
+as the lab or a worker recorded them, or are sums, medians or percentiles of such values. <em>Derived</em> values are
+computed from measured ones by a stated formula. <em>Estimated</em> values stand in where the files lack the value.
+<em>Assumed</em> values rest on an assumption the files cannot check; every Salad dollar and every billing tail is of this kind.
+<em>Projected</em> values extrapolate beyond what was run. Intervals are 95% unless stated, and the method is named where an interval is first used.
+Appendix C explains how each number traces to a source file.</p>
+
+<h2 id="s2"><span class="secno">2</span>The benchmark and the laws that predict it</h2>
+
+<h3 id="s2-1"><span class="secno">2.1</span>One try</h3>
+
+<p>A try takes the next exponent in a task's own range, multiplies a 2048-bit residue by the current multiplier
+modulo a fixed 2048-bit prime, hashes the 256-byte result with SHA-1, and looks the hash up in a table of keys.
+The table holds <var>N</var> groups; group <var>g</var> holds <var>M<sub>g</sub></var> random keys, and <var>K</var> = Σ<sub><var>g</var></sub> <var>M<sub>g</sub></var>
+(<var>K</var> = <var>N</var><var>M</var> when all groups have <var>M</var> keys). The hash matches a key when their low <var>D</var> bits agree, so a try matches a given key with
+probability 2<sup>−<var>D</var></sup>. The first match in a group <em>solves</em> the group. Every key is checked on every try whether
+or not its group is solved. Task ranges are disjoint, so no try is repeated (FS §1).</p>
+
+<<notation_table>>
+
+<h3 id="s2-2"><span class="secno">2.2</span>Matches</h3>
+
+<p>The keys' low <var>D</var> bits are distinct, so a try matches some key with probability <var>K</var>/2<sup><var>D</var></sup>, and tries are
+independent. The number of matches in <var>W</var> tries is binomial and, since the probability is at most
+2<sup>−26</sup> in every run here, Poisson to any precision that matters, with mean</p>
+
+<div class="eq"><div class="body"><var>μ</var>(<var>W</var>) = <var>W</var> <var>K</var> / 2<sup><var>D</var></sup></div><div class="no">(1)</div></div>
+
+<p>Equation (1) contains no fitted constant. The ratio of observed matches <var>n</var> to <var>μ</var> is therefore a direct test,
+and its interval is the exact (Garwood) Poisson interval of the count divided by <var>μ</var>:</p>
+
+<div class="eq"><div class="body">[ <var>χ</var><sup>2</sup><sub>0.025</sub>(2<var>n</var>) / 2<var>μ</var> ,&nbsp; <var>χ</var><sup>2</sup><sub>0.975</sub>(2<var>n</var> + 2) / 2<var>μ</var> ]</div><div class="no">(2)</div></div>
+
+<p>The half-width of (2) is close to 1.96/√<var>n</var>, so ±5% needs about 1,537 matches. That count was the stopping rule of the phase-4 runs.</p>
+
+<h3 id="s2-3"><span class="secno">2.3</span>Solved groups</h3>
+
+<p>Group <var>g</var> stays unsolved through <var>W</var> tries with probability exp(−<var>W</var><var>M<sub>g</sub></var>/2<sup><var>D</var></sup>), independently of the other
+groups. The number of solved groups <var>S</var>(<var>W</var>) is a sum of independent Bernoulli variables with</p>
+
+<div class="eq"><div class="body">E[<var>S</var>(<var>W</var>)] = Σ<sub><var>g</var></sub> <var>p<sub>g</sub></var> ,&nbsp;&nbsp; Var[<var>S</var>(<var>W</var>)] = Σ<sub><var>g</var></sub> <var>p<sub>g</sub></var>(1 − <var>p<sub>g</sub></var>) ,&nbsp;&nbsp; <var>p<sub>g</sub></var> = 1 − exp(−<var>W</var><var>M<sub>g</sub></var>/2<sup><var>D</var></sup>)</div><div class="no">(3)</div></div>
+
+<p>The band drawn around the expectation in this report is ±1.96 standard deviations from (3). With equal groups the solved fraction is
+<var>f</var> = 1 − e<sup>−<var>λ</var><var>W</var></sup> with <var>λ</var> = <var>M</var>/2<sup><var>D</var></sup>, so the work to solve a fraction <var>f</var> is</p>
+
+<div class="eq"><div class="body"><var>W</var>(<var>f</var>) = −ln(1 − <var>f</var>) · 2<sup><var>D</var></sup> / <var>M</var></div><div class="no">(4)</div></div>
+
+<h3 id="s2-4"><span class="secno">2.4</span>Work to solve every group</h3>
+
+<p>The run that solves all groups needs the largest of <var>N</var> independent exponential waits. Its distribution and mean are</p>
+
+<div class="eq"><div class="body">P(<var>W</var><sub>all</sub> ≤ <var>w</var>) = Π<sub><var>g</var></sub> (1 − exp(−<var>w</var><var>M<sub>g</sub></var>/2<sup><var>D</var></sup>))</div><div class="no">(5)</div></div>
+<div class="eq"><div class="body">E[<var>W</var><sub>all</sub>] = ∫<sub>0</sub><sup>∞</sup> [1 − Π<sub><var>g</var></sub> (1 − exp(−<var>w</var><var>M<sub>g</sub></var>/2<sup><var>D</var></sup>))] d<var>w</var> ,&nbsp;&nbsp; = (2<sup><var>D</var></sup>/<var>M</var>) <var>H<sub>N</sub></var> for equal groups</div><div class="no">(6)</div></div>
+
+<p>where <var>H<sub>N</sub></var> is the <var>N</var>-th harmonic number (<var>H</var><sub>1024</sub> = [[@proj.H_N;f3]]). Equation (5) also gives the percentile of an observed
+<var>W</var><sub>all</sub> under the law, which is how single runs are judged in §6.</p>
+
+<p>Phases 1 to 3 used <var>N</var> = 1,024 groups of 3,072 to 5,120 keys ([[4194813;n;m;MS total_keys]] keys with key seed 1). For those sizes (6) gives
+E[<var>W</var><sub>all</sub>] = [[1.986 × 10<sup>−3</sup>;raw;d;MS E_tries_to_finish_over_2^D = 1.985809e-03]] × 2<sup><var>D</var></sup>, that is
+[[8.9433e12;e2p;d;MS E_tries_D52]] tries at <var>D</var> = 52, [[1.4309e14;e2p;d;MS E_tries_D56]] at <var>D</var> = 56 and [[3.6632e16;e2p;d;MS E_tries_D64]] at <var>D</var> = 64 (derived, exact integral).
+The run-to-run standard deviation is [[0.184;pct1;d;MS CV_tries_to_finish]] of the mean, and the 5th, 50th, 95th and 99th percentiles are
+[[0.7634;f3;d;MS q05_over_mean]], [[0.9684;f3;d;MS q50_over_mean]], [[1.3443;f3;d;MS q95_over_mean]] and [[1.5852;f3;d;MS q99_over_mean]] times the mean.
+Small groups finish last, so the equal-size shortcut (2<sup><var>D</var></sup>/<span style="text-decoration:overline"><var>M</var></span>)<var>H<sub>N</sub></var> is
+[[0.0769;pct1;d;MS equal_size_approx_bias]] too low for these sizes (FS §1). Phase 4's long run used equal groups, for which the shortcut is exact and the
+standard deviation is [[@proj.sd_over_mean;pct1]] of the mean.</p>
+
+<p>The shape of (5) matters for how a run feels. In expectation [[0.52;pct;d;FS §1 (model_orderstats.csv)]] of the tries go to the last 24 groups,
+[[0.21;pct;d;FS §1]] to the last two and [[0.14;pct;d;FS §1]] to the last group alone. A long, quiet ending is the normal case, and a single run's length carries a
+factor of about 1.5 either way from chance (FS §3). By (4), solving 90% of equal groups costs [[@proj.M2p16.cost_frac_90pct_vs_all;pct]] of E[<var>W</var><sub>all</sub>] and 99% costs [[@proj.M2p16.cost_frac_99pct_vs_all;pct]] (<var>N</var> = 2<sup>10</sup>).</p>
+
+<h3 id="s2-5"><span class="secno">2.5</span>The two live modes</h3>
+
+<p>In <em>chain mode</em> the multiplier depends on a shared value <var>v</var> that changes on every accepted match. A match found under
+an old <var>v</var> is worthless, so the time between two accepted matches is a round trip <var>R</var> (match to referee, new <var>v</var> back
+to the machines) plus a search time <var>X</var>, exponential with mean 2<sup><var>D</var></sup>/(<var>L</var> × open keys) at fleet rate <var>L</var>:</p>
+
+<div class="eq"><div class="body">E[interval] = <var>R</var> + E[<var>X</var>] ,&nbsp;&nbsp; stale matches per accepted match = <var>R</var> <var>L</var> <var>K</var> / 2<sup><var>D</var></sup></div><div class="no">(7)</div></div>
+
+<p>In <em>rotate mode</em> <var>v</var> is a fixed public function of the key seed and the 30 s epoch number, never repeats, and is
+switched by each machine on its own clock. A claim is valid for its epoch whenever it arrives, the referee only records which
+claim solved each group first, and equations (1) to (6) apply with no latency term.</p>
+
+<h3 id="s2-6"><span class="secno">2.6</span>Statistics used</h3>
+
+<ul>
+<li><i>Match and detection ratios:</i> observed count over (1), exact Poisson interval (2).</li>
+<li><i>Shape of the match process (phase 4):</i> a time-rescaling test, in which a run's stat lines are placed in rescaled time
+(cumulative expected matches), cut into 20 equal bins, and the observed bin counts are tested against equal expectation by chi-square with 19 degrees of freedom;
+and a dispersion index, Pearson's statistic over its degrees of freedom across stat lines, conditional on the total, which is 1 for a Poisson process.</li>
+<li><i>Run-level luck:</i> the percentile of <var>W</var><sub>all</sub> from (5); several runs are combined by Fisher's method on the upper-tail probabilities.</li>
+<li><i>End-phase rate (phase 3):</i> the exposure <var>W</var> × open keys / 2<sup><var>D</var></sup> between consecutive solutions is Exp(1) whatever groups remain, so
+the exposure spent on the last 50 solutions is Gamma(50, 1) after a per-run scale <var>c</var> is fitted on solutions 2 to 974.</li>
+<li><i>Rates and prices:</i> a setup's rate is the median over machines of each machine's sustained rate, with a 95% bootstrap interval over machines.
+Machines within a run share hosts and hours, so these intervals are optimistic.</li>
+<li><i>Replicate noise (phase 4):</i> per-run noise from paired runs is √(mean squared difference / 2).</li>
+<li><i>Scaling and slopes:</i> ordinary least squares on log<sub>2</sub> scales, interval from the fit.</li>
+</ul>
+
+<h3 id="s2-7"><span class="secno">2.7</span>Units, clocks and money bases</h3>
+
+<p>By the owner's rule, tries are written as powers of two, rates as 2<sup><var>x</var></sup> tries/s and cost as dollars per 2<sup>40</sup> tries.
+Phases 1 to 3 were recorded in 10<sup>9</sup> tries/s and dollars per 10<sup>12</sup> tries; this report converts them
+(10<sup>9</sup> tries/s = 2<sup>29.90</sup> tries/s; $1 per 10<sup>12</sup> tries = $1.0995 per 2<sup>40</sup> tries). One task of 2<sup>40</sup> tries is
+about half an hour on an RTX 5080.</p>
+
+<p>Two clocks appear in the source reports and must not be mixed. The <em>goal clock</em> runs from the referee's first publish to its acceptance of the
+last solution. The <em>loop clock</em> runs from the run's start to its end and is 1.4 to 2.9 minutes longer (FP, Definitions). This report uses the goal clock for
+phases 1 and 2 unless it says otherwise.</p>
+
+<p>Money has four bases. <em>Machine $</em> is the recorded $/h of each machine times the time it was held. <em>Accounted $</em> adds
+a billing tail per machine and is what the lab charges against a budget. Per try, <em>in-task</em> cost is $/h over the rate while searching;
+<em>all rented</em> cost also pays for boot, idle time and dead launches; <em>with tail</em> adds the assumed tail. Three inputs are assumptions:
+that Salad bills its batch list price (Salad has no spend API), that Salad stops billing [[@assume.salad_tail_s;n]] s after a delete, and that Vast's tail is [[@assume.vast_tail_s;n]] s.</p>

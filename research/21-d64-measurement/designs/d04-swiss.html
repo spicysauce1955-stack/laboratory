@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D=64 throughput measurement</title>
+<meta name="claude:search" content="Measurement report on D=64 throughput: matches and solved groups against the expected law, cost per unit of work by card and provider, and scaling with machine count. Set in the Swiss International Typographic Style: a twelve-column grid used asymmetrically, flush-left grotesque type, black, white and one red, hairline rules and section numbers in the left column.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#ffffff,#111111);
+  --ink:light-dark(#000000,#f2f2f2);
+  --ink2:light-dark(#585858,#a6a6a6);
+  --hair:light-dark(#cfcfcf,#3b3b3b);
+  --grid:light-dark(#ececec,#262626);
+  --red:light-dark(#e3001b,#ff4f45);
+  --band:light-dark(rgba(0,0,0,.085),rgba(255,255,255,.12));
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:Archivo,"Helvetica Neue",Helvetica,Arial,sans-serif;
+  font-size:17px;line-height:1.5;font-kerning:normal}
+sup,sub{font-size:max(12px,.72em);line-height:0}
+sup{vertical-align:.5em} sub{vertical-align:-.25em}
+p{margin:0 0 .9em}
+h1,h2,h3{margin:0;font-weight:700}
+.wrap{max-width:1240px;margin:0 auto;padding:0 40px}
+.g{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:24px}
+.g>*{min-width:0}
+.n{grid-column:1/3}
+.c{grid-column:3/13}
+.t{grid-column:3/10}
+.w{grid-column:3/11}
+.side{grid-column:10/13}
+/* title block */
+.top{border-top:6px solid var(--ink);padding-top:22px}
+h1{grid-column:1/10;font-size:clamp(40px,6.2vw,78px);line-height:1;letter-spacing:-.025em;font-weight:700;margin-bottom:22px}
+.scope{grid-column:1/8;font-size:21px;line-height:1.35;margin:0 0 34px}
+.meta{grid-column:9/13;font-size:15px;line-height:1.45;margin:4px 0 34px;align-self:start}
+.meta dt{color:var(--ink2)}
+.meta dd{margin:0 0 10px}
+/* sections */
+.sec{border-top:1px solid var(--ink);padding:18px 0 44px}
+.num{font-size:30px;line-height:1.1;font-weight:700}
+h2{font-size:30px;line-height:1.1;letter-spacing:-.01em;margin-bottom:26px}
+h3{font-size:17px;margin:8px 0 6px}
+/* hero */
+.hero{grid-column:3/13;display:grid;grid-template-columns:repeat(10,minmax(0,1fr));column-gap:24px;margin:6px 0 34px}
+.hero>*{min-width:0}
+.big{grid-column:1/7;margin-left:-.055em !important;font-size:clamp(104px,17.5vw,224px);line-height:.8;font-weight:700;letter-spacing:-.045em;margin:0}
+.hero-side{grid-column:7/11;align-self:end}
+.int{font-size:clamp(34px,4.4vw,56px);line-height:1;font-weight:500;letter-spacing:-.02em;margin:0 0 14px}
+.hero-side p.lbl{font-size:15px;line-height:1.4;margin:0;color:var(--ink)}
+/* key figure list */
+.kf{grid-column:3/13;margin:8px 0 0;border-top:1px solid var(--ink)}
+.kf>div{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));column-gap:24px;border-bottom:1px solid var(--hair);padding:12px 0 12px;align-items:baseline}
+.kf .v{grid-column:1/4;font-size:clamp(30px,3.4vw,42px);line-height:1.05;font-weight:500;letter-spacing:-.02em}
+.kf .d{grid-column:4/10;font-size:15px;line-height:1.4}
+.decision{margin-top:10px}
+/* equations */
+.eqs{grid-column:3/13;margin:6px 0 18px;border-top:1px solid var(--hair)}
+.eq{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));column-gap:24px;padding:12px 0;border-bottom:1px solid var(--hair);align-items:baseline}
+.eq>*{min-width:0}
+.eq .say{grid-column:1/5;font-size:16px;line-height:1.45}
+.eq .f{grid-column:5/10;font-size:19px;line-height:1.4}
+.eq .no{grid-column:10/11;text-align:right;font-size:15px;color:var(--ink2)}
+.m{font-variant-numeric:lining-nums;white-space:nowrap}
+.m i{font-style:italic;padding-right:.04em}
+.wrapok{white-space:normal}
+/* tables */
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:4px 0 14px}
+.tw table.wide{min-width:640px}
+.tw table.mid{min-width:480px}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.35;font-variant-numeric:tabular-nums lining-nums}
+caption{text-align:left;font-weight:700;font-size:15px;padding:0 0 8px;caption-side:top}
+th{text-align:left;font-weight:600;vertical-align:bottom;padding:0 14px 7px 0;border-bottom:1px solid var(--ink)}
+td{vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--hair)}
+th:last-child,td:last-child{padding-right:0}
+.r{text-align:right}
+.nw{white-space:nowrap}
+.note{color:var(--ink2)}
+td.note{padding-left:0}
+.sm{font-size:14px;line-height:1.45}
+.tnote{font-size:15px;line-height:1.45;margin:0 0 6px}
+.tnote b{font-weight:600}
+/* figures */
+figure{margin:26px 0 8px}
+.readout{font-size:14px;line-height:1.4;color:var(--ink2);font-variant-numeric:tabular-nums;min-height:2.8em;margin:0 0 4px}
+.plot{width:100%;min-width:0}
+.plot svg{display:block;overflow:visible}
+figcaption{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));column-gap:24px;margin-top:12px;font-size:15px;line-height:1.45}
+figcaption .fn{grid-column:1/3;font-weight:700}
+figcaption .ft{grid-column:3/9}
+figcaption .ft p{margin:0 0 4px}
+figcaption .src{color:var(--ink2)}
+svg text{font-family:Archivo,"Helvetica Neue",Helvetica,Arial,sans-serif;fill:var(--ink)}
+.tk{font-size:13px;fill:var(--ink2);font-variant-numeric:tabular-nums}
+.atitle{font-size:13px}
+.lab{font-size:13px}
+.lab.muted{fill:var(--ink2)}
+.cat{font-size:14px;font-weight:600}
+.sup{font-size:12px}
+.ax{stroke:var(--ink);stroke-width:1;shape-rendering:crispEdges}
+.grid{stroke:var(--grid);stroke-width:1;shape-rendering:crispEdges}
+.ref{stroke:var(--hair);stroke-width:1}
+.band{fill:var(--band);stroke:none}
+.exp{fill:none;stroke:var(--ink);stroke-width:1.25}
+.obs{fill:none;stroke:var(--red);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.obsdot{fill:var(--red);stroke:var(--bg);stroke-width:2}
+.leader{stroke:var(--ink);stroke-width:.75}
+.cur{stroke:var(--ink2);stroke-width:1}
+.curdot-o{fill:var(--red);stroke:var(--bg);stroke-width:2}
+.curdot-e{fill:var(--ink);stroke:var(--bg);stroke-width:2}
+.hit{fill:transparent;cursor:crosshair}
+.rng{stroke:var(--red);stroke-width:1.25}
+.dot-s{fill:var(--red);stroke:var(--bg);stroke-width:2}
+.dot-v{fill:var(--bg);stroke:var(--red);stroke-width:1.75}
+svg:focus{outline:none}
+svg:focus-visible{outline:1px solid var(--ink);outline-offset:4px}
+.end{border-top:6px solid var(--ink);padding:14px 0 48px;font-size:15px}
+.end p{grid-column:3/10;color:var(--ink2)}
+@media (max-width:959px){
+  .wrap{padding:0 24px}
+  .g{column-gap:16px}
+  .n{grid-column:1/2} .c,.t,.w{grid-column:2/13} .side{grid-column:2/13}
+  h1{grid-column:1/13} .scope{grid-column:1/12} .meta{grid-column:1/13;display:grid;grid-template-columns:1fr 1fr;column-gap:16px}
+  .hero{grid-column:2/13}
+  .kf{grid-column:2/13} .eqs{grid-column:2/13}
+  .eq .say{grid-column:1/11} .eq .f{grid-column:1/10;margin-top:4px} .eq .no{grid-column:10/11}
+  .end p{grid-column:2/13}
+}
+@media (max-width:599px){
+  body{font-size:16px}
+  .wrap{padding:0 16px}
+  .n,.c,.t,.w,.side{grid-column:1/-1}
+  .num{margin-bottom:6px}
+  h2{font-size:26px}
+  .meta{display:block}
+  .hero{grid-column:1/-1;display:block}
+  .hero-side{margin-top:18px}
+  .kf{grid-column:1/-1}
+  .kf>div{display:block}
+  .kf .v,.kf .d{display:block}
+  .kf .d{margin-top:4px}
+  .eqs{grid-column:1/-1}
+  .eq{display:block}
+  .eq>span{display:block}
+  .eq .f{margin:6px 0 0;white-space:normal}
+  .eq .no{display:block;text-align:left;margin-top:2px}
+  figcaption{display:block}
+  figcaption .fn{margin-bottom:2px}
+  .end p{grid-column:1/-1}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top g">
+  <h1>D=64 throughput measurement</h1>
+  <p class="scope">Matches and solved groups against the expected law, cost per unit of work by card and provider, and scaling with table size and machine count.</p>
+  <dl class="meta">
+    <div><dt>Programme window</dt><dd>2026-12-22 19:40 to 2026-12-23 00:32&nbsp;UTC (4.9&nbsp;h used of a 16&nbsp;h window)</dd></div>
+    <div><dt>Runs</dt><dd>36 (5 blocks)</dd></div>
+    <div><dt>Status</dt><dd>Complete; code in pull request #30 (not merged)</dd></div>
+  </dl>
+</header>
+
+<section class="sec g" aria-labelledby="s0">
+  <div class="n"></div>
+  <h2 class="c" id="s0">Summary</h2>
+  <div class="hero">
+    <p class="big">1.021</p>
+    <div class="hero-side">
+      <p class="int">0.971 to 1.073</p>
+      <p class="lbl">Observed/expected matches in the main run (block 5), with its 95% interval</p>
+    </div>
+  </div>
+  <div class="t">
+    <p>At D=64 the matches follow the expected law, and the law is tight enough to plan with. The main run (block 5) searched 2<sup>48.56</sup> tries in 99.6 minutes and found 1,537 matches against 1,505.3 expected: observed/expected 1.021 (95% interval 0.971 to 1.073).</p>
+    <p>Solved groups came out at 809 of 1,024 against 788.6 expected (95% band 762 to 815), +1.5&nbsp;sd: above expectation, within chance for one run.</p>
+    <h3 class="decision">Decision</h3>
+    <p>Stop early and plan from the law. Solving every group with <i>N</i>&nbsp;=&nbsp;2<sup>10</sup> groups of <i>M</i>&nbsp;=&nbsp;2<sup>16</sup> keys costs about $192 (in-task) to $295 (with dead launches and billing tails) and about 6.3&nbsp;h on 135 RTX&nbsp;5080 cards. With <i>M</i>&nbsp;=&nbsp;2<sup>12</sup> it costs 16 times as much: $3,069 to $4,718 and 4.2 days, far over the $500 cap.</p>
+  </div>
+  <div class="kf">
+    <div><span class="v">809</span><span class="d">solved groups observed, against 788.6 expected</span></div>
+    <div><span class="v">$0.053</span><span class="d">cheapest cost per 2<sup>40</sup> tries: RTX&nbsp;3090 on Salad (Salad price assumed)</span></div>
+    <div><span class="v">0.979</span><span class="d">scaling slope (0.948 to 1.010) from 1 to 115 machines; 1 is linear</span></div>
+    <div><span class="v">$100.58</span><span class="d">spent, of a $500 cap</span></div>
+  </div>
+</section>
+
+<section class="sec g" aria-labelledby="s1">
+  <div class="n num">1</div>
+  <h2 class="c" id="s1">Theory: the expected law</h2>
+  <p class="t">The workload is a benchmark used for general experiments: each try is one 2048-bit modular multiplication followed by a hash, and the result is compared against a table of <span class="m"><i>K</i> = <i>N</i> × <i>M</i></span> keys, arranged as <i>N</i> groups of <i>M</i> keys. Each key matches a given try with probability <span class="m">2<sup>−<i>D</i></sup></span>.</p>
+  <div class="eqs">
+    <div class="eq"><span class="say">Expected matches after <i>T</i> tries; <i>X</i> is Poisson distributed</span><span class="f m"><i>E</i>[<i>X</i>] = <i>T</i> · <i>K</i> / 2<sup><i>D</i></sup></span><span class="no">(1)</span></div>
+    <div class="eq"><span class="say">A group is solved at its first match. After <i>T</i> tries</span><span class="f m"><i>P</i>(group <i>g</i> solved) = 1 − exp(−<i>T</i> · <i>M<sub>g</sub></i> / 2<sup><i>D</i></sup>)</span><span class="no">(2)</span></div>
+    <div class="eq"><span class="say">so the expected number of solved groups is</span><span class="f m">Σ<sub><i>g</i></sub> (1 − exp(−<i>T</i> · <i>M<sub>g</sub></i> / 2<sup><i>D</i></sup>))</span><span class="no">(3)</span></div>
+    <div class="eq"><span class="say">Tries to solve a fraction <i>f</i> of equal groups</span><span class="f m"><i>T<sub>f</sub></i> = −ln(1 − <i>f</i>) · 2<sup><i>D</i></sup> / <i>M</i></span><span class="no">(4)</span></div>
+    <div class="eq"><span class="say">Expected tries to solve all <i>N</i> groups, where <i>H<sub>N</sub></i> is the <i>N</i>-th harmonic number (<i>H</i><sub>1024</sub> = 7.509). Its standard deviation is 17% of the mean.</span><span class="f m"><i>E</i>[<i>T</i><sub>all</sub>] = (2<sup><i>D</i></sup> / <i>M</i>) · <i>H<sub>N</sub></i></span><span class="no">(5)</span></div>
+  </div>
+  <p class="t">Consequence: 90% of the groups cost 31% of the all-solved tries, and 99% cost 61%.</p>
+</section>
+
+<section class="sec g" aria-labelledby="s2">
+  <div class="n num">2</div>
+  <h2 class="c" id="s2">What was run</h2>
+  <p class="t">Five blocks, in this order, inside one window.</p>
+  <div class="c tw">
+    <table class="mid">
+      <caption>Table 1. Blocks</caption>
+      <thead><tr><th>Block</th><th>Purpose</th><th class="nw">UTC</th><th class="r">Runs</th><th class="r">Spend, $</th></tr></thead>
+      <tbody>
+        <tr><td>smoke</td><td>end-to-end check of the scheduler (also block 2’s first run)</td><td class="nw">19:41–20:05</td><td class="r">1</td><td class="r">0.41</td></tr>
+        <tr><td>3</td><td>table size <i>K</i> = 2<sup>18</sup> to 2<sup>26</sup> on RTX 5080, 3090, 5090</td><td class="nw">20:05–20:32</td><td class="r">14</td><td class="r">5.36</td></tr>
+        <tr><td>2</td><td>card × provider × <i>D</i> (52, 64), 3 machines, 20 min</td><td class="nw">20:32–21:03</td><td class="r">15</td><td class="r">5.51</td></tr>
+        <tr><td>4</td><td>machine count 1, 4, 16, 64, max</td><td class="nw">21:03–22:41</td><td class="r">5</td><td class="r">31.57</td></tr>
+        <tr><td>5</td><td>main D=64 run</td><td class="nw">22:41–00:32</td><td class="r">1</td><td class="r">57.73</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="w tw">
+    <table>
+      <caption>Table 2. Parameters of block 5</caption>
+      <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>difficulty <i>D</i></td><td>64</td></tr>
+        <tr><td>groups <i>N</i></td><td>2<sup>10</sup> = 1,024</td></tr>
+        <tr><td>keys per group <i>M</i></td><td>2<sup>16</sup></td></tr>
+        <tr><td>table size <i>K</i></td><td>2<sup>26</sup> (chosen by a rule fixed before block 3: largest <i>K</i> at ≥&nbsp;0.8× the 2<sup>22</sup> rate)</td></tr>
+        <tr><td>card</td><td>RTX 5080</td></tr>
+        <tr><td>providers</td><td>Salad (batch priority) and Vast (on-demand, plus interruptible bids)</td></tr>
+        <tr><td>machines</td><td>165 requested, 175 rented, 135 searching (51 Salad, 84 Vast)</td></tr>
+        <tr><td>stopping rule</td><td>stop at 1,537 matches (Poisson interval ±5%)</td></tr>
+        <tr><td>duration</td><td>99.6 min</td></tr>
+        <tr><td>tries</td><td>2<sup>48.56</sup></td></tr>
+        <tr><td>cost</td><td>$57.73</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="sec g" aria-labelledby="s3">
+  <div class="n num">3</div>
+  <h2 class="c" id="s3">Expected against observed</h2>
+  <p class="t">Block 5 unless stated.</p>
+  <div class="c tw">
+    <table class="wide">
+      <caption>Table 3. Expected against observed</caption>
+      <thead><tr><th>Quantity</th><th class="r">Expected</th><th class="r">Observed</th><th class="r">Ratio</th><th class="nw">95% interval</th><th>Test</th></tr></thead>
+      <tbody>
+        <tr><td>matches</td><td class="r">1,505.3</td><td class="r">1,537</td><td class="r">1.021</td><td class="nw">0.971 to 1.073</td><td></td></tr>
+        <tr><td>solved groups of 1,024</td><td class="r">788.6<br><span class="note sm nw">band 762 to 815</span></td><td class="r">809</td><td class="r">1.026</td><td class="nw">0.993 to 1.061</td><td class="nw">+1.5 sd</td></tr>
+        <tr><td>fraction solved at 1.47 expected matches per group, %</td><td class="r">77.0</td><td class="r">79.0</td><td></td><td></td><td></td></tr>
+        <tr><td>per-line dispersion (variance/mean)</td><td class="r">1</td><td class="r">0.994</td><td></td><td></td><td class="nw"><i>p</i> = 0.68</td></tr>
+        <tr><td>time-rescaling test, 20 bins</td><td class="r">uniform</td><td class="r">–</td><td></td><td></td><td class="nw"><i>p</i> = 0.28</td></tr>
+        <tr><td>cumulative matches inside the 95% band, minute marks</td><td class="r nw">104 of 104</td><td class="r nw">104 of 104</td><td></td><td></td><td></td></tr>
+        <tr><td>D=52, 26 runs pooled (2<sup>47.62</sup> tries, 260,761 matches)</td><td class="r">ratio 1</td><td></td><td class="r">1.002</td><td class="nw">0.998 to 1.006</td><td>all 26 runs’ intervals contain 1</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="t tnote"><b>Note.</b> Matches were checked live (two per stat line) and at task verification, not re-checked exhaustively offline.</p>
+
+  <figure class="c" id="fig1">
+    <p class="readout" aria-live="polite"></p>
+    <div class="plot"></div>
+    <figcaption><span class="fn">Figure 1</span><span class="ft"><p>Cumulative matches against time, block 5. Observed step line (red); expected line; 95% Poisson band. Observed matches stayed inside the 95% band at all 104 minute marks; the run stopped at 1,537 matches, 2<sup>48.56</sup> tries.</p><p class="src">Data: block5_matches_by_minute, one point per minute.</p></span></figcaption>
+  </figure>
+
+  <figure class="c" id="fig2">
+    <p class="readout" aria-live="polite"></p>
+    <div class="plot"></div>
+    <figcaption><span class="fn">Figure 2</span><span class="ft"><p>Solved groups against time, block 5. Observed (red); expected; pointwise 95% band. 94.4% of the 20,106 stat-line points lie inside the pointwise band; all points outside are above it, between minutes 5 and 73. The points are serially correlated, so this is a description, not a test.</p><p class="src">Data: block5_solved_groups, one point per 30&nbsp;s.</p></span></figcaption>
+  </figure>
+</section>
+
+<section class="sec g" aria-labelledby="s4">
+  <div class="n num">4</div>
+  <h2 class="c" id="s4">Hardware against price</h2>
+  <p class="t">Block 2. Each cell is two runs of three machines (D=52 and D=64; speed does not depend on <i>D</i>, so they are replicates). The range is the two runs’ values. Per-run noise: 0.072 log2 on speed (about 5%), 4.5% on in-task cost.</p>
+  <div class="w tw">
+    <table class="wide">
+      <caption>Table 4. Cost per unit of work by card and provider</caption>
+      <thead><tr><th>Card</th><th>Provider</th><th class="r">$/h</th><th></th><th class="r">Rate, 2<sup><i>x</i></sup> tries/s</th><th class="r">In-task $ per 2<sup>40</sup> tries</th><th class="r">Range</th></tr></thead>
+      <tbody>
+        <tr><td class="nw">RTX 3090</td><td>Salad</td><td class="r">0.09</td><td class="note sm">assumed</td><td class="r">28.94</td><td class="r">0.053</td><td class="r nw">0.052–0.055</td></tr>
+        <tr><td class="nw">RTX 3090</td><td>Vast</td><td class="r">0.169</td><td></td><td class="r">28.80</td><td class="r">0.106</td><td class="r nw">0.105–0.107</td></tr>
+        <tr><td class="nw">RTX 4090</td><td>Salad</td><td colspan="5">no supply; both runs cancelled at $0</td></tr>
+        <tr><td class="nw">RTX 4090</td><td>Vast</td><td class="r nw">0.36–0.38</td><td></td><td class="r">30.29</td><td class="r">0.085</td><td class="r nw">0.084–0.087</td></tr>
+        <tr><td class="nw">RTX 5080</td><td>Salad</td><td class="r">0.15</td><td class="note sm">assumed</td><td class="r">29.46</td><td class="r">0.062</td><td class="r nw">0.058–0.066</td></tr>
+        <tr><td class="nw">RTX 5080</td><td>Vast</td><td class="r">0.233</td><td></td><td class="r">29.43</td><td class="r">0.095</td><td class="r nw">0.093–0.097</td></tr>
+        <tr><td class="nw">RTX 5090</td><td>Salad</td><td class="r">0.25</td><td class="note sm">assumed</td><td class="r">30.32</td><td class="r">0.057</td><td class="r nw">0.055–0.060</td></tr>
+        <tr><td class="nw">RTX 5090</td><td>Vast</td><td class="r">0.458</td><td></td><td class="r">30.40</td><td class="r">0.098</td><td class="r nw">0.098–0.099</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="t tnote"><b>Caveat.</b> Every Salad dollar rests on the assumption that the batch list price is what Salad bills and that billing stops 1,860&nbsp;s after deletion; Salad has no spend API, so neither was measured.</p>
+
+  <figure class="w" id="fig3">
+    <div class="plot"></div>
+    <figcaption><span class="fn">Figure 3</span><span class="ft"><p>In-task $ per 2<sup>40</sup> tries by card and provider, block 2: a dot per cell with its two-run range; Salad filled, Vast open. Vast costs 1.5 to 2.0 times Salad for every card both carry. Salad’s side rests on its list price, which Salad does not let us check against a bill.</p><p class="src">Data: Table 4.</p></span></figcaption>
+  </figure>
+</section>
+
+<section class="sec g" aria-labelledby="s5">
+  <div class="n num">5</div>
+  <h2 class="c" id="s5">Scaling with machine count</h2>
+  <p class="t">Block 4 and block 5.</p>
+  <div class="t tw">
+    <table>
+      <caption>Table 5. Aggregate rate by machine count</caption>
+      <thead><tr><th class="r">Machines (alive, median)</th><th class="r">Aggregate rate, 2<sup><i>x</i></sup> tries/s</th><th class="r">Efficiency vs 1 machine</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="r">1</td><td class="r">29.45</td><td class="r">0.997</td><td></td></tr>
+        <tr><td class="r">4</td><td class="r">31.57</td><td class="r">1.085</td><td></td></tr>
+        <tr><td class="r">16</td><td class="r">33.41</td><td class="r">0.967</td><td></td></tr>
+        <tr><td class="r">62</td><td class="r">35.36</td><td class="r">0.976</td><td class="note sm">estimated</td></tr>
+        <tr><td class="r">94</td><td class="r">35.97</td><td class="r">0.980</td><td class="note sm">estimated</td></tr>
+        <tr><td class="r">115</td><td class="r">36.16</td><td class="r">0.950</td><td class="note sm">estimated</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="t tnote">Efficiency = aggregate / (<i>n</i> × a single-machine reference rate). That reference itself has about 9% spread, so the efficiencies read 1 ± 0.1.</p>
+
+  <figure class="w" id="fig4">
+    <div class="plot"></div>
+    <figcaption><span class="fn">Figure 4</span><span class="ft"><p>Aggregate rate against machines, log-log, with the line of perfect scaling from the 1‑machine point (29.45 + log2&nbsp;<i>n</i>). Slope 0.979 (0.948 to 1.010); 1 is linear. The laptop loop’s tick grows 0.57&nbsp;s per machine (73&nbsp;s at 115), the first limit past about 150 machines.</p><p class="src">Data: Table 5.</p></span></figcaption>
+  </figure>
+</section>
+
+<footer class="end g">
+  <p>D=64 throughput measurement. Programme window 2026-12-22 19:40 to 2026-12-23 00:32&nbsp;UTC. Code in pull request #30 (not merged).</p>
+</footer>
+
+</div>
+<script>
+{
+const D = {"m":[[1,null,0,0.0,0.0,0.0],[2,null,0,0.0,0.0,0.0],[3,null,0,0.0,0.0,0.0],[4,null,0,0.0,0.0,0.0],[5,38.465,3,1.4,0.0,4.0],[6,40.367,8,5.2,1.0,10.0],[7,41.351,11,10.2,4.0,17.0],[8,41.944,16,15.4,8.0,24.0],[9,42.517,25,22.9,14.0,33.0],[10,42.997,35,31.9,21.0,43.0],[11,43.409,45,42.5,30.0,56.0],[12,43.757,58,54.1,40.0,69.0],[13,44.059,72,66.7,51.0,83.0],[14,44.324,94,80.1,63.0,98.0],[15,44.553,107,93.9,75.0,113.0],[16,44.746,121,107.4,88.0,128.0],[17,44.918,132,120.9,100.0,143.0],[18,45.075,144,134.9,113.0,158.0],[19,45.218,157,148.8,125.0,173.0],[20,45.348,175,162.9,138.0,188.0],[21,45.468,182,177.0,151.0,204.0],[22,45.577,195,191.0,164.0,219.0],[23,45.679,208,204.9,177.0,233.0],[24,45.774,228,218.8,190.0,248.0],[25,45.864,241,232.9,203.0,263.0],[26,45.949,262,247.1,217.0,278.0],[27,46.03,278,261.4,230.0,294.0],[28,46.106,295,275.5,243.0,308.0],[29,46.179,308,289.8,257.0,324.0],[30,46.246,323,303.6,270.0,338.0],[31,46.31,332,317.5,283.0,353.0],[32,46.372,343,331.4,296.0,368.0],[33,46.431,350,345.2,309.0,382.0],[34,46.483,361,357.7,321.0,395.0],[35,46.538,370,371.7,334.0,410.0],[36,46.592,382,386.0,348.0,425.0],[37,46.644,400,400.1,361.0,440.0],[38,46.695,410,414.4,375.0,455.0],[39,46.742,431,428.1,388.0,469.0],[40,46.788,453,442.1,401.0,484.0],[41,46.836,470,457.1,416.0,499.0],[42,46.886,483,473.0,431.0,516.0],[43,46.932,499,488.4,446.0,532.0],[44,46.978,512,504.1,461.0,549.0],[45,47.022,525,519.9,476.0,565.0],[46,47.068,544,536.8,492.0,583.0],[47,47.111,568,553.0,507.0,600.0],[48,47.153,592,569.3,523.0,616.0],[49,47.194,613,585.6,539.0,634.0],[50,47.234,624,602.1,554.0,651.0],[51,47.273,640,618.7,570.0,668.0],[52,47.31,656,634.8,586.0,685.0],[53,47.348,673,651.5,602.0,702.0],[54,47.383,682,667.9,618.0,719.0],[55,47.419,699,684.3,634.0,736.0],[56,47.452,727,700.2,649.0,753.0],[57,47.484,741,716.2,664.0,769.0],[58,47.518,760,732.9,680.0,786.0],[59,47.55,775,749.5,696.0,804.0],[60,47.578,793,764.4,711.0,819.0],[61,47.607,805,780.1,726.0,835.0],[62,47.637,821,796.1,741.0,852.0],[63,47.666,843,812.3,757.0,869.0],[64,47.696,856,829.3,773.0,886.0],[65,47.724,874,845.5,789.0,903.0],[66,47.752,893,862.1,805.0,920.0],[67,47.778,907,878.2,821.0,937.0],[68,47.804,924,893.8,836.0,953.0],[69,47.829,933,909.7,851.0,969.0],[70,47.856,950,926.4,867.0,987.0],[71,47.882,964,943.3,884.0,1004.0],[72,47.907,983,960.3,900.0,1021.0],[73,47.933,1002,977.3,916.0,1039.0],[74,47.957,1010,994.1,933.0,1056.0],[75,47.982,1021,1011.0,949.0,1074.0],[76,48.005,1040,1027.8,965.0,1091.0],[77,48.029,1059,1045.0,982.0,1109.0],[78,48.053,1079,1062.1,999.0,1126.0],[79,48.076,1095,1079.3,1015.0,1144.0],[80,48.099,1108,1096.4,1032.0,1162.0],[81,48.12,1127,1113.0,1048.0,1179.0],[82,48.142,1148,1129.6,1064.0,1196.0],[83,48.163,1163,1146.3,1080.0,1213.0],[84,48.184,1178,1163.2,1097.0,1230.0],[85,48.204,1200,1179.4,1113.0,1247.0],[86,48.224,1225,1196.0,1129.0,1264.0],[87,48.243,1242,1211.9,1144.0,1281.0],[88,48.262,1262,1228.3,1160.0,1297.0],[89,48.282,1276,1245.1,1176.0,1315.0],[90,48.301,1295,1262.0,1193.0,1332.0],[91,48.32,1304,1278.5,1209.0,1349.0],[92,48.339,1323,1295.6,1225.0,1367.0],[93,48.358,1339,1312.4,1242.0,1384.0],[94,48.377,1359,1329.8,1259.0,1402.0],[95,48.395,1373,1346.8,1275.0,1419.0],[96,48.413,1398,1363.8,1292.0,1437.0],[97,48.431,1417,1380.4,1308.0,1454.0],[98,48.449,1434,1397.6,1325.0,1471.0],[99,48.467,1449,1415.5,1342.0,1490.0],[100,48.485,1469,1432.9,1359.0,1508.0],[101,48.502,1487,1450.5,1376.0,1526.0],[102,48.52,1503,1468.8,1394.0,1544.0],[103,48.538,1517,1487.1,1412.0,1563.0],[104,48.556,1537,1505.3,1430.0,1582.0]],"s":[[4.26,33.657,0,0.0,0.0,0.5],[4.76,36.261,1,0.3,0.0,1.4],[5.26,38.54,3,1.5,0.0,3.8],[5.77,39.676,5,3.2,0.0,6.7],[6.33,40.455,8,5.5,0.9,10.0],[6.83,40.999,9,8.0,2.5,13.5],[7.36,41.632,12,12.3,5.5,19.2],[7.9,41.944,16,15.3,7.7,22.9],[8.41,42.222,21,18.5,10.1,26.8],[9.06,42.521,25,22.7,13.5,31.9],[9.76,42.779,28,27.1,17.0,37.1],[10.26,43.003,35,31.6,20.7,42.4],[10.76,43.225,39,36.7,25.1,48.4],[11.26,43.419,45,41.9,29.5,54.3],[11.76,43.596,50,47.2,34.1,60.4],[12.26,43.765,58,53.0,39.1,66.9],[12.77,43.924,63,59.0,44.4,73.6],[13.3,44.063,70,64.7,49.5,80.0],[13.8,44.2,82,71.0,55.0,86.9],[14.3,44.329,91,77.3,60.7,93.9],[14.8,44.449,96,83.7,66.6,100.9],[15.33,44.567,108,90.6,72.7,108.4],[15.86,44.734,118,101.1,82.4,119.8],[16.4,44.833,123,107.9,88.7,127.2],[16.93,44.918,128,114.1,94.3,133.8],[17.53,44.999,130,120.3,100.1,140.5],[18.08,45.076,138,126.4,105.8,147.1],[18.76,45.15,143,132.6,111.5,153.6],[19.3,45.22,151,138.7,117.2,160.2],[19.83,45.291,160,145.2,123.4,167.1],[20.33,45.355,166,151.3,129.0,173.5],[20.83,45.417,169,157.4,134.8,180.0],[21.36,45.517,175,167.7,144.5,190.9],[21.9,45.576,184,174.1,150.5,197.7],[22.41,45.628,189,179.9,156.1,203.8],[22.91,45.678,194,185.6,161.5,209.8],[23.53,45.728,202,191.4,167.0,215.9],[24.06,45.774,213,197.1,172.4,221.8],[24.73,45.82,218,202.8,177.8,227.8],[25.26,45.864,226,208.4,183.2,233.7],[25.76,45.908,236,214.1,188.6,239.6],[26.26,45.95,240,219.7,193.9,245.4],[26.8,45.991,245,225.3,199.3,251.3],[27.33,46.033,251,231.2,204.9,257.4],[27.83,46.073,257,236.8,210.3,263.2],[28.33,46.111,267,242.2,215.6,268.9],[28.86,46.173,275,251.6,224.6,278.6],[29.4,46.213,281,257.6,230.4,284.8],[29.91,46.245,286,262.6,235.2,290.0],[30.41,46.278,290,267.8,240.2,295.3],[30.93,46.31,294,272.9,245.2,300.7],[31.43,46.341,298,277.9,250.0,305.8],[32.03,46.372,300,283.1,255.1,311.2],[32.53,46.403,304,288.2,260.0,316.4],[33.06,46.432,305,293.1,264.7,321.4],[33.6,46.458,308,297.7,269.2,326.1],[34.11,46.483,315,302.0,273.4,330.6],[34.73,46.511,318,306.9,278.2,335.7],[35.26,46.539,322,311.9,283.0,340.7],[35.76,46.566,327,316.8,287.8,345.8],[36.26,46.594,332,321.8,292.7,350.9],[36.96,46.62,335,326.7,297.4,355.9],[37.53,46.671,344,336.2,306.8,365.7],[38.08,46.695,348,340.9,311.3,370.4],[38.65,46.719,354,345.4,315.7,375.0],[39.18,46.742,358,350.0,320.2,379.7],[39.76,46.766,364,354.6,324.7,384.4],[40.3,46.789,374,359.1,329.2,389.1],[40.83,46.815,382,364.4,334.4,394.4],[41.33,46.838,386,369.1,339.0,399.3],[41.83,46.862,391,373.8,343.6,404.0],[42.33,46.887,397,379.2,348.9,409.5],[42.83,46.914,405,384.6,354.2,415.0],[43.36,46.946,411,391.5,361.0,422.0],[43.9,46.977,418,398.0,367.4,428.6],[44.4,47.0,423,402.9,372.3,433.6],[45.01,47.022,427,407.7,377.0,438.4],[45.55,47.045,435,412.6,381.8,443.4],[46.25,47.068,439,417.8,387.0,448.6],[46.76,47.09,447,422.6,391.8,453.5],[47.26,47.112,455,427.4,396.4,458.3],[47.76,47.132,465,432.0,401.1,463.0],[48.26,47.153,471,436.8,405.8,467.8],[48.76,47.174,475,441.5,410.5,472.6],[49.27,47.195,482,446.2,415.1,477.3],[49.77,47.215,484,450.8,419.6,481.9],[50.28,47.235,486,455.5,424.3,486.6],[50.83,47.254,490,460.0,428.8,491.2],[51.33,47.275,495,464.7,433.5,496.0],[51.83,47.293,498,469.1,437.9,500.4],[52.33,47.312,503,473.5,442.2,504.8],[52.83,47.333,506,478.6,447.3,509.9],[53.33,47.352,510,483.0,451.7,514.3],[53.83,47.368,511,486.9,455.6,518.3],[54.33,47.386,512,491.3,460.0,522.7],[54.83,47.406,518,496.1,464.7,527.4],[55.33,47.424,521,500.4,469.0,531.7],[55.83,47.439,527,504.2,472.8,535.5],[56.33,47.455,532,508.0,476.6,539.4],[56.83,47.469,534,511.5,480.2,542.9],[57.33,47.488,537,516.1,484.8,547.5],[57.83,47.506,541,520.6,489.2,551.9],[58.33,47.524,546,525.0,493.7,556.4],[58.86,47.548,552,530.9,499.6,562.3],[59.41,47.563,555,534.9,503.6,566.2],[59.93,47.578,561,538.6,507.2,569.9],[60.46,47.593,563,542.3,511.0,573.6],[60.96,47.607,565,546.0,514.7,577.3],[61.46,47.622,569,549.7,518.4,580.9],[61.96,47.637,575,553.4,522.1,584.6],[62.53,47.651,582,557.0,525.7,588.2],[63.06,47.666,586,560.8,529.6,592.0],[63.63,47.681,587,564.7,533.5,595.9],[64.17,47.696,590,568.5,537.3,599.6],[64.75,47.71,596,572.1,540.9,603.2],[65.26,47.724,601,575.6,544.5,606.7],[65.77,47.738,606,579.3,548.2,610.4],[66.27,47.752,614,582.9,551.8,614.0],[66.78,47.766,618,586.5,555.5,617.5],[67.28,47.779,619,589.9,558.9,620.9],[67.78,47.791,624,592.9,562.0,623.9],[68.28,47.804,630,596.4,565.5,627.3],[68.78,47.818,631,599.8,568.9,630.7],[69.33,47.83,632,603.0,572.1,633.8],[69.83,47.843,634,606.4,575.6,637.3],[70.33,47.857,636,609.9,579.2,640.7],[70.83,47.87,639,613.3,582.5,644.0],[71.33,47.883,647,616.7,586.0,647.4],[71.83,47.895,651,620.0,589.3,650.7],[72.33,47.909,653,623.5,592.9,654.1],[72.83,47.921,658,626.7,596.1,657.2],[73.33,47.934,658,630.1,599.6,660.6],[73.83,47.946,660,633.3,602.8,663.7],[74.33,47.959,663,636.5,606.1,666.9],[74.83,47.971,665,639.7,609.3,670.0],[75.33,47.983,666,642.8,612.5,673.1],[75.83,47.995,667,645.9,615.7,676.2],[76.33,48.006,671,649.0,618.8,679.2],[76.83,48.019,674,652.2,622.0,682.3],[77.33,48.032,677,655.6,625.5,685.7],[77.83,48.043,680,658.5,628.4,688.5],[78.33,48.055,682,661.7,631.7,691.7],[78.83,48.066,686,664.6,634.6,694.5],[79.33,48.077,687,667.4,637.5,697.2],[79.83,48.089,690,670.4,640.6,700.2],[80.33,48.1,690,673.4,643.6,703.2],[80.83,48.111,694,676.2,646.5,705.9],[81.33,48.122,694,679.2,649.5,708.8],[81.83,48.133,698,682.1,652.5,711.6],[82.33,48.144,702,684.9,655.4,714.4],[82.83,48.154,703,687.4,657.9,716.8],[83.36,48.172,705,692.1,662.7,721.4],[83.9,48.183,708,695.0,665.8,724.3],[84.4,48.194,712,697.7,668.5,726.9],[84.9,48.204,716,700.3,671.2,729.5],[85.41,48.214,719,702.9,673.8,732.0],[85.97,48.224,723,705.5,676.5,734.6],[86.5,48.234,727,708.1,679.1,737.0],[87.08,48.243,730,710.5,681.6,739.4],[87.61,48.253,733,712.9,684.1,741.7],[88.26,48.263,735,715.5,686.7,744.3],[88.76,48.273,735,718.1,689.4,746.8],[89.28,48.282,738,720.5,691.9,749.2],[89.78,48.293,744,723.1,694.6,751.7],[90.28,48.302,746,725.5,697.0,754.0],[90.78,48.311,747,727.9,699.4,756.3],[91.28,48.321,748,730.3,702.0,758.7],[91.83,48.331,749,732.8,704.5,761.1],[92.33,48.34,751,735.3,707.1,763.5],[92.83,48.351,754,738.1,709.9,766.2],[93.33,48.361,757,740.5,712.4,768.6],[93.83,48.37,760,742.8,714.8,770.8],[94.36,48.385,765,746.5,718.6,774.4],[94.91,48.395,766,749.1,721.3,776.9],[95.41,48.404,769,751.4,723.6,779.1],[95.92,48.413,773,753.6,726.0,781.3],[96.47,48.422,774,755.9,728.3,783.5],[97.07,48.431,777,758.0,730.5,785.5],[97.7,48.44,778,760.3,732.8,787.7],[98.26,48.449,780,762.5,735.1,789.8],[98.76,48.458,784,764.8,737.5,792.0],[99.27,48.467,786,767.1,739.9,794.3],[99.77,48.476,790,769.3,742.1,796.4],[100.27,48.485,792,771.4,744.4,798.4],[100.78,48.494,794,773.6,746.6,800.5],[101.28,48.503,798,775.8,748.9,802.6],[101.78,48.512,798,778.0,751.2,804.8],[102.33,48.521,799,780.2,753.5,806.9],[102.83,48.53,801,782.4,755.8,809.0],[103.33,48.539,805,784.5,757.9,811.0],[103.83,48.549,808,786.9,760.4,813.3],[103.85,48.556,809,788.6,762.2,815.0]]};
+const NS = 'http://www.w3.org/2000/svg';
+const mk = (tag, attrs, parent, text) => {
+  const n = document.createElementNS(NS, tag);
+  if (attrs) for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (text != null) n.textContent = text;
+  if (parent) parent.appendChild(n);
+  return n;
+};
+const num = (v, max) => v == null ? '–'
+  : v.toLocaleString('en-US', {maximumFractionDigits: max == null ? 3 : max}).replace('-', '−');
+const lin = (d0, d1, r0, r1) => v => r0 + (v - d0) / (d1 - d0) * (r1 - r0);
+const watch = (host, draw) => {
+  let last = 0;
+  const run = () => {
+    const w = Math.floor(host.getBoundingClientRect().width);
+    if (w > 0 && w !== last) { last = w; draw(w); }
+  };
+  if ('ResizeObserver' in window) new ResizeObserver(run).observe(host);
+  run();
+};
+const pathOf = (pts) => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('');
+
+/* text label with a hairline leader from a point (px,py) to (px+dx,py+dy) */
+const leaderLabel = (g, px, py, dx, dy, text, cls) => {
+  if (dx || dy) mk('line', {class: 'leader', x1: px, y1: py, x2: px + dx, y2: py + dy}, g);
+  const lines = text.split('\n'), tx = px + dx + (dx < 0 ? -4 : 4);
+  const t = mk('text', {class: cls || 'lab', x: tx, y: py + dy - (lines.length - 1) * 8,
+    'text-anchor': dx < 0 ? 'end' : 'start', 'dominant-baseline': 'central'}, g);
+  t.innerHTML = lines.map((l, i) => i ? `<tspan x="${tx}" dy="16">${l}</tspan>` : l).join('');
+  return t;
+};
+
+const axisTitles = (svg, o, m, w, h) => {
+  if (o.xTitle) {
+    const pos = o.xTitlePos || 'end';
+    const t = mk('text', {class: 'atitle', y: h - 8,
+      x: pos === 'end' ? w - m.r : pos === 'start' ? m.l : (m.l + w - m.r) / 2,
+      'text-anchor': pos === 'end' ? 'end' : pos === 'start' ? 'start' : 'middle'}, svg);
+    t.innerHTML = o.xTitle;
+  }
+  if (o.yTitle) {
+    if (o.yTitlePos === 'rotate') {
+      const cx = 14, cy = (m.t + h - m.b) / 2;
+      const t = mk('text', {class: 'atitle', x: cx, y: cy, 'text-anchor': 'middle',
+        transform: `rotate(-90 ${cx} ${cy})`, 'dominant-baseline': 'central'}, svg);
+      t.innerHTML = o.yTitle;
+    } else {
+      const t = mk('text', {class: 'atitle', x: o.yTitleX != null ? o.yTitleX : 0, y: 14,
+        'text-anchor': 'start'}, svg);
+      t.innerHTML = o.yTitle;
+    }
+  }
+};
+
+const axes = (g, o, x, y, m, w, h, xt, yt) => {
+  const y0 = h - m.b, x0 = m.l;
+  if (o.frame) mk('rect', {class: 'frame', x: m.l, y: m.t, width: w - m.l - m.r, height: h - m.t - m.b}, g);
+  else {
+    mk('line', {class: 'ax', x1: m.l, x2: w - m.r, y1: y0, y2: y0}, g);
+    if (o.yAxisLine !== false) mk('line', {class: 'ax', x1: x0, x2: x0, y1: m.t, y2: y0}, g);
+  }
+  for (const t of xt) {
+    const px = x(t.v);
+    if (!o.frame) mk('line', {class: 'ax', x1: px, x2: px, y1: y0, y2: y0 + 4}, g);
+    const tx = mk('text', {class: 'tk', x: px, y: y0 + 18, 'text-anchor': 'middle'}, g);
+    tx.innerHTML = t.l;
+  }
+  for (const t of yt) {
+    const py = y(t.v);
+    if (!o.frame && o.yAxisLine !== false) mk('line', {class: 'ax', x1: x0 - 4, x2: x0, y1: py, y2: py}, g);
+    const tx = mk('text', {class: 'tk', x: x0 - 8, y: py, 'text-anchor': 'end', 'dominant-baseline': 'central'}, g);
+    tx.innerHTML = t.l;
+  }
+};
+
+const gridLines = (g, o, x, y, m, w, h, xt, yt) => {
+  if (!o.grid || o.grid === 'none') return;
+  for (const t of yt) mk('line', {class: 'grid', x1: m.l, x2: w - m.r, y1: y(t.v), y2: y(t.v)}, g);
+  if (o.grid === 'xy') for (const t of xt) mk('line', {class: 'grid', x1: x(t.v), x2: x(t.v), y1: m.t, y2: h - m.b}, g);
+};
+
+const condText = (g, o, m, w, h) => {
+  if (!o.cond) return;
+  const right = o.condPos === 'br' || o.condPos === 'tr';
+  const bottom = o.condPos === 'br' || o.condPos === 'bl';
+  const n = o.cond.length;
+  o.cond.forEach((line, i) => {
+    const t = mk('text', {class: 'cond', x: right ? w - m.r - 8 : m.l + 8,
+      y: bottom ? h - m.b - 10 - (n - 1 - i) * 16 : m.t + 16 + i * 16,
+      'text-anchor': right ? 'end' : 'start'}, g);
+    t.innerHTML = line;
+  });
+};
+
+const ticksFrom = (arr, f) => arr.map(v => ({v, l: f ? f(v) : num(v)}));
+
+/* Figures 1 and 2: observed step line, expected line, band; hover readout */
+const timeChart = (host, o) => {
+  const rows = o.rows, C = o.cols;
+  const plot = host.querySelector('.plot'), readout = host.querySelector('.readout');
+  const setRead = i => { if (readout) readout.innerHTML = o.read(rows[i], i === rows.length - 1); };
+  setRead(rows.length - 1);
+  watch(plot, w => {
+    plot.textContent = '';
+    const h = o.height ? o.height(w) : Math.round(Math.max(250, Math.min(380, w * 0.5)));
+    const m = Object.assign({l: 52, r: 16, t: 28, b: 44}, o.margin && o.margin(w));
+    const svg = mk('svg', {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: 'img', 'aria-label': o.aria,
+      tabindex: 0}, plot);
+    const x = lin(o.xDom[0], o.xDom[1], m.l, w - m.r), y = lin(o.yDom[0], o.yDom[1], h - m.b, m.t);
+    const xt = ticksFrom(o.xTicks), yt = ticksFrom(o.yTicks);
+    const g = mk('g', null, svg);
+    gridLines(g, o, x, y, m, w, h, xt, yt);
+    if (o.refY) for (const r of o.refY) {
+      mk('line', {class: 'ref', x1: m.l, x2: w - m.r, y1: y(r.v), y2: y(r.v)}, g);
+      const t = mk('text', {class: 'lab', x: w - m.r - 6, y: y(r.v) - 7, 'text-anchor': 'end'}, g); t.innerHTML = r.l;
+    }
+    const hi = rows.map(r => [x(r[C.x]), y(r[C.hi])]), lo = rows.map(r => [x(r[C.x]), y(r[C.lo])]).reverse();
+    mk('path', {class: 'band', d: pathOf(hi.concat(lo)) + 'Z'}, g);
+    mk('path', {class: 'exp', d: pathOf(rows.map(r => [x(r[C.x]), y(r[C.exp])]))}, g);
+    let s = 'M' + x(rows[0][C.x]).toFixed(1) + ',' + y(rows[0][C.obs]).toFixed(1);
+    for (let i = 1; i < rows.length; i++) s += 'H' + x(rows[i][C.x]).toFixed(1) + 'V' + y(rows[i][C.obs]).toFixed(1);
+    mk('path', {class: 'obs', d: s}, g);
+    const last = rows[rows.length - 1];
+    mk('circle', {class: 'obsdot', cx: x(last[C.x]), cy: y(last[C.obs]), r: 3.5}, g);
+    axes(g, o, x, y, m, w, h, xt, yt);
+    condText(g, o, m, w, h);
+    for (const L of (o.labels ? o.labels(w) : [])) {
+      const i = Math.max(0, rows.findIndex(r => r[C.x] >= L.at));
+      leaderLabel(g, x(rows[i][C.x]), y(rows[i][C[L.s]]), L.dx, L.dy, L.text);
+    }
+    axisTitles(svg, o, m, w, h);
+    /* hover / keyboard readout */
+    const cur = mk('g', {class: 'cursor', style: 'display:none'}, svg);
+    const cl = mk('line', {class: 'cur', y1: m.t, y2: h - m.b}, cur);
+    const cdE = mk('circle', {class: 'curdot-e', r: 3}, cur), cdO = mk('circle', {class: 'curdot-o', r: 3.5}, cur);
+    const show = i => {
+      const r = rows[i], px = x(r[C.x]);
+      cur.style.display = '';
+      cl.setAttribute('x1', px); cl.setAttribute('x2', px);
+      cdE.setAttribute('cx', px); cdE.setAttribute('cy', y(r[C.exp]));
+      cdO.setAttribute('cx', px); cdO.setAttribute('cy', y(r[C.obs]));
+      setRead(i);
+    };
+    const hide = () => { cur.style.display = 'none'; setRead(rows.length - 1); };
+    const nearest = px => {
+      const v = (px - m.l) / (w - m.l - m.r) * (o.xDom[1] - o.xDom[0]) + o.xDom[0];
+      let lo = 0, hi2 = rows.length - 1;
+      while (hi2 - lo > 1) { const mid = (lo + hi2) >> 1; if (rows[mid][C.x] < v) lo = mid; else hi2 = mid; }
+      return Math.abs(rows[lo][C.x] - v) <= Math.abs(rows[hi2][C.x] - v) ? lo : hi2;
+    };
+    const hit = mk('rect', {class: 'hit', x: m.l, y: m.t, width: w - m.l - m.r, height: h - m.t - m.b}, svg);
+    let k = rows.length - 1;
+    hit.addEventListener('pointermove', e => {
+      const b = svg.getBoundingClientRect(); k = nearest(e.clientX - b.left); show(k);
+    });
+    hit.addEventListener('pointerleave', hide);
+    svg.addEventListener('keydown', e => {
+      const step = e.shiftKey ? 10 : 1;
+      if (e.key === 'ArrowLeft') k = Math.max(0, k - step);
+      else if (e.key === 'ArrowRight') k = Math.min(rows.length - 1, k + step);
+      else if (e.key === 'Home') k = 0;
+      else if (e.key === 'End') k = rows.length - 1;
+      else return;
+      e.preventDefault(); show(k);
+    });
+    svg.addEventListener('blur', hide);
+  });
+};
+
+/* Figure 3: dot with two-run range, per card and provider */
+const COST = [
+  {card: 'RTX 3090', p: 'Salad', v: 0.053, lo: 0.052, hi: 0.055},
+  {card: 'RTX 3090', p: 'Vast', v: 0.106, lo: 0.105, hi: 0.107},
+  {card: 'RTX 4090', p: 'Salad', v: null},
+  {card: 'RTX 4090', p: 'Vast', v: 0.085, lo: 0.084, hi: 0.087},
+  {card: 'RTX 5080', p: 'Salad', v: 0.062, lo: 0.058, hi: 0.066},
+  {card: 'RTX 5080', p: 'Vast', v: 0.095, lo: 0.093, hi: 0.097},
+  {card: 'RTX 5090', p: 'Salad', v: 0.057, lo: 0.055, hi: 0.060},
+  {card: 'RTX 5090', p: 'Vast', v: 0.098, lo: 0.098, hi: 0.099}
+];
+const costChart = (host, o) => {
+  const plot = host.querySelector('.plot');
+  watch(plot, w => {
+    plot.textContent = '';
+    const narrow = w < 520;
+    const m = Object.assign({l: narrow ? 118 : 150, r: 18, t: 16, b: 46}, o.margin && o.margin(w));
+    const rowH = o.rowH || 22, gap = o.gap || 14;
+    const pt = o.padTop || 0;
+    const h = m.t + pt + m.b + 4 * (2 * rowH) + 3 * gap + 8;
+    const svg = mk('svg', {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: 'img', 'aria-label': o.aria}, plot);
+    const x = lin(0, 0.12, m.l, w - m.r);
+    const xt = ticksFrom([0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12], v => v.toFixed(2));
+    const g = mk('g', null, svg);
+    const yOf = i => m.t + pt + 4 + Math.floor(i / 2) * (2 * rowH + gap) + (i % 2) * rowH + rowH / 2;
+    if (o.grid === 'xy' || o.grid === 'x') for (const t of xt) mk('line', {class: 'grid', x1: x(t.v), x2: x(t.v), y1: m.t, y2: h - m.b}, g);
+    if (o.frame) mk('rect', {class: 'frame', x: m.l, y: m.t, width: w - m.l - m.r, height: h - m.t - m.b}, g);
+    else mk('line', {class: 'ax', x1: m.l, x2: w - m.r, y1: h - m.b, y2: h - m.b}, g);
+    for (const t of xt) {
+      if (!o.frame) mk('line', {class: 'ax', x1: x(t.v), x2: x(t.v), y1: h - m.b, y2: h - m.b + 4}, g);
+      mk('text', {class: 'tk', x: x(t.v), y: h - m.b + 18, 'text-anchor': 'middle'}, g, t.l);
+    }
+    condText(g, o, m, w, h);
+    COST.forEach((d, i) => {
+      const cy = yOf(i);
+      if (i % 2 === 0) mk('text', {class: 'cat', x: 0, y: cy, 'dominant-baseline': 'central'}, g, d.card);
+      mk('text', {class: 'tk', x: m.l - 10, y: cy, 'text-anchor': 'end', 'dominant-baseline': 'central'}, g, d.p);
+      if (o.rowRule) mk('line', {class: 'grid', x1: m.l, x2: w - m.r, y1: cy, y2: cy}, g);
+      if (d.v == null) {
+        mk('text', {class: 'lab muted', x: m.l + 8, y: cy, 'dominant-baseline': 'central'}, g, o.noneText || 'no supply');
+        return;
+      }
+      const gg = mk('g', {class: 'pt'}, g);
+      mk('title', null, gg, `${d.card}, ${d.p}: ${d.v.toFixed(3)} (two-run range ${d.lo.toFixed(3)}–${d.hi.toFixed(3)}) $ per 2^40 tries`);
+      mk('line', {class: 'rng', x1: x(d.lo), x2: x(d.hi), y1: cy, y2: cy}, gg);
+      mk('line', {class: 'rng', x1: x(d.lo), x2: x(d.lo), y1: cy - 4, y2: cy + 4}, gg);
+      mk('line', {class: 'rng', x1: x(d.hi), x2: x(d.hi), y1: cy - 4, y2: cy + 4}, gg);
+      mk('circle', {class: d.p === 'Salad' ? 'dot-s' : 'dot-v', cx: x(d.v), cy, r: 4.5}, gg);
+      if (o.valueLabels) mk('text', {class: 'val', x: x(d.hi) + 9, y: cy, 'dominant-baseline': 'central'}, gg, d.v.toFixed(3));
+    });
+    axisTitles(svg, o, m, w, h);
+  });
+};
+
+/* Figure 4: aggregate rate against machines, log-log, with perfect-scaling line */
+const SCALE = [[1, 29.45], [4, 31.57], [16, 33.41], [62, 35.36], [94, 35.97], [115, 36.16]];
+const scaleChart = (host, o) => {
+  const plot = host.querySelector('.plot');
+  watch(plot, w => {
+    plot.textContent = '';
+    const h = o.height ? o.height(w) : Math.round(Math.max(260, Math.min(380, w * 0.5)));
+    const m = Object.assign({l: 44, r: 16, t: 28, b: 44}, o.margin && o.margin(w));
+    const svg = mk('svg', {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: 'img', 'aria-label': o.aria}, plot);
+    const x = lin(-0.25, 7.25, m.l, w - m.r), y = lin(29, 37, h - m.b, m.t);
+    const xt = [0, 1, 2, 3, 4, 5, 6, 7].map(v => ({v, l: String(2 ** v)}));
+    const yt = [29, 31, 33, 35, 37].map(v => ({v, l: String(v)}));
+    const g = mk('g', null, svg);
+    gridLines(g, o, x, y, m, w, h, xt, o.grid === 'xy' ? [29, 30, 31, 32, 33, 34, 35, 36, 37].map(v => ({v})) : yt);
+    const x2 = 7.1;
+    mk('path', {class: 'exp', d: pathOf([[x(0), y(29.45)], [x(x2), y(29.45 + x2)]])}, g);
+    for (const [n, r] of SCALE) {
+      const gg = mk('g', {class: 'pt'}, g);
+      mk('title', null, gg, `${n} machine${n > 1 ? 's' : ''}: 2^${r} tries/s`);
+      mk('circle', {class: 'obsdot big', cx: x(Math.log2(n)), cy: y(r), r: 4.5}, gg);
+    }
+    axes(g, o, x, y, m, w, h, xt, yt);
+    condText(g, o, m, w, h);
+    for (const L of (o.labels ? o.labels(w) : [])) {
+      const xv = L.at, yv = L.s === 'ref' ? 29.45 + xv : L.yv;
+      leaderLabel(g, x(xv), y(yv), L.dx, L.dy, L.text);
+    }
+    if (o.note) {
+      o.note.forEach((line, i) => {
+        const t = mk('text', {class: 'lab', x: w - m.r - 6, y: h - m.b - 12 - (o.note.length - 1 - i) * 17,
+          'text-anchor': 'end'}, g);
+        t.innerHTML = line;
+      });
+    }
+    axisTitles(svg, o, m, w, h);
+  });
+};
+
+const S = e => `<tspan class="sup" baseline-shift="super">${e}</tspan>`;
+const sp = ' · ';
+const C = {x: 0, obs: 2, exp: 3, lo: 4, hi: 5};
+const narrow = w => w < 560;
+
+timeChart(document.getElementById('fig1'), {
+  rows: D.m, cols: C, xDom: [0, 106], yDom: [0, 1600],
+  xTicks: [0, 20, 40, 60, 80, 100], yTicks: [0, 400, 800, 1200, 1600],
+  grid: 'y', xTitle: 'Minutes since run start', yTitle: 'Cumulative matches',
+  margin: w => ({l: narrow(w) ? 44 : 52}),
+  aria: 'Cumulative matches against time in block 5: observed, expected and 95% Poisson band.',
+  labels: w => [
+    {s: 'obs', at: 30, dx: -22, dy: -28, text: 'Observed'},
+    {s: 'lo', at: 36, dx: 26, dy: 30, text: '95% Poisson band'},
+    {s: 'exp', at: narrow(w) ? 62 : 66, dx: 22, dy: 26, text: 'Expected'}
+  ],
+  read: (r, last) => (last ? 'At the stop, minute ' : 'Minute ') + r[0] +
+    (r[1] == null ? '' : sp + '2<sup>' + r[1] + '</sup> tries') +
+    sp + 'observed ' + num(r[2]) + sp + 'expected ' + num(r[3]) + sp + '95% band ' + num(r[4]) + '–' + num(r[5])
+});
+
+timeChart(document.getElementById('fig2'), {
+  rows: D.s, cols: C, xDom: [0, 106], yDom: [0, 1100],
+  xTicks: [0, 20, 40, 60, 80, 100], yTicks: [0, 256, 512, 768, 1024],
+  grid: 'y', xTitle: 'Minutes since run start', yTitle: 'Solved groups',
+  refY: [{v: 1024, l: 'all 1,024 groups'}],
+  margin: w => ({l: narrow(w) ? 44 : 52}),
+  aria: 'Solved groups against time in block 5: observed, expected and pointwise 95% band.',
+  labels: w => [
+    {s: 'obs', at: narrow(w) ? 34 : 22, dx: -22, dy: -28, text: 'Observed'},
+    {s: 'lo', at: narrow(w) ? 40 : 30, dx: 26, dy: narrow(w) ? 26 : 34, text: 'Pointwise 95% band'},
+    {s: 'exp', at: narrow(w) ? 58 : 62, dx: 22, dy: 30, text: 'Expected'}
+  ],
+  read: (r, last) => (last ? 'At the stop, minute ' : 'Minute ') + r[0] +
+    sp + '2<sup>' + r[1] + '</sup> tries' +
+    sp + 'solved ' + num(r[2]) + sp + 'expected ' + num(r[3]) + sp + 'pointwise 95% band ' + num(r[4]) + '–' + num(r[5])
+});
+
+costChart(document.getElementById('fig3'), {
+  grid: 'x', rowH: 24, gap: 16,
+  xTitle: 'In-task $ per 2' + S('40') + ' tries',
+  aria: 'In-task dollars per 2^40 tries by card and provider, with two-run ranges.',
+  noneText: 'no supply'
+});
+
+scaleChart(document.getElementById('fig4'), {
+  grid: 'y', xTitle: 'Machines (log scale)', yTitle: 'Aggregate rate, 2' + S('x') + ' tries/s',
+  margin: () => ({l: 40}),
+  aria: 'Aggregate rate against machine count, log-log, with the line of perfect scaling from one machine.',
+  labels: w => [
+    {s: 'ref', at: narrow(w) ? 3.6 : 3.2, dx: -14, dy: -44, text: 'Perfect scaling\nfrom 1 machine'},
+    {s: 'pt', at: 4, yv: 33.41, dx: 18, dy: 34, text: 'Observed'}
+  ],
+  note: ['Slope 0.979 (0.948 to 1.010)', '1 is linear']
+});
+}
+</script>
+</body>
+</html>

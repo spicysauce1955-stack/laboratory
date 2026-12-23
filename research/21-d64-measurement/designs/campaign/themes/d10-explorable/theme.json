@@ -1,0 +1,42 @@
+{
+  "slug": "explorable",
+  "search": "{title}, set as an interactive research article: serif text in one column, a byline row, contents, key figures in a side gutter, typeset equations and lettered appendices. Every group of linked time-series charts has a scrubber that replays the run minute by minute on its charts, with a readout of the data at the cursor; the page reads fully without touching it. Literata and IBM Plex Sans, one blue accent.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix",
+    "reads": "How to read it"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "out",
+    "tickLength": 4,
+    "grid": "value",
+    "labels": "direct",
+    "maxDirect": 4,
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Data table",
+    "tooltip": true,
+    "crosshair": true,
+    "linkCursor": true,
+    "xTitle": "center",
+    "yTitle": "top",
+    "fontSize": 13,
+    "aspect": 0.56,
+    "minPlotHeight": 190,
+    "maxPlotHeight": 330,
+    "pointRadius": 4,
+    "barThickness": 16,
+    "rowHeight": 24,
+    "caps": 4,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3,
+      "Salad and Vast": 5
+    }
+  }
+}

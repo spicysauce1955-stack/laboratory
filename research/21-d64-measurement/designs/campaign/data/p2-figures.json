@@ -1,0 +1,191 @@
+[
+ {
+  "id": "P2-F2",
+  "type": "interval_dots",
+  "dataset": "p2_kernel_live",
+  "title": "Speed gained by each kernel change, live and benchmarked",
+  "headline": "In real runs kernel 4 made the Salad RTX 3090 1.70 times faster",
+  "reads": "Each group is one card's speed while searching after a kernel change ÷ before it, from one D=56 run to the next (phase 1, then phase 2's D2, D4 and D5), in real runs with a 95% range and as the short one-box benchmark predicted it.",
+  "why": "Conclusion 6: the 3090's cheap tries rest on this real gain, larger than the benchmark predicted and possibly helped by a change of hosts, while the Salad RTX 5080 control did not move.",
+  "caption": "Kernel 1 = mont32, 2 = eo, 3 = shoup, 4 = shoup + lookup (pipe, pipe_csb_fence); the Salad RTX 3090 had 32 machines with a rate in D4 and 28 in D5.",
+  "source": "Data: phase-1 and phase-2 D=56 runs, each card's median rate over its machines while searching (bootstrap 95% over machines); kernel probes, paired on one box",
+  "x": {
+   "col": "ratio",
+   "label": "Speed after ÷ speed before, same card and provider",
+   "scale": "linear",
+   "min": 0.9,
+   "max": 1.8
+  },
+  "y": {
+   "label": "Card, provider and kernel change"
+  },
+  "roles": {
+   "label": "series",
+   "value": "ratio",
+   "lo": "lo",
+   "hi": "hi",
+   "series": "series",
+   "group": "change"
+  },
+  "colors": {
+   "in real runs": 4,
+   "short benchmark on one box": 6
+  },
+  "highlight": {
+   "groups": [
+    "RTX 3090, Salad: kernel 2 → 4 (D4 → D5)"
+   ],
+   "label": "the RTX 3090's change",
+   "others": "other changes"
+  },
+  "reference": [
+   {
+    "kind": "value",
+    "value": 1,
+    "label": "no change"
+   }
+  ],
+  "callouts": [
+   {
+    "label": "in real runs",
+    "group": "RTX 3090, Salad: kernel 2 → 4 (D4 → D5)",
+    "text": "1.70 (1.59–1.75); benchmark predicted 1.48"
+   },
+   {
+    "label": "in real runs",
+    "group": "RTX 5080, Salad: same kernel, D2 → D4 (control)",
+    "text": "control: 0.99 (0.96–1.04)"
+   }
+  ],
+  "table_columns": [
+   "machines_from",
+   "machines_to",
+   "boxes"
+  ],
+  "column_labels": {
+   "change": "Card, provider, kernel change",
+   "series": "Measured",
+   "ratio": "Speed after ÷ before",
+   "lo": "95% low",
+   "hi": "95% high",
+   "machines_from": "Machines before",
+   "machines_to": "Machines after",
+   "boxes": "Boxes (benchmark)"
+  },
+  "filter": [],
+  "facts": [
+   "p2.live.salad3090_new",
+   "p2.live.salad3090_new_lo",
+   "p2.live.salad3090_new_hi",
+   "p2.live.salad3090_new_n_from",
+   "p2.live.salad3090_new_n_to",
+   "p2.kg.auto_3090_ratio",
+   "p2.live.salad5080_shoup",
+   "p2.live.salad5080_shoup_lo",
+   "p2.live.salad5080_shoup_hi",
+   "p2.kg.shoup_eo_5080_ratio",
+   "p2.live.vast5080_shoup",
+   "p2.live.vast5080_shoup_lo",
+   "p2.live.vast5080_shoup_hi",
+   "p2.live.salad5080_pipe",
+   "p2.live.salad5080_pipe_lo",
+   "p2.live.salad5080_pipe_hi",
+   "p2.kg.pipe_5080_ratio",
+   "p2.live.salad5080_same",
+   "p2.live.salad5080_same_lo",
+   "p2.live.salad5080_same_hi"
+  ]
+ },
+ {
+  "id": "P2-F4",
+  "type": "interval_dots",
+  "dataset": "p2_card_price_two_bases",
+  "title": "Cost per try by card, provider and kernel, phase 2",
+  "headline": "At 2^22 keys the Salad RTX 3090 gave the cheapest tries: $0.050 per 2^40",
+  "reads": "Each group is one card, provider and kernel in one phase-2 D=56 run (D2, D4 or D5): its first row is the cost per 2^40 tries while searching, with its 95% range, and its second is the cost on machine time + one assumed billing tail per machine.",
+  "why": "Conclusion 6: the 3090's lead held in D5, but a model of multi-day runs shrinks it and Salad's quota counts machines, so the D=64 solve fills it with RTX 5080s, which do more per slot.",
+  "caption": "Bootstrap 95% over machines; tail = 1,860 s per Salad and 600 s per Vast machine after its delete, and Salad's $/h its list price (both assumed).",
+  "source": "Data: phase-2 runs D2, D4 and D5, billed $/h over each machine's rate while searching or over its tries searched (audited fact base); converted from $ per 10^12 tries by × 1.0995",
+  "x": {
+   "col": "usd_per_2p40",
+   "label": "Cost per 2^40 tries",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0
+  },
+  "y": {
+   "label": "Card, provider and kernel"
+  },
+  "roles": {
+   "label": "basis",
+   "value": "usd_per_2p40",
+   "lo": "lo",
+   "hi": "hi",
+   "series": "basis",
+   "group": "config"
+  },
+  "colors": {
+   "while searching": 4,
+   "machine time + one assumed tail": 6
+  },
+  "highlight": {
+   "groups": [
+    "RTX 3090, Salad, kernel 4 (D5)"
+   ],
+   "label": "RTX 3090, kernel 4 (D5)",
+   "others": "other cards and kernels"
+  },
+  "reference": null,
+  "callouts": [
+   {
+    "label": "while searching",
+    "group": "RTX 3090, Salad, kernel 4 (D5)",
+    "text": "$0.050 (0.049–0.051): 20% below the RTX 5080 in D5"
+   },
+   {
+    "label": "machine time + one assumed tail",
+    "group": "RTX 3090, Salad, kernel 4 (D5)",
+    "text": "$0.073: 27% below the RTX 5080's $0.100"
+   },
+   {
+    "label": "while searching",
+    "group": "RTX 3090, Salad, kernel 2 (D4)",
+    "text": "$0.083 on kernel 2"
+   }
+  ],
+  "table_columns": [
+   "machines_rented",
+   "machines_with_rate"
+  ],
+  "column_labels": {
+   "config": "Card, provider, kernel (run)",
+   "basis": "Basis",
+   "usd_per_2p40": "$ per 2^40 tries",
+   "lo": "95% low",
+   "hi": "95% high",
+   "machines_rented": "Machines rented",
+   "machines_with_rate": "Machines with a rate"
+  },
+  "filter": [],
+  "facts": [
+   "p2.cp.d5_3090_salad.intask",
+   "p2.cp.d5_3090_salad.intask_lo",
+   "p2.cp.d5_3090_salad.intask_hi",
+   "p2.cp.d5_3090_salad.machines_rate",
+   "p2.cp.d5_3090_salad.tail1",
+   "p2.lead3090.d5_intask",
+   "p2.lead3090.d5_tail1",
+   "p2.cp.d5_5080_salad.intask",
+   "p2.cp.d5_5080_salad.tail1",
+   "p2.lead3090.tail0",
+   "p2.lead3090.tail1",
+   "p2.lead3090.tail2",
+   "p2.churn.ratio",
+   "p2.cp.d4_3090_salad.intask",
+   "p2.salad_tail_s",
+   "p2.vast_tail_s",
+   "p2.to40",
+   "p2.law.log2_K"
+  ]
+ }
+]

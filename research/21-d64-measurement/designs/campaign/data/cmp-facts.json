@@ -1,0 +1,846 @@
+{
+ "cmp.runs.total": {
+  "value": 117,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "rows of p1-runs, p2-runs, en-runs, d64-runs (watcher droplets not counted)"
+ },
+ "cmp.runs.p1": {
+  "value": 23,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "rows of p1-runs.json"
+ },
+ "cmp.runs.p2": {
+  "value": 54,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "rows of p2-runs.json"
+ },
+ "cmp.runs.en": {
+  "value": 4,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "rows of en-runs.json"
+ },
+ "cmp.runs.d64": {
+  "value": 36,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "rows of d64-runs.json"
+ },
+ "cmp.span.hours": {
+  "value": 34.12388888888889,
+  "unit": "h",
+  "basis": "measured",
+  "source": "first run start 2026-12-21T14:24:49Z to last run end 2026-12-23T00:32:15Z (runs files)"
+ },
+ "cmp.en.E1.machine": {
+  "value": 9.12061140718055,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json (billed_dph x rented time; x tail)"
+ },
+ "cmp.en.E1.tail": {
+  "value": 5.3785,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "e-run/runs/20261222-145947-e21b88/fleet_state.json (billed_dph x rented time; x tail); tail assumed"
+ },
+ "cmp.en.E2.machine": {
+  "value": 20.909931494134092,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json (billed_dph x rented time; x tail)"
+ },
+ "cmp.en.E2.tail": {
+  "value": 5.246818330601851,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "e-run/runs/20261222-145839-a37830/fleet_state.json (billed_dph x rented time; x tail); tail assumed"
+ },
+ "cmp.en.E3.machine": {
+  "value": 7.18998879878889,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json (billed_dph x rented time; x tail)"
+ },
+ "cmp.en.E3.tail": {
+  "value": 4.567333333333332,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "e-run/runs/20261222-163515-8c744e/fleet_state.json (billed_dph x rented time; x tail); tail assumed"
+ },
+ "cmp.en.E4.machine": {
+  "value": 7.125836880383333,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json (billed_dph x rented time; x tail)"
+ },
+ "cmp.en.E4.tail": {
+  "value": 4.525999999999999,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "e-run/runs/20261222-175056-cbb33b/fleet_state.json (billed_dph x rented time; x tail); tail assumed"
+ },
+ "cmp.en.E2.reproduced": {
+  "value": 1,
+  "unit": "flag",
+  "basis": "derived",
+  "source": "E2 machine + Vast tail (600 s) reproduce manifest fleet.spent_usd to the cent"
+ },
+ "cmp.cost.p1.machine": {
+  "value": 35.6,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "p1.cost.total.* less the watcher droplet (p1.cost.watcher.*)"
+ },
+ "cmp.cost.p1.salad_tail": {
+  "value": 3.42,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "p1.cost.total.* less the watcher droplet (p1.cost.watcher.*)"
+ },
+ "cmp.cost.p1.other_tail": {
+  "value": 3.44,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "p1.cost.total.* less the watcher droplet (p1.cost.watcher.*)"
+ },
+ "cmp.cost.p1.tails": {
+  "value": 6.859999999999999,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "the phase's assumed tails, Salad and others"
+ },
+ "cmp.cost.p1.runs": {
+  "value": 42.46,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "machine time + assumed tails, this phase's runs"
+ },
+ "cmp.cost.p1.part_total": {
+  "value": 42.5794,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "the part's own accounted total (manifests)"
+ },
+ "cmp.cost.p1.ledger": {
+  "value": 42.4965,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "p1.money.total_ledger (spend.md rows re-added)"
+ },
+ "cmp.cost.p1.cap": {
+  "value": 100.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "phase 1: p1.money.cap; phase 2: p2.cap; phase 3: en.cost.cap_usd; phase 4: d64.cost.cap"
+ },
+ "cmp.cost.p1.share_of_cap": {
+  "value": 0.425794,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "part total / cap"
+ },
+ "cmp.cost.p1.runs_share_of_cap": {
+  "value": 0.42460000000000003,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
+ },
+ "cmp.cost.p2.machine": {
+  "value": 45.38,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "p2.spend.machine, p2.spend.tail_salad, p2.spend.tail_vast_runpod"
+ },
+ "cmp.cost.p2.salad_tail": {
+  "value": 18.1661,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "p2.spend.machine, p2.spend.tail_salad, p2.spend.tail_vast_runpod"
+ },
+ "cmp.cost.p2.other_tail": {
+  "value": 3.7907,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "p2.spend.machine, p2.spend.tail_salad, p2.spend.tail_vast_runpod"
+ },
+ "cmp.cost.p2.tails": {
+  "value": 21.9568,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "the phase's assumed tails, Salad and others"
+ },
+ "cmp.cost.p2.runs": {
+  "value": 67.3368,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "machine time + assumed tails, this phase's runs"
+ },
+ "cmp.cost.p2.part_total": {
+  "value": 67.3369,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "the part's own accounted total (manifests)"
+ },
+ "cmp.cost.p2.ledger": {
+  "value": 67.3417,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "p2.spend.ledger"
+ },
+ "cmp.cost.p2.cap": {
+  "value": 100.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "phase 1: p1.money.cap; phase 2: p2.cap; phase 3: en.cost.cap_usd; phase 4: d64.cost.cap"
+ },
+ "cmp.cost.p2.share_of_cap": {
+  "value": 0.673369,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "part total / cap"
+ },
+ "cmp.cost.p2.runs_share_of_cap": {
+  "value": 0.673368,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
+ },
+ "cmp.cost.en.machine": {
+  "value": 44.34636858048687,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "E1-E4 fleet_state.json (see cmp.en.*)"
+ },
+ "cmp.cost.en.salad_tail": {
+  "value": 14.47183333333333,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "E1-E4 fleet_state.json (see cmp.en.*)"
+ },
+ "cmp.cost.en.other_tail": {
+  "value": 5.246818330601851,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "E1-E4 fleet_state.json (see cmp.en.*)"
+ },
+ "cmp.cost.en.tails": {
+  "value": 19.718651663935184,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "the phase's assumed tails, Salad and others"
+ },
+ "cmp.cost.en.runs": {
+  "value": 64.06502024442204,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "machine time + assumed tails, this phase's runs"
+ },
+ "cmp.cost.en.part_total": {
+  "value": 64.06502024,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "the part's own accounted total (manifests)"
+ },
+ "cmp.cost.en.ledger": {
+  "value": 64.07,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "hit-stats/.superpowers/handoff-2026-12-22/item2/ledger.md:16"
+ },
+ "cmp.cost.en.cap": {
+  "value": 91.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "phase 1: p1.money.cap; phase 2: p2.cap; phase 3: en.cost.cap_usd; phase 4: d64.cost.cap"
+ },
+ "cmp.cost.en.share_of_cap": {
+  "value": 0.7040112114285714,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "part total / cap"
+ },
+ "cmp.cost.en.runs_share_of_cap": {
+  "value": 0.7040112114771653,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
+ },
+ "cmp.cost.d64.machine": {
+  "value": 70.986,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "d64.json d64_cost_by_block (analysis/all/machines.csv)"
+ },
+ "cmp.cost.d64.salad_tail": {
+  "value": 20.971,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "d64.json d64_cost_by_block (analysis/all/machines.csv)"
+ },
+ "cmp.cost.d64.other_tail": {
+  "value": 8.618,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "d64.json d64_cost_by_block (analysis/all/machines.csv)"
+ },
+ "cmp.cost.d64.tails": {
+  "value": 29.589,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "the phase's assumed tails, Salad and others"
+ },
+ "cmp.cost.d64.runs": {
+  "value": 100.575,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "machine time + assumed tails, this phase's runs"
+ },
+ "cmp.cost.d64.part_total": {
+  "value": 100.57596795563315,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "the part's own accounted total (manifests)"
+ },
+ "cmp.cost.d64.ledger": {
+  "value": 100.576,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "d64.cost.total_ledger (programme.jsonl)"
+ },
+ "cmp.cost.d64.cap": {
+  "value": 500.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "phase 1: p1.money.cap; phase 2: p2.cap; phase 3: en.cost.cap_usd; phase 4: d64.cost.cap"
+ },
+ "cmp.cost.d64.share_of_cap": {
+  "value": 0.2011519359112663,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "part total / cap"
+ },
+ "cmp.cost.d64.runs_share_of_cap": {
+  "value": 0.20115,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
+ },
+ "cmp.cost.droplet1": {
+  "value": 0.12,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "p1.cost.watcher.accounted (listed $0.009/h x 13.3 h; spend.md:12)"
+ },
+ "cmp.cost.droplet2": {
+  "value": 0.08894999999999999,
+  "unit": "USD",
+  "basis": "estimated",
+  "source": "research/20-live-tasks/spend.md:12 (s-1vcpu-1gb, $0.009/h) x 9.88 h (hit-stats/.superpowers/handoff-2026-12-22/item2/ledger.md:7 (deployed 14:57-14:59 UTC); measure/.superpowers/sdd/2026-12-22-powchain-d64-measurement/progress.md:315 ('Watcher droplet 632716679 deleted; confirmed gone 00:5x'): the end is a lower bound, deleted between 00:50 and 00:59)"
+ },
+ "cmp.cost.droplet2_hours": {
+  "value": 9.883333333333333,
+  "unit": "h",
+  "basis": "measured",
+  "source": "droplet 2 start to deletion (lower bound)"
+ },
+ "cmp.cost.droplet_price": {
+  "value": 0.009,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:12 (s-1vcpu-1gb, $0.009/h)"
+ },
+ "cmp.cost.machine": {
+  "value": 196.31236858048686,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "sum of cmp.cost.*.machine"
+ },
+ "cmp.cost.salad_tail": {
+  "value": 57.02893333333333,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "sum of cmp.cost.*.salad_tail"
+ },
+ "cmp.cost.other_tail": {
+  "value": 21.095518330601852,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "sum of cmp.cost.*.other_tail"
+ },
+ "cmp.cost.tails": {
+  "value": 78.12445166393518,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "sum of the assumed tails"
+ },
+ "cmp.cost.runs": {
+  "value": 274.43682024442205,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "every run, machine time + assumed tails"
+ },
+ "cmp.cost.parts": {
+  "value": 274.55728819563313,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "sum of the four parts' own totals (phase 1's includes droplet 1)"
+ },
+ "cmp.cost.all": {
+  "value": 274.64623819563315,
+  "unit": "USD",
+  "basis": "estimated",
+  "source": "parts' totals + droplet 2 (estimated)"
+ },
+ "cmp.cost.ledgers": {
+  "value": 274.4842,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "sum of the four ledger totals"
+ },
+ "cmp.cost.ledger_vs_parts": {
+  "value": 0.07308819563314728,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "parts - ledgers"
+ },
+ "cmp.cost.p1.ledger_gap": {
+  "value": 0.0829000000000022,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "phase 1 manifests - ledger (Salad re-check entered as ~0.05, recorded 0.1347)"
+ },
+ "cmp.cost.caps": {
+  "value": 791.0,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "sum of the four caps"
+ },
+ "cmp.cost.share_of_caps": {
+  "value": 0.3471015021436576,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "parts' totals / caps"
+ },
+ "cmp.cost.salad_tail_share": {
+  "value": 0.20780350567588404,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "assumed Salad tails / every run's accounted spend"
+ },
+ "cmp.cost.tail_share": {
+  "value": 0.2846719022409423,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "assumed tails / every run's accounted spend"
+ },
+ "cmp.cost.machine_share": {
+  "value": 0.7153280977590576,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "machine time / every run's accounted spend"
+ },
+ "cmp.cost.salad_tail_x0": {
+  "value": 217.5283548622998,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "parts' totals if Salad billed no tail"
+ },
+ "cmp.cost.salad_tail_x2": {
+  "value": 331.58622152896646,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "parts' totals if Salad's tail were twice the assumed 1,860 s"
+ },
+ "cmp.cost.salad_tail_x0_runs": {
+  "value": 217.40788691108872,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "every run's spend if Salad billed no tail: cmp.cost.runs - cmp.cost.salad_tail"
+ },
+ "cmp.cost.salad_tail_x2_runs": {
+  "value": 331.4657535777554,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "every run's spend if Salad's tail were twice the assumed 1,860 s: cmp.cost.runs + cmp.cost.salad_tail"
+ },
+ "cmp.cost.droplets": {
+  "value": 0.20894999999999997,
+  "unit": "USD",
+  "basis": "estimated",
+  "source": "droplet 1 + droplet 2"
+ },
+ "cmp.cost.salad_tail_pre_d64": {
+  "value": 36.057933333333324,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "phases 1-3 Salad tails"
+ },
+ "cmp.cost.salad_tail_pre_en": {
+  "value": 21.586100000000002,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "phases 1-2 Salad tails (SYNTHESIS: $21.59)"
+ },
+ "cmp.cost.p12.machine": {
+  "value": 81.10000000000001,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "phases 1-2 machine time with droplet 1 (SYNTHESIS: $81.10)"
+ },
+ "cmp.cost.p12.parts": {
+  "value": 109.9163,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "phases 1-2 manifests (check-summary A5c: $109.92)"
+ },
+ "cmp.cost.p12.ledger": {
+  "value": 109.8382,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "phases 1-2 ledgers (SYNTHESIS: $109.84)"
+ },
+ "cmp.cpt.p1d56.machine": {
+  "value": 0.121223,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.p1d56.accounted": {
+  "value": 0.126654,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.d2.machine": {
+  "value": 0.0839225,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.d2.accounted": {
+  "value": 0.11189074866719119,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.d4.machine": {
+  "value": 0.0788249,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.d4.accounted": {
+  "value": 0.10912900864518221,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.d5.machine": {
+  "value": 0.0658217,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.d5.accounted": {
+  "value": 0.0889117,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.e1.machine": {
+  "value": 0.06711739534627251,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.e1.accounted": {
+  "value": 0.106701,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.e2.machine": {
+  "value": 0.19352829669331711,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.e2.accounted": {
+  "value": 0.242086,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.e3.machine": {
+  "value": 0.0732559383165581,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.e3.accounted": {
+  "value": 0.119794,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.e4.machine": {
+  "value": 0.0689531112055564,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.e4.accounted": {
+  "value": 0.112748,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.cpt.block5.machine": {
+  "value": 0.12527494958708665,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "machine $ / (tries / 2^40)"
+ },
+ "cmp.cpt.block5.accounted": {
+  "value": 0.1534056171812493,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "accounted $ / (tries / 2^40); tails assumed"
+ },
+ "cmp.rate.5080.mont32_to_shoup_pipe": {
+  "value": 1.460639347180877,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^(p2.rate.d5_5080_salad_log2 - p1.run5.vast_rate_log2); different hosts and vendors"
+ },
+ "cmp.rate.5080.mont32_to_eo": {
+  "value": 1.2097425041805867,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^(p1.d56.salad_rate_log2 - p1.run5.vast_rate_log2)"
+ },
+ "cmp.rate.5080.mont32_to_eo_vast": {
+  "value": 1.1282603397935396,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^(p1.d56.vast_rate_log2 - p1.run5.vast_rate_log2); same vendor, different hosts"
+ },
+ "cmp.rate.5080.d5_to_b5_salad": {
+  "value": 0.9904511859878764,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^(d64.b5.salad.rate - p2.rate.d5_5080_salad_log2); in-task against sustained"
+ },
+ "cmp.rate.3090.d5_to_b3": {
+  "value": 1.0061006702016608,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^(d64.k.3090.K22.N1024.rate - p2.rate.d5_3090_salad_log2)"
+ },
+ "cmp.d56.fisher_all8.p": {
+  "value": 0.020624459309099945,
+  "unit": "p",
+  "basis": "derived",
+  "source": "Fisher's combination of the eight upper-tail p (1 - percentile); en.prior.*.pct, en.E*.upper_tail_p",
+  "chi2": 29.525453513950747,
+  "df": 16
+ },
+ "cmp.d56.fisher_all8.chi2": {
+  "value": 29.525453513950747,
+  "unit": "chi2",
+  "basis": "derived",
+  "source": "as cmp.d56.fisher_all8.p",
+  "n": 8
+ },
+ "cmp.d56.fisher_prior.p": {
+  "value": 0.0008643675403137151,
+  "unit": "p",
+  "basis": "derived",
+  "source": "Fisher over P1-D56, D2, D4, D5 from their percentiles (en.prior.fisher_p, 8.6e-4, was from 50,000 simulations)"
+ },
+ "cmp.d56.fisher_E.p": {
+  "value": 0.9323271418025498,
+  "unit": "p",
+  "basis": "derived",
+  "source": "Fisher over E1-E4 (reproduces en.verdict.fisher_p)"
+ },
+ "cmp.d56.mean_w_all8": {
+  "value": 1.1249544999999999,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "mean of the eight W/E[W]"
+ },
+ "cmp.d56.mean_w_prior": {
+  "value": 1.383,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "mean over P1-D56, D2, D4, D5"
+ },
+ "cmp.d56.mean_w_E": {
+  "value": 0.8669089999999999,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "mean over E1-E4"
+ },
+ "cmp.d56.mean_w_all8_sd": {
+  "value": 0.06505382386916236,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "law's sd of a mean of 8 runs: en.law.cv / sqrt(8)"
+ },
+ "cmp.d56.above_p95": {
+  "value": 3,
+  "unit": "runs",
+  "basis": "derived",
+  "source": "runs above the law's 95th percentile"
+ },
+ "cmp.d56.runs": {
+  "value": 8,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "P1-D56, D2, D4, D5, E1-E4"
+ },
+ "cmp.modes.msgs_rotate_max": {
+  "value": 1.09,
+  "unit": "messages per solution",
+  "basis": "measured",
+  "source": "max over the rotate runs of phases 1-2"
+ },
+ "cmp.modes.en_hit_lines_per_solution_lo": {
+  "value": 1.0126953125,
+  "unit": "messages per solution",
+  "basis": "derived",
+  "source": "en.E*.hit_lines / 1,024"
+ },
+ "cmp.modes.en_hit_lines_per_solution_hi": {
+  "value": 1.017578125,
+  "unit": "messages per solution",
+  "basis": "derived",
+  "source": "en.E*.hit_lines / 1,024"
+ },
+ "cmp.year": {
+  "value": 2026,
+  "unit": "year",
+  "basis": "measured",
+  "source": "the campaign's dates (21-23 December 2026)"
+ },
+ "cmp.cost.p12.tails": {
+  "value": 28.8168,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "phases 1-2 assumed tails (SYNTHESIS: $28.82)"
+ },
+ "cmp.src.d64.bootstrap_resamples": {
+  "value": 4000,
+  "unit": "resamples",
+  "basis": "measured",
+  "source": "measure/scripts/powchain_measure.py BOOT_B (95% percentile bootstrap over machines)"
+ },
+ "cmp.src.p12.bootstrap_resamples": {
+  "value": 10000,
+  "unit": "resamples",
+  "basis": "measured",
+  "source": "hit-stats/.superpowers/handoff-2026-12-22/facts/perf/scripts/card_rates.py B (bootstrap over machines of the phase 1-2 audit)"
+ },
+ "cmp.src.d64.key_seed_first": {
+  "value": 6401,
+  "unit": "key seed",
+  "basis": "measured",
+  "source": "scripts/powchain_programme_d64.json (plan order)"
+ },
+ "cmp.src.d64.key_seed_last": {
+  "value": 6436,
+  "unit": "key seed",
+  "basis": "measured",
+  "source": "scripts/powchain_programme_d64.json (plan order)"
+ },
+ "cmp.src.d64.key_seed_smoke": {
+  "value": 6410,
+  "unit": "key seed",
+  "basis": "measured",
+  "source": "scripts/powchain_programme_d64.json, entry b2-rtx5080-salad-d52 (the smoke)"
+ },
+ "cmp.src.d64.b5_measure_min_s": {
+  "value": 3600,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scripts/powchain_programme_d64.json, entry b5-rtx5080-d64-full"
+ },
+ "cmp.src.d64.stat_lines_all": {
+  "value": 31095,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "d64-run/programme/analysis/all/summary.json, runs[].stat_lines summed",
+  "n": 34
+ },
+ "cmp.src.d64.hits_listed_all": {
+  "value": 207162,
+  "unit": "records",
+  "basis": "measured",
+  "source": "d64-run/programme/analysis/all/summary.json, runs[].checks.hits_listed summed"
+ },
+ "cmp.src.d64.b4max_vast_match_ratio": {
+  "value": 0.988600094755,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "d64-run/programme/analysis/all/setups.csv (block 4 max rung, Vast machines)",
+  "ci_lo": 0.978146084181,
+  "ci_hi": 0.999137986285
+ },
+ "cmp.src.p1.d56_open3_keys": {
+  "value": [
+   3551,
+   3327,
+   3351
+  ],
+  "unit": "keys",
+  "basis": "derived",
+  "source": "p1.d56.open3_keys (facts/stats/data/group_exposure_by_run.csv)"
+ },
+ "cmp.src.en.expl.bulk_rate_vs_law": {
+  "value": 0.963318,
+  "unit": "x law",
+  "basis": "derived",
+  "source": "en.expl.bulk_rate_vs_law with its interval as ci_lo/ci_hi",
+  "ci_lo": 0.933289,
+  "ci_hi": 0.993816,
+  "n": 3892
+ },
+ "cmp.src.en.expl.end_rate_vs_law": {
+  "value": 1.21725,
+  "unit": "x law",
+  "basis": "derived",
+  "source": "en.expl.end_rate_vs_law with its interval as ci_lo/ci_hi",
+  "ci_lo": 1.05439,
+  "ci_hi": 1.39164,
+  "n": 200
+ },
+ "cmp.src.dis.d2_search_alone_s": {
+  "value": 3922,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:170 ('3,922 s predicted from search alone')"
+ },
+ "cmp.src.dis.hwprobe_5080_salad_attempt1": {
+  "value": 0.749,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:111 and :176 (attempt 1)"
+ },
+ "cmp.src.dis.hwprobe_5090_salad_attempt1": {
+  "value": 1.019,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:56 and :178 (attempt 1)"
+ },
+ "cmp.src.dis.d2_searching_share": {
+  "value": 0.857,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "hit-stats/.superpowers/handoff-2026-12-22/facts/perf/findings.md:64 (D2 state split: searching before the goal 85.7%)"
+ }
+}

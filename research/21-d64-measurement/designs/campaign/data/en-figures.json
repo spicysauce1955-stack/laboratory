@@ -1,0 +1,230 @@
+[
+ {
+  "id": "EN-F2",
+  "type": "interval_dots",
+  "dataset": "en_detection_test",
+  "title": "Matches found against expected, by groups still open",
+  "headline": "With 50 or fewer groups open, matches found met the law: 1.016 (1.000–1.032)",
+  "reads": "Each row is matches found ÷ matches the law expects, pooled over the runs and grouped by how many groups were still open, with an exact (Garwood) 95% range for E1–E4 and a Poisson one for the earlier runs.",
+  "why": "Conclusion 3: a defect that slowed endings would push the 50-or-fewer row below 1, and it sits at 1.016, so the current code loses no matches near the end.",
+  "caption": "E1–E4: every stat line of every attempt, matches against tries × K / 2^56 at the line's span midpoint (Garwood interval); earlier runs: the fact base's verified tasks only (Poisson interval).",
+  "source": "Data: the stat lines of runs E1–E4 (pre-registered analysis, re-run); the audited fact base's detection by groups open for the four earlier runs",
+  "x": {
+   "col": "ratio",
+   "label": "Matches found ÷ matches expected",
+   "scale": "linear",
+   "min": 0.75,
+   "max": 1.15,
+   "note": "1 = exactly as the law predicts"
+  },
+  "y": {
+   "label": "Groups still open"
+  },
+  "roles": {
+   "label": "label",
+   "value": "ratio",
+   "lo": "lo",
+   "hi": "hi",
+   "group": "group",
+   "series": "series"
+  },
+  "colors": {
+   "matches found ÷ expected": 4
+  },
+  "highlight": {
+   "rows": [
+    "E1–E4, 50 or fewer groups open"
+   ],
+   "label": "the pre-registered test",
+   "others": "other rows"
+  },
+  "zones": [
+   {
+    "axis": "value",
+    "from": 0.75,
+    "to": 1,
+    "label": "a defect: the whole interval would lie here"
+   }
+  ],
+  "reference": [
+   {
+    "kind": "value",
+    "value": 1,
+    "label": "the law"
+   }
+  ],
+  "callouts": [
+   {
+    "label": "E1–E4, 50 or fewer groups open",
+    "group": "The pre-registered test",
+    "text": "15,327 matches: 1.016 (1.000–1.032)"
+   },
+   {
+    "label": "3–50 groups open",
+    "group": "Earlier runs (verified tasks only)",
+    "text": "0.928 (0.802–1.068), verified tasks only"
+   }
+  ],
+  "table_columns": [
+   "observed",
+   "expected"
+  ],
+  "column_labels": {
+   "group": "Set",
+   "label": "Groups open",
+   "ratio": "Found ÷ expected",
+   "lo": "95% low",
+   "hi": "95% high",
+   "observed": "Matches found",
+   "expected": "Matches expected"
+  },
+  "facts": [
+   "en.det.pooled.le50",
+   "en.det.pooled.gt200",
+   "en.det.pooled.51-200",
+   "en.det.pooled.11-50",
+   "en.det.pooled.3-10",
+   "en.det.pooled.1-2",
+   "en.prior.detection_3_50"
+  ],
+  "filter": []
+ },
+ {
+  "id": "EN-F4",
+  "type": "interval_dots",
+  "dataset": "en_wew",
+  "title": "Work to solve every group, eight D=56 runs",
+  "headline": "Three earlier D=56 runs needed 1.44–1.56 × the law's mean work; four new runs 0.77–1.06",
+  "reads": "Each dot is one D=56 run's work to solve every group ÷ the law's mean work, labelled with its percentile under the law; the shaded zone lies above the law's 95th percentile.",
+  "why": "Conclusion 3: four unselected runs needed 0.77–1.06 × the law's mean work, so plans use the mean without phase 2's 1.44 × hedge (set on tries searched); with 3 of 8 runs above the 95th percentile, the law's spread is not shown.",
+  "caption": "Earlier runs: the audited fact base's calibrated effective tries; E1–E4: measured tries at the last group's first hit; the zone starts at the law's 95th percentile for key_seed 1's group sizes (E1–E4's own laws differ from it by at most 0.13% at the 2.5% and 97.5% quantiles).",
+  "source": "Data: the audited fact base's calibrated work of the four earlier runs; the pre-registered analysis of runs E1–E4, re-run; the law for key_seed 1",
+  "x": {
+   "col": "w_over_ew",
+   "label": "Work ÷ the law's mean work",
+   "scale": "linear",
+   "min": 0.6,
+   "max": 1.8
+  },
+  "y": {
+   "label": "Run"
+  },
+  "roles": {
+   "label": "run",
+   "value": "w_over_ew",
+   "group": "group",
+   "series": "set"
+  },
+  "colors": {
+   "Earlier runs (studied because three ended slowly)": 4,
+   "Pre-registered runs E1–E4": 6
+  },
+  "zones": [
+   {
+    "axis": "value",
+    "from": 1.3443,
+    "to": null,
+    "label": "above the law's 95th percentile"
+   }
+  ],
+  "reference": [
+   {
+    "kind": "value",
+    "value": 1,
+    "label": "the law's mean"
+   }
+  ],
+  "callouts": [
+   {
+    "label": "P1-D56",
+    "text": "97.3rd",
+    "ring": false,
+    "side": "e"
+   },
+   {
+    "label": "D2",
+    "text": "59th",
+    "ring": false,
+    "side": "e"
+   },
+   {
+    "label": "D4",
+    "text": "98.8th",
+    "ring": false,
+    "side": "e"
+   },
+   {
+    "label": "D5",
+    "text": "98.6th",
+    "ring": false,
+    "side": "e"
+   },
+   {
+    "label": "E1",
+    "text": "69th",
+    "ring": false,
+    "side": "e"
+   },
+   {
+    "label": "E2",
+    "text": "17th",
+    "ring": false,
+    "side": "e"
+   },
+   {
+    "label": "E3",
+    "text": "6th",
+    "ring": false,
+    "side": "e"
+   },
+   {
+    "label": "E4",
+    "text": "11th",
+    "ring": false,
+    "side": "e"
+   }
+  ],
+  "table_columns": [
+   "percentile",
+   "law_lo",
+   "law_hi"
+  ],
+  "column_labels": {
+   "run": "Run",
+   "group": "Set",
+   "set": "Series",
+   "w_over_ew": "Work ÷ the law's mean work",
+   "percentile": "Percentile under the law",
+   "law_lo": "Law 2.5%",
+   "law_hi": "Law 97.5%"
+  },
+  "facts": [
+   "en.prior.P1.w_over_ew",
+   "en.prior.D2.w_over_ew",
+   "en.prior.D4.w_over_ew",
+   "en.prior.D5.w_over_ew",
+   "en.prior.P1.pct",
+   "en.prior.D2.pct",
+   "en.prior.D4.pct",
+   "en.prior.D5.pct",
+   "en.prior.P1.est_share",
+   "en.prior.D2.est_share",
+   "en.E1.w_over_ew",
+   "en.E2.w_over_ew",
+   "en.E3.w_over_ew",
+   "en.E4.w_over_ew",
+   "en.E1.pct",
+   "en.E2.pct",
+   "en.E3.pct",
+   "en.E4.pct",
+   "en.E.w_over_ew_min",
+   "en.E.w_over_ew_max",
+   "en.d64.excess",
+   "en.d56.above_p95",
+   "en.d56.runs",
+   "en.law.q95",
+   "en.law.seed_quantile_max_rel_diff"
+  ],
+  "filter": []
+ }
+]

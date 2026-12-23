@@ -26,7 +26,18 @@ mul_impl=auto|shoup|shoupf|shoupl|eo|eo16|mont32|r28 (GPU multiplication kernel,
 lookup=auto|plain|cs|csb|pipe|pipe_cs|pipe_csb|fence|csb_fence|pipe_fence|pipe_csb_fence (GPU
 key-table lookup schedule, same results; gpu_powchain.LOOKUPS, auto per architecture in
 gpu_powchain.resolve_lookup), stat_every (rotate mode only: epochs per ``stat`` line, default 1;
-see ``EpochStats``).
+see ``EpochStats``), mode=search|measure (default search) and measure mode's stop-rule keys
+measure_target_matches (>= 1, default 1537), measure_max_s (>= 60, default 1200) and
+measure_max_tries (>= 0, default 0 = none), which only the referee reads.
+
+``mode=measure`` (needs ``v_mode=rotate``): nothing is solved and every match counts. The task
+writes no hit lines and never reads ``LAB_LIVE_IN``; every owner goes into its epoch's stat line
+(``matches``, the first ``MATCH_LIST_CAP`` listed, ``matches_n`` exact; ``gpu`` the telemetry
+read started as that epoch began, with its own ``read_s``, never waited for: null on the first
+line, when the read has not finished, and on the CPU path) and into result.json's ``matches``,
+which also gains
+``mode: "measure"`` and carries no ``solved_matches``. Search mode's outputs are unchanged byte for
+byte.
 Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
 $LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
 effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.
@@ -51,6 +62,7 @@ DEFAULTS: dict[str, str] = {
     "group_size": "4096", "prime_seed": "0", "key_seed": "0", "backend": "auto", "launch_s": "0.5",
     "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S),
     "mul_impl": "auto", "lookup": "auto", "stat_every": "1",
+    "mode": "search", **{k: str(d) for k, (d, _least) in derive.MEASURE_KEYS.items()},
 }
 BACKENDS = ("auto", "cpu", "gpu")
 SAMPLE_K = 64
@@ -66,6 +78,10 @@ LIVE_MAX_MESSAGES = 1000  # lines one attempt may send (lab.fleet.live); later o
 #: 250 is ~2.7x that; hits themselves are never held back.
 HIT_RESERVE = 250
 MAX_SOLVED_MATCHES = 1 << 13  # result.json's solved_matches (= verify.MAX_MATCHES)
+#: measure mode: matches one stat line lists (``matches_n`` stays exact); 40 entries of
+#: [e, b, i, j] at their largest are 2,080 bytes and the whole line 2,427 (gpu filled, read_s
+#: included), under the lab's 4,096 (pinned by a test)
+MATCH_LIST_CAP = 40
 
 
 def parse_args(argv: list[str]) -> dict[str, str]:
@@ -150,6 +166,16 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
     stat_every = _as_int("stat_every", cfg["stat_every"])
     if not 1 <= stat_every <= MAX_STAT_EVERY:
         raise SystemExit(f"stat_every must be in 1..{MAX_STAT_EVERY}, got {stat_every}")
+    mode = cfg["mode"].strip()
+    if mode not in derive.MODES:
+        raise SystemExit(f"mode must be one of {derive.MODES}, got {cfg['mode']!r}")
+    try:
+        measure = derive.measure_params(cfg)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    if mode == "measure" and v_mode != "rotate":
+        raise SystemExit("mode=measure needs v_mode=rotate (its matches are judged under each "
+                         "epoch's own v)")
     from gpu_powchain import AUTO_IMPL, AUTO_LOOKUP, IMPLS, LOOKUPS  # cupy-free import
 
     if cfg["mul_impl"] not in (*IMPLS, AUTO_IMPL):
@@ -160,7 +186,7 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
             "group_size": cfg["group_size"].strip(), "prime_seed": pseed, "key_seed": kseed,
             "seed": seed, "backend": backend, "launch_s": launch_s,
             "v_mode": v_mode, "rotate_s": rotate_s, "mul_impl": cfg["mul_impl"],
-            "lookup": cfg["lookup"], "stat_every": stat_every}
+            "lookup": cfg["lookup"], "stat_every": stat_every, "mode": mode, **measure}
 
 
 def gpu_usable() -> bool:
@@ -273,10 +299,18 @@ class EpochStats:
     accumulating (sums stay exact) and ``close`` writes it as one line with ``epochs`` > 1. Hit
     lines are never held back. With ``every`` > 1, or a span over several epochs, ``solved_hits``
     entries are ``[epoch, b, i, j]`` (``[b, i, j]`` for one epoch). ``out`` None counts only.
-    ``clock`` is the line's ``t`` source (default ``time.time``)."""
+    ``clock`` is the line's ``t`` source (default ``time.time``).
+
+    **Measure mode** (``measure=True``, ``mode=measure``): every owner is a match and nothing is
+    solved, so the line is ``{"type": "stat", "mode": "measure", "epoch", ["epochs",] "tries",
+    "rows", "owners", "matches": [[b, i, j], ...], "matches_n", "gpu", "t"}``: ``matches`` lists
+    the first ``MATCH_LIST_CAP`` owners found (``[epoch, b, i, j]`` when the line spans several
+    epochs, as above), ``matches_n`` (= ``owners``) is exact, and ``gpu`` is the GPU telemetry
+    (``self.gpu``, null until something sets it). Same spans and the same line budget; the task
+    writes no hit lines, so every line it writes is a stat line."""
 
     def __init__(self, epoch: int, out: Any, every: int = 1,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, measure: bool = False) -> None:
         self.out, self.every, self.clock = out, max(1, every), clock
         self.epoch, self.closed_epochs = epoch, 0
         self.tries = self.rows = self.owners = self.owners_open = 0
@@ -284,6 +318,10 @@ class EpochStats:
         self.solved_hits: list[list[int]] = []
         self.lines = 0
         self.wrote = 0  # lines this task has written to LAB_LIVE_OUT: hits and stats
+        self.measure = measure
+        self.matches_n = 0
+        self.matches: list[list[int]] = []
+        self.gpu: dict[str, Any] | None = None
 
     def hit_rows(self, rows: int, owners: int, opened: int) -> None:
         self.rows += rows
@@ -296,6 +334,12 @@ class EpochStats:
         self.solved_hits_n += 1
         if len(self.solved_hits) < SOLVED_HITS_CAP:
             self.solved_hits.append([self.epoch, b, i, j])
+
+    def matched(self, b: int, i: int, j: int) -> None:
+        """Measure mode: an owner, i.e. a match (the caller also counts it in ``hit_rows``)."""
+        self.matches_n += 1
+        if len(self.matches) < MATCH_LIST_CAP:
+            self.matches.append([self.epoch, b, i, j])
 
     def switch(self, epoch: int) -> None:
         """The task moves to a higher epoch: the one it leaves is complete."""
@@ -310,6 +354,9 @@ class EpochStats:
         epochs = self.closed_epochs + open_epochs
         if not epochs:
             return
+        if self.measure:
+            self._write(self._measure_line(epochs))
+            return
         line: dict[str, Any] = {
             "type": "stat", "epoch": self.epoch, "tries": self.tries, "rows": self.rows,
             "owners": self.owners, "owners_open": self.owners_open,
@@ -319,6 +366,19 @@ class EpochStats:
             "solved_hits_n": self.solved_hits_n, "t": round(self.clock(), 3)}
         if self.every > 1 or epochs > 1:
             line["epochs"] = epochs
+        self._write(line)
+
+    def _measure_line(self, epochs: int) -> dict[str, Any]:
+        line: dict[str, Any] = {"type": "stat", "mode": "measure", "epoch": self.epoch}
+        if self.every > 1 or epochs > 1:
+            line["epochs"] = epochs
+        line.update(tries=self.tries, rows=self.rows, owners=self.owners,
+                    matches=[x[1:] for x in self.matches] if epochs == 1 else self.matches,
+                    matches_n=self.matches_n, gpu=self.gpu, t=round(self.clock(), 3))
+        return line
+
+    def _write(self, line: dict[str, Any]) -> None:
+        """Append ``line`` and start the next span."""
         if self.out:
             self.out.write(json.dumps(line) + "\n")
             self.out.flush()
@@ -327,6 +387,8 @@ class EpochStats:
         self.closed_epochs = 0
         self.tries = self.rows = self.owners = self.owners_open = self.solved_hits_n = 0
         self.solved_hits = []
+        self.matches_n = 0
+        self.matches = []
 
     def close(self) -> None:
         """The search ended (also the normal end of the last epoch): write what is pending."""
@@ -350,23 +412,28 @@ def scan_cpu(
     """The task in pure Python. Returns digest_xor, matches, switches, started_live. In rotate
     mode ``clock`` (default ``wall_clock``) gives the unix time the epoch comes from; rotate mode
     also appends one ``stat`` line per epoch (``EpochStats``) and returns ``solved_matches``, the
-    hit records of the owners skipped as solved (at most ``MAX_SOLVED_MATCHES``)."""
+    hit records of the owners skipped as solved (at most ``MAX_SOLVED_MATCHES``).
+
+    Measure mode (``mode=measure``, rotate epochs): ``LAB_LIVE_IN`` is never read (no solved
+    mask), no hit line is written, and every owner is both a ``matches`` entry and one of its
+    epoch's stat-line ``matches``."""
     p, work, chains, seed, d = r.p, c["work"], c["chains"], c["seed"], c["difficulty"]
     steps = work // chains
     starts = [derive.chain_start(seed, work, chains, k) for k in range(chains)]
     rotate = c.get("v_mode") == "rotate"
+    measure = rotate and c.get("mode") == "measure"
     field = "epoch" if rotate else "swaps"
     solved = 0
     if rotate:
         clock = clock or wall_clock
         swaps, v, switches = rotate_start(c, r, clock)
-        started_live, solved = False, read_solved(live_in)
+        started_live, solved = False, 0 if measure else read_solved(live_in)
     else:
         swaps, v, started_live, switches = start_state(live_in, r)
     ys = [pow(v, b, p) for b in starts]  # y at t = 0 under v
     acc, matches, skipped = 0, [], []
     out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
-    stats = EpochStats(swaps, out, c.get("stat_every", 1)) if rotate else None
+    stats = EpochStats(swaps, out, c.get("stat_every", 1), measure=measure) if rotate else None
     view = solved.bit_count()
     last_report = time.monotonic()
     try:
@@ -379,7 +446,8 @@ def scan_cpu(
                     metrics.step += 1
                     metrics.log("tries", t * chains)
                 if rotate:
-                    solved = read_solved(live_in)
+                    if not measure:
+                        solved = read_solved(live_in)
                     assert clock is not None
                     view = solved.bit_count()
                     e = derive.epoch_of(clock(), c["rotate_s"])
@@ -412,6 +480,10 @@ def scan_cpu(
                             continue
                         m = hit_record(swaps, starts[k] + t, i, j, h, field)
                         matches.append(m)
+                        if measure:  # counted in its stat line, never written as a hit
+                            assert stats is not None
+                            stats.matched(starts[k] + t, i, j)
+                            continue
                         opened += 1
                         if out:
                             out.write(json.dumps(m) + "\n")
@@ -427,7 +499,7 @@ def scan_cpu(
             out.close()
     res = {"digest_xor": f"{acc:040x}", "matches": matches, "switches": switches,
            "started_live": started_live}
-    if rotate:
+    if rotate and not measure:
         res["solved_matches"] = skipped
     return res
 
@@ -495,7 +567,9 @@ def write_result(
         "samples": samples, "matches": scan["matches"], "switches": scan["switches"],
         "started_live": scan["started_live"], "backend": resolved,
     }
-    if field == "epoch":  # chain-mode results carry none of these (byte-identical to before)
+    if c.get("mode") == "measure":  # every owner is in matches; nothing is ever solved
+        res.update(v_mode="rotate", rotate_s=c["rotate_s"], mode="measure")
+    elif field == "epoch":  # chain-mode results carry none of these (byte-identical to before)
         res.update(v_mode="rotate", rotate_s=c["rotate_s"],
                    solved_matches=scan.get("solved_matches", []))
     (run_dir / "result.json").write_text(json.dumps(res))

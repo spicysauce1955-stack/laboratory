@@ -8,6 +8,20 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Added
 
+- **Fleet loop capacity: `LAB_FLEET_IO_WORKERS`, machine-wide Vast pacing, a load harness**
+  (D=64 programme, Task 4). `LAB_FLEET_IO_WORKERS` (1-64; unset or blank: 8, `R2_IO_WORKERS`)
+  sets how many R2 calls a loop makes at once -- the tick's reads and assignment rewrite, the
+  live pass pool and the R2 clients' connection pools; a bad value ends the run `fleet loop
+  never started` naming the variable. Vast calls are now 2 s apart across processes on this
+  machine: the fleet loops, the backend's dead-loop cleanup rounds, `lab fleet watch` run here
+  and `lab reconcile`'s Vast pass all take turns on `~/.lab/fleet/vast_pace.lock`
+  (`LAB_FLEET_VAST_PACE_FILE`) -- an `fcntl.flock` held for the call and the last call's end
+  time; a pace file that cannot be used never fails a call. The watcher on its droplet is
+  another machine and is not paced against the laptop. New `scripts/fleet_load_harness.py`
+  runs the real loop against real R2 (under `fleet/_harness/<id>/`, deleted after) with
+  `fake_vast` and simulated workers, and prints tick, hand-off, live pass and up/down latency
+  percentiles. Guide: `docs/guides/fleet.md` (Large fleets and loops side by side).
+
 - **powchain: per-epoch stat lines, and the live log keeps payloads.** In rotate mode every
   task appends one `stat` line per epoch (exact tries, kernel rows, owners resolved/written,
   owners skipped as solved with `[b, i, j]` samples and an exact count) to `LAB_LIVE_OUT`;
@@ -83,6 +97,10 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Fixed
 
+- **A fleet loop that cannot build its clients ends its run `never started` again.** Its
+  refusal built a `FleetLoop` with no store, which since the malformed-status hook crashed on
+  `store.on_malformed_status`; the run then stayed active until the backend's cleanup read it
+  as a dead loop.
 - **Salad fleets rent their size in one search, and a machine's first task no longer waits for
   the next tick (all providers).** A Salad search offered at most 4 machines of a class, a
   search every 120 s at most, so live run `20261221-180908-dacfb4` (32 x RTX 5080 at batch,

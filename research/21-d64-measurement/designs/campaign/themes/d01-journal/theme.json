@@ -1,0 +1,34 @@
+{
+  "slug": "journal",
+  "search": "{title}: the full campaign report set as a physics journal preprint. One serif column with a centred title block, the summary set as the abstract, a contents list, numbered sections, numbered display equations, booktabs tables with TABLE captions above and framed figures with inward ticks and FIG. captions below, and journal-style appendices. The dark theme is the same paper at night.",
+  "labels": {
+    "figure": "Fig.",
+    "table": "Table",
+    "section": "Sec.",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "box",
+    "ticks": "in",
+    "tickLength": 5,
+    "grid": "none",
+    "labels": "direct",
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Data",
+    "xTitle": "center",
+    "yTitle": "top",
+    "fontSize": 13,
+    "pointRadius": 3.4,
+    "barThickness": 14,
+    "shapes": true,
+    "dashes": true,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3,
+      "Salad and Vast": 5
+    }
+  }
+}

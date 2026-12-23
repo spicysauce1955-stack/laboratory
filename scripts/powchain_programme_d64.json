@@ -1,0 +1,700 @@
+{
+ "io_workers": 64,
+ "headroom": 1.25,
+ "rates_log2": {
+  "RTX3090": 29.05,
+  "RTX4090": 29.75,
+  "RTX5080": 29.45,
+  "RTX5090": 30.2
+ },
+ "launch": {
+  "command": "python experiments/powchain/powchain.py",
+  "image": "nvidia/cuda:12.8.1-base-ubuntu24.04",
+  "uv_project": "experiments/powchain",
+  "verifier": "experiments/powchain/verify.py:check",
+  "referee": "experiments/powchain/referee.py:referee",
+  "prime_seed": 1,
+  "backend": "gpu",
+  "chains": 4096,
+  "v_mode": "rotate",
+  "rotate_s": 30,
+  "measure_max_tries": 0,
+  "salad_priority": "batch"
+ },
+ "blocks": {
+  "2": [
+   {
+    "name": "b2-rtx3090-salad-d64",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6401,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "80m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx3090-salad-d52",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6402,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "30m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx3090-vast-d64",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6403,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "80m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx3090-vast-d52",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6404,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "30m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx4090-salad-d64",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX4090",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6405,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "55m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx4090-salad-d52",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX4090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6406,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx4090-vast-d64",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX4090",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6407,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "55m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx4090-vast-d52",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX4090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6408,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5080-salad-d64",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6409,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "60m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5080-salad-d52",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6410,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5080-vast-d64",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6411,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "60m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5080-vast-d52",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6412,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5090-salad-d64",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5090",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6413,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "40m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5090-salad-d52",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6414,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "20m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5090-vast-d64",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX5090",
+    "machines": 3,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 1099511627776,
+    "key_seed": 6415,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "40m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b2-rtx5090-vast-d52",
+    "providers": [
+     "vast"
+    ],
+    "accelerator": "RTX5090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "3072-5120",
+    "work": 274877906944,
+    "key_seed": 6416,
+    "measure_target_matches": 1537,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "20m",
+    "vast_interruptible": false
+   }
+  ],
+  "3": [
+   {
+    "name": "b3-rtx5080-k18",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "256-256",
+    "work": 274877906944,
+    "key_seed": 6417,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5080-k20",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "1024-1024",
+    "work": 274877906944,
+    "key_seed": 6418,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5080-k22",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 274877906944,
+    "key_seed": 6419,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5080-k24",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "16384-16384",
+    "work": 274877906944,
+    "key_seed": 6420,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5080-k26",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "65536-65536",
+    "work": 274877906944,
+    "key_seed": 6421,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx3090-k18",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "256-256",
+    "work": 274877906944,
+    "key_seed": 6422,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "30m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx3090-k20",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "1024-1024",
+    "work": 274877906944,
+    "key_seed": 6423,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "30m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx3090-k22",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 274877906944,
+    "key_seed": 6424,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "30m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx3090-k24",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "16384-16384",
+    "work": 274877906944,
+    "key_seed": 6425,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "30m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx3090-k26",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX3090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "65536-65536",
+    "work": 274877906944,
+    "key_seed": 6426,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "30m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5090-k22",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 274877906944,
+    "key_seed": 6427,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "20m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5090-k24",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5090",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "16384-16384",
+    "work": 274877906944,
+    "key_seed": 6428,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "20m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5080-k22-g64",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 64,
+    "group_size": "65536-65536",
+    "work": 274877906944,
+    "key_seed": 6429,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b3-rtx5080-k22-g16384",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 3,
+    "difficulty": 52,
+    "groups": 16384,
+    "group_size": "256-256",
+    "work": 274877906944,
+    "key_seed": 6430,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1200,
+    "budget_usd": 2.5,
+    "timeout": "25m",
+    "vast_interruptible": false
+   }
+  ],
+  "4": [
+   {
+    "name": "b4-rtx5080-m1",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 1,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 2199023255552,
+    "key_seed": 6431,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1500,
+    "budget_usd": 2,
+    "timeout": "110m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b4-rtx5080-m4",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 4,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 2199023255552,
+    "key_seed": 6432,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1500,
+    "budget_usd": 3,
+    "timeout": "110m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b4-rtx5080-m16",
+    "providers": [
+     "salad"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 16,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 2199023255552,
+    "key_seed": 6433,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1500,
+    "budget_usd": 6,
+    "timeout": "110m",
+    "vast_interruptible": false
+   },
+   {
+    "name": "b4-rtx5080-m64",
+    "providers": [
+     "salad",
+     "vast"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 64,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 2199023255552,
+    "key_seed": 6434,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1500,
+    "budget_usd": 15,
+    "timeout": "110m",
+    "vast_interruptible": true,
+    "machines_by": {
+     "salad": 45,
+     "vast": 19
+    }
+   },
+   {
+    "name": "b4-rtx5080-mmax",
+    "providers": [
+     "salad",
+     "vast"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 165,
+    "difficulty": 52,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 2199023255552,
+    "key_seed": 6435,
+    "measure_target_matches": 1000000000,
+    "measure_max_s": 1500,
+    "budget_usd": 25,
+    "timeout": "110m",
+    "vast_interruptible": true,
+    "machines_by": {
+     "salad": 45,
+     "vast": 120
+    }
+   }
+  ],
+  "5": [
+   {
+    "name": "b5-rtx5080-d64-full",
+    "providers": [
+     "salad",
+     "vast"
+    ],
+    "accelerator": "RTX5080",
+    "machines": 165,
+    "difficulty": 64,
+    "groups": 1024,
+    "group_size": "4096-4096",
+    "work": 1099511627776,
+    "key_seed": 6436,
+    "measure_target_matches": 1537,
+    "measure_max_s": 39600,
+    "budget_usd": 360,
+    "timeout": "60m",
+    "vast_interruptible": true,
+    "machines_by": {
+     "salad": 45,
+     "vast": 120
+    },
+    "k_from_override": true,
+    "measure_min_s": 3600,
+    "requires_lines_from_block": "4"
+   }
+  ]
+ }
+}

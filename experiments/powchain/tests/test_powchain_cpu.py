@@ -374,3 +374,141 @@ def test_bad_rotate_config_exits_1_before_work(tmp_path, bad):
     assert cp.returncode == 1, cp.stderr
     assert any(w in cp.stderr for w in ("v_mode", "rotate_s", "v_count")), cp.stderr
     assert not (tmp_path / "run" / "result.json").exists()
+
+
+# ---- measure mode (mode=measure: every match counts, stat lines only) ---------------------------
+
+import hashlib  # noqa: E402
+
+MEAS = [*ROT, "mode=measure"]  # D=4: about 170 matches per epoch, over the list cap
+ROT8 = [x if not x.startswith("difficulty=") else "difficulty=8" for x in ROT]
+MEAS8 = [*ROT8, "mode=measure"]  # D=8: few enough that every match is listed
+MSTAT_KEYS = {"type", "mode", "epoch", "tries", "rows", "owners", "matches", "matches_n", "gpu",
+              "t"}
+
+
+def _no_solved_mask(path):
+    raise AssertionError("measure mode read a solved mask")
+
+
+def test_measure_mode_writes_no_hit_lines(tmp_path, monkeypatch):
+    base = run_rotate(tmp_path / "a", monkeypatch, ROT8)  # search mode, nothing solved
+    assert base["matches"]
+    live = tmp_path / "live.json"  # a solved mask that measure mode must not look at
+    live.write_text(json.dumps({"public": {"mode": "rotate", "solved": 4, "solved_hex": "f"}}))
+    monkeypatch.setattr(powchain, "read_solved", _no_solved_mask)
+    res = run_rotate(tmp_path / "b", monkeypatch, MEAS8, live_in=live)
+    lines = [json.loads(x) for x in (tmp_path / "b" / "out.jsonl").read_text().splitlines()]
+    assert lines and all(x["type"] == "stat" and x["mode"] == "measure" for x in lines)
+    assert all(set(x) == MSTAT_KEYS and x["gpu"] is None for x in lines)
+
+    def ident(m):
+        return (m["epoch"], m["b"], m["group"], m["key"], m["digest"])
+
+    assert [ident(m) for m in res["matches"]] == [ident(m) for m in base["matches"]]
+    assert all(set(m) == {"type", "epoch", "b", "group", "key", "digest", "found_at"}
+               for m in res["matches"])
+    assert res["digest_xor"] == base["digest_xor"] and res["samples"] == base["samples"]
+    assert (res["mode"], res["v_mode"], res["rotate_s"]) == ("measure", "rotate", 10)
+    assert "solved_matches" not in res
+    assert sum(x["tries"] for x in lines) == res["tries"]
+    assert sum(x["matches_n"] for x in lines) == sum(x["owners"] for x in lines) == len(
+        res["matches"])
+    assert all(x["matches_n"] == x["owners"] for x in lines)
+    listed = [(x["epoch"], *m) for x in lines for m in x["matches"]]  # one epoch per line
+    assert listed == [(m["epoch"], m["b"], m["group"], m["key"]) for m in res["matches"]]
+    eff = json.loads((tmp_path / "b" / "run" / "effective_config.json").read_text())
+    assert eff["mode"] == "measure"
+
+
+def test_measure_matches_cap_keeps_exact_count(tmp_path, monkeypatch):
+    assert powchain.MATCH_LIST_CAP == 40
+    res = run_rotate(tmp_path, monkeypatch, MEAS)
+    st = stat_lines(tmp_path)
+    assert max(s["matches_n"] for s in st) > 40  # D=4 over 64 steps of 4 chains
+    assert all(len(s["matches"]) == min(s["matches_n"], 40) for s in st)
+    assert sum(s["matches_n"] for s in st) == len(res["matches"])  # result.json is not capped
+    every = {(m["epoch"], m["b"], m["group"], m["key"]) for m in res["matches"]}
+    assert {(s["epoch"], *m) for s in st for m in s["matches"]} <= every
+    for s in st:  # the first ones found are the ones listed
+        mine = [(m["b"], m["group"], m["key"]) for m in res["matches"] if m["epoch"] == s["epoch"]]
+        assert [tuple(m) for m in s["matches"]] == mine[:40]
+    # the largest line the schema allows stays under the lab's 4,096-byte line limit
+    out = []
+    sink = type("S", (), {"write": lambda self, x: out.append(x), "flush": lambda self: None})()
+    big = powchain.EpochStats((1 << 40) - 1, sink, every=2, measure=True)
+    big.gpu = {"sm_mhz": 99999.0, "mem_mhz": 99999.0, "temp_c": 999.0, "power_w": 9999.99,
+               "throttle": "0x00000000000000ff", "read_s": 99999.999}
+    big.tries, big.rows = 1 << 50, 1 << 49
+    for n in range(1000):
+        big.matched((1 << 63) - 1 - n, 65536, 65536 - n)
+    big.hit_rows(1 << 49, 1 << 50, 0)
+    big.closed_epochs = 1
+    big.close()
+    [text] = out
+    line = json.loads(text)
+    assert line["matches_n"] == 1000 and len(line["matches"]) == 40 and line["epochs"] == 2
+    assert all(len(m) == 4 for m in line["matches"]) and len(text) < 4096
+
+
+def test_measure_stat_every_spans_epochs_with_exact_sums(tmp_path, monkeypatch):
+    run_rotate(tmp_path / "a", monkeypatch, MEAS8)
+    one = stat_lines(tmp_path / "a")
+    run_rotate(tmp_path / "b", monkeypatch, [*MEAS8, "stat_every=2"])
+    two = stat_lines(tmp_path / "b")
+    assert len(one) >= 3 and all("epochs" in s for s in two) and "epochs" not in one[0]
+    for key in ("tries", "rows", "owners", "matches_n"):
+        assert sum(s[key] for s in two) == sum(s[key] for s in one)
+    spans = [s for s in two if s["epochs"] > 1]
+    assert spans and all(len(m) == 4 for s in spans for m in s["matches"])  # [e, b, i, j]
+    assert sorted(tuple(m) for s in spans for m in s["matches"]) == sorted(
+        (s["epoch"], *m) for s in one[: 2 * len(spans)] for m in s["matches"])
+
+
+@pytest.mark.parametrize("bad", [
+    ["mode=spin"], ["mode="], ["mode=measure", "v_mode=chain"], ["mode=measure"],
+    ["measure_target_matches=0"], ["measure_target_matches=x"], ["measure_max_s=59"],
+    ["measure_max_s=1.5"], ["measure_max_tries=-1"], ["measure_max_tries="],
+])
+def test_bad_measure_config_exits_1_before_work(tmp_path, bad):
+    env = {"LAB_RUN_DIR": str(tmp_path / "run"), "LAB_SEED": "0", "PATH": "/usr/bin:/bin"}
+    cp = subprocess.run([sys.executable, str(HERE / "powchain.py"), *TINY, *bad], env=env,
+                        capture_output=True, text=True, cwd=HERE, timeout=60)
+    assert cp.returncode == 1, cp.stderr
+    assert any(w in cp.stderr for w in ("mode", "measure_")), cp.stderr
+    assert not (tmp_path / "run" / "result.json").exists()
+
+
+#: sha256 of a search-mode task's clock-free outputs, recorded at ae0fab2 (before measure mode)
+SEARCH_GOLDEN = "ac12fd0fa7dc98324f4520a155c99fee6cb4df36650958143c608a92a82752fc"
+
+
+def _stable(x):
+    if isinstance(x, dict):
+        return {k: _stable(v) for k, v in x.items() if k not in ("found_at", "at", "t")}
+    if isinstance(x, list):
+        return [_stable(v) for v in x]
+    return x
+
+
+def _search_fingerprint(tmp_path, monkeypatch, extra=()):
+    """Everything a search-mode CPU task writes that does not depend on the wall clock: chain
+    mode (D=4, so it matches) and rotate mode under the fake clock, hashed."""
+    chain = run_main(tmp_path / "chain", monkeypatch,
+                     [*TINY[:2], "difficulty=4", *TINY[3:], *extra])
+    chain_out = (tmp_path / "chain" / "out.jsonl").read_text().splitlines()
+    rot = run_rotate(tmp_path / "rot", monkeypatch, [*ROT, *extra])
+    rot_out = (tmp_path / "rot" / "out.jsonl").read_text().splitlines()
+    blob = json.dumps([_stable(chain), [_stable(json.loads(x)) for x in chain_out], _stable(rot),
+                       [_stable(json.loads(x)) for x in rot_out]], sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def test_search_mode_unchanged(tmp_path, monkeypatch):
+    assert _search_fingerprint(tmp_path / "a", monkeypatch) == SEARCH_GOLDEN
+    # naming the default mode and the measure keys changes nothing a search task writes
+    extra = ["mode=search", "measure_target_matches=7", "measure_max_s=60",
+             "measure_max_tries=9"]
+    assert _search_fingerprint(tmp_path / "b", monkeypatch, extra) == SEARCH_GOLDEN
+    res = json.loads((tmp_path / "b" / "rot" / "run" / "result.json").read_text())
+    assert "mode" not in res

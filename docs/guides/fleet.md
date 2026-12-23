@@ -528,7 +528,8 @@ write still goes through the loop's client (10 s to connect, 30 s to read, 3 att
 a write needs a definite outcome. It can then hold the scheduled tick for up to about
 3 x (10 + 30) s = 120 s, once: after a failed write, a hand-off tick writes nothing more.
 
-**A tick's R2 calls go several at once** (8, `R2_IO_WORKERS`): the status and result reads,
+**A tick's R2 calls go several at once** (8, `R2_IO_WORKERS`, or `LAB_FLEET_IO_WORKERS`: see
+[Large fleets](#large-fleets-and-loops-side-by-side)): the status and result reads,
 the scheduled tick's heartbeat rewrite of every machine's assignment, the state and
 decision-log mirrors, and the poll's result reads. An assignment that hands out a task is still
 written on its own, before it is applied: an Assign whose write failed is never applied, so
@@ -553,6 +554,74 @@ laptop slept), no hand-off tick runs until a scheduled tick has credited the abs
 never credited twice. Likewise a hand-off tick's status reads do not count as evidence that
 status reads work for the next scheduled tick: a silent machine is destroyed only when that
 tick's own reads work.
+
+### Large fleets and loops side by side
+
+**`LAB_FLEET_IO_WORKERS`** (a whole number from 1 to 64; unset or blank: 8) sets how many R2
+calls a loop makes at once: the scheduled tick's reads and its rewrite of every assignment, the
+mirrors, the result poll, the live pass's outbox reads, and the connection pools of the loop's
+R2 clients. Set it in the environment the loop is spawned from (or the repo's `.env`); it is
+read once, when the loop starts. A value that is not a whole number from 1 to 64 stops the loop
+before it rents anything: the run ends `fleet loop never started: LAB_FLEET_IO_WORKERS must be
+...`. It matters from about 100 machines: the scheduled tick rewrites every machine's assignment,
+and at about 1.5 s a PUT, 160 machines 8 at a time is about 30 s, a whole tick, before any read.
+`scripts/fleet_load_harness.py` measures a setting against real R2 with simulated workers and
+nothing rented (below).
+
+What the knob does **not** speed up: an assignment that hands out a task is still written on
+its own, one at a time, before it is applied (see above). A fleet whose machines all boot at
+once therefore gets its first tasks at about one PUT each, in turn: about 1.5 s x N, some 6 min
+for 256 machines, whatever `LAB_FLEET_IO_WORKERS` is; and every result that lands costs one
+such write in a hand-off tick.
+
+**Vast's 2 s spacing holds across processes on this machine.** Every laptop-side Vast client
+paces its calls through one file, `~/.lab/fleet/vast_pace.lock` (`LAB_FLEET_VAST_PACE_FILE`
+names another): the fleet loops, the backend's cleanup rounds for a dead loop (`lab status`/
+`lab wait`), `lab fleet watch` run here, and `lab reconcile`'s Vast pass (its whole listing is
+one turn, and each destroy another). A call takes an `fcntl.flock` on the file, reads the last
+call's end time, waits until 2 s after that, makes the call and writes its own end time before
+releasing. So this machine sends Vast one such call at a time, each at least 2 s after the
+previous one ended, as each loop always did on its own; the cost is that they all share that one
+rate (a listing, a search, each create and destroy). A file that cannot be opened, locked or
+written never fails a call: that call is spaced within its own process only, and a loop's log
+says so once (and again when the file works). A call waits at most 120 s for another process's
+turn (a turn is the spacing plus one call, bounded at 60 s; a cleanup round waits no longer than
+its own deadline), so only a stuck process is ever passed. **Not paced through the file:** the
+fleet watcher on its DigitalOcean droplet (another machine: a file lock cannot pace it against
+the laptop), the SkyPilot backend's Vast calls (`robust_teardown`'s Vast fallback and its
+rental checks, which space their own pages only), the deferred scheduler's price trigger (on its
+own host) and the research scripts under `scripts/`.
+
+**The load harness** (`scripts/fleet_load_harness.py`; not a test, and the only script that
+writes to the real bucket for this): `--machines N --minutes M --io-workers W [--loops L]` runs
+the real loop, a live run with a counting referee, against real R2 under
+`fleet/_harness/<id>/` (deleted at the end; its client refuses any other key), with
+`tests/fakes/fake_vast.py` as the provider (nothing is rented, no provider is called) and
+simulated workers that use only the pre-signed URLs, at the real worker's cadences, a
+measure-mode-sized stat line every `--msg-every-s`. It prints p50/p95/max of the scheduled tick
+(and inside it the reads and the assignment rewrite), the gap between scheduled ticks, the
+hand-off tick, the live pass, and the up and down latencies, over the whole run and after the
+ramp (once every machine has a task).
+
+**Measured (2026-12-22, this laptop to R2; the simulated workers share its uplink, so high-N
+latencies are if anything pessimistic).** A PUT took about 1.4 s and a GET 0.35-0.9 s, at up to
+64 at once. So the assignment rewrite costs about `ceil(N / W) x 1.4 s`: at 256 machines 30 s at
+W=8, 15 s at 16, 8 s at 32 and 7 s at 64. With 20-minute tasks (no result landing in the
+window), 256 machines at `LAB_FLEET_IO_WORKERS=64` ran **13-15 s scheduled ticks** (p95 14.8 s:
+reads 3-4 s, rewrite 6-7 s, the rest about 4 s), a live pass p95 of 3.7 s, up p50/p95 4.4/11.6 s
+and down 2.9/5.4 s. The live pass stays under 10 s (p95) from W=16 at every N tried; at W=8 and
+256 machines it was 11.2 s. Use **`LAB_FLEET_IO_WORKERS=64` from about 100 machines** (32 is
+the least that keeps the rewrite under 10 s at 256).
+
+What no setting fixes, measured with 4-minute tasks:
+- **The ramp.** Machines that all boot at once get their first tasks one PUT apart: about 130 s
+  for 64 machines, 260 s for 160, 395-420 s for 256. It runs in one tick (hand-off or
+  scheduled), which holds every other tick for that long.
+- **Results landing.** Each landed result costs one Assign written on its own (about 1.4 s;
+  that is at most about 0.7 a second), and its check runs two at a time (`MAX_CHECKS`). At 160
+  machines on 4-minute tasks (0.67 results a second) scheduled ticks ran 55-60 s (p50), most
+  of it Assigns. At 256 they ran 150-210 s. Keep `N / task length` well under 0.5 a second:
+  at 256 machines, tasks of at least about 10 minutes, and 20 is better.
 
 If the machine's status still reads `uploading` (the worker PUTs `idle` just after the result),
 the machine is retried on the next poll, until the next scheduled tick.
@@ -1153,7 +1222,7 @@ claim itself.
 
 `--live-poll-s` (default 2, 1 to 60) sets the loop's outbox pass and the worker's state poll. The
 loop reads every in-flight attempt's outbox each interval (skipping unchanged ones by ETag, 8
-reads at once), in a live-only pass beside the 5 s result poll (it runs on its own thread, every `--live-poll-s`, with its
+reads at once, or `LAB_FLEET_IO_WORKERS`), in a live-only pass beside the 5 s result poll (it runs on its own thread, every `--live-poll-s`, with its
 own R2 client, so tick work such as offer searches, result checks and hand-offs never delays a referee call
 or a publish); at about 0.4 s a read that holds up
 to about 30 machines.

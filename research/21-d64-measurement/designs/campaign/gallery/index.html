@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The powchain benchmark campaign: full report</title>
+<meta name="claude:search" content="The full report of the powchain benchmark campaign (21 to 23 December 2026, 117 runs) rendered in ten designs from one shared, fact-checked source, plus independent drafts written from scratch. Pick a design from the row of names and it opens below at full width. Plain black-on-white chooser page.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#141414);--ink:light-dark(#111,#eee);--mute:light-dark(#5a5a5a,#a8a8a8);--rule:light-dark(#d4d4d4,#3a3a3a);--sel:light-dark(#111,#eee);--selink:light-dark(#fff,#111)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Source Sans 3",system-ui,sans-serif;display:flex;flex-direction:column;overflow-x:clip}
+header{padding:12px max(16px,2vw) 10px;border-bottom:1px solid var(--rule)}
+h1{font-size:18px;font-weight:600;margin:0 0 2px}
+p{margin:0;color:var(--mute);font-size:15px}
+nav{display:flex;gap:6px;overflow-x:auto;padding:10px 0 2px;scrollbar-width:thin}
+nav button{flex:none;font:inherit;font-size:15px;min-height:40px;padding:6px 12px;border:1px solid var(--rule);background:transparent;color:var(--ink);cursor:pointer;border-radius:2px}
+nav button[aria-pressed=true]{background:var(--sel);color:var(--selink);border-color:var(--sel)}
+nav button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+#line{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;padding-top:8px;font-size:15px}
+#line a{color:var(--ink)}
+#desc{color:var(--mute)}
+iframe{flex:1;width:100%;border:0;background:#fff;min-height:480px}
+</style>
+</head>
+<body>
+<header>
+<h1>The powchain benchmark campaign: full report</h1>
+<p>The whole campaign report in each of the ten designs, revised after review: it opens with conclusions and recommendations, and each of its 18 figures states its finding, what it shows and why it matters. Identical text, numbers and figures in all ten, built from one fact-checked source. Drafts marked F were written independently from the raw sources by Fable.</p>
+<nav id="nav" aria-label="Designs"></nav>
+<div id="line"><span id="desc"></span><a id="open" href="#">Open on its own</a></div>
+</header>
+<iframe id="view" title="Design preview"></iframe>
+<script>
+{
+const D=[
+["d01","1 Journal article","d01-journal.html","Physics-journal preprint: one serif column, abstract, numbered equations, booktabs tables, framed figures with inward ticks, running head."],
+["d02","2 Tufte handout","d02-tufte.html","Tufte handout: wide margin carrying captions, equation numbers and small figures; range-frame charts; full-width time series."],
+["d03","3 Technical report","d03-techreport.html","Technical report LAB-TR-2026-21: document control, contents, lists of figures and tables, nomenclature, running header."],
+["d04","4 Swiss grid","d04-swiss.html","Swiss grid: 12-column layout, numbers in the margin, one key number set very large per part, black, white and one red."],
+["d05","5 Datasheet","d05-datasheet.html","Datasheet DS-2026-21: header band, section tabs, gridded specification tables, figures in two-up characteristic grids."],
+["d06","6 Lab notebook","d06-labnotebook.html","Lab notebook: conclusion first, then dated entries per part and section, run start times in the rail, reference pages for theory."],
+["d07","7 Research note","d07-research-note.html","Research note: summary bullets beside a key-data column, one Exhibit sequence for figures and tables, disclosures band at the end."],
+["d08","8 Statistics bulletin","d08-bulletin.html","Statistics bulletin: main points first, findings as headings, a data table under every chart, notes about the release."],
+["d09","9 Newspaper data desk","d09-datadesk.html","Newspaper data desk: each finding is the headline, wide annotated charts titled by their finding, methods boxes."],
+["d10","10 Interactive article","d10-explorable.html","Interactive article: scrubbers replay each run minute by minute across its linked time-series charts."],
+["f1","F1 Fable draft","f1-fable.html","Written independently from scratch by Fable from the raw sources (own text, figures and design); not fact-checked by the shared pipeline."],
+["f3","F3 Fable draft","f3-fable.html","Written independently from scratch by Fable from the results files only (no code or raw logs); not fact-checked by the shared pipeline."]];
+const nav=document.getElementById('nav'),view=document.getElementById('view'),desc=document.getElementById('desc'),open=document.getElementById('open');
+nav.innerHTML=D.map(d=>`<button type="button" id="b-${d[0]}" data-id="${d[0]}" aria-pressed="false">${d[1]}</button>`).join('');
+function theme(){try{const t=document.documentElement.dataset.theme;const r=view.contentDocument&&view.contentDocument.documentElement;if(r){if(t)r.dataset.theme=t;else delete r.dataset.theme}}catch(e){}}
+function show(id){const d=D.find(x=>x[0]===id)||D[0];for(const b of nav.children)b.setAttribute('aria-pressed',b.dataset.id===d[0]);view.src=d[2];open.href=d[2];desc.textContent=d[3];const b=document.getElementById('b-'+d[0]);if(b)b.scrollIntoView({block:'nearest',inline:'nearest'})}
+nav.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(location.hash!=='#'+b.dataset.id)location.hash=b.dataset.id;else show(b.dataset.id)});
+addEventListener('hashchange',()=>show(location.hash.slice(1)));
+view.addEventListener('load',theme);
+new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+show(location.hash.slice(1));
+}
+</script>
+</body>
+</html>

@@ -19,6 +19,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import sys
 import tarfile
@@ -1570,7 +1571,7 @@ def test_loop_main_wires_a_signal_proof_teardown_sleep(tmp_path: Path,
     monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
     monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
     monkeypatch.setattr(loop_mod, "_loop_r2_store",
-                        lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
+                        lambda *_: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
     monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
     monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
     monkeypatch.chdir(tmp_path)
@@ -1960,7 +1961,7 @@ def test_loop_main_logs_a_crash_redacted(
     monkeypatch.setattr(loop_mod, "run_loop", crash)
     monkeypatch.setattr(signal, "signal", lambda *a: None)
     monkeypatch.setattr(loop_mod, "_loop_r2_store",
-                        lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
+                        lambda *_: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
     monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
     monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
     monkeypatch.chdir(tmp_path)
@@ -2894,8 +2895,8 @@ def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
     poll_r2 = R2Store("https://r2.fake.test", "bkt", client=FakeS3())
     monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
     monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
-    monkeypatch.setattr(loop_mod, "_loop_r2_store", lambda: main_r2)
-    monkeypatch.setattr(loop_mod, "_poll_r2_store", lambda: poll_r2)
+    monkeypatch.setattr(loop_mod, "_loop_r2_store", lambda *_: main_r2)
+    monkeypatch.setattr(loop_mod, "_poll_r2_store", lambda *_: poll_r2)
     monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
     monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
     monkeypatch.chdir(tmp_path)
@@ -2904,6 +2905,132 @@ def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
     # the live loop makes a tick's R2 calls several at once (Task 9: one after another they
     # took ~21 s of a 30 s tick at 8 machines)
     assert seen["io_workers"] == loop_mod.R2_IO_WORKERS > 1
+
+
+def test_io_workers_env_parsed_and_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """``LAB_FLEET_IO_WORKERS`` (1-64, default :data:`R2_IO_WORKERS`) is how many R2 calls a
+    live loop makes at once: it reaches ``run_loop`` (the tick's calls and the live pass pool)
+    and every R2 client's connection pool. A bad value is a startup error naming the variable:
+    the run ends never started, nothing rented. At 160+ machines the scheduled tick's rewrite
+    of every assignment, 8 PUTs at a time at ~1.5 s each, fills the 30 s tick (D=64 spec §7.4)."""
+    import signal
+
+    from lab import storage
+
+    seen: dict[str, Any] = {}
+    pools: list[int] = []
+    fakes: list[FakeVast] = []
+
+    def store(io_workers: int = loop_mod.R2_IO_WORKERS) -> R2Store:
+        pools.append(io_workers)
+        return R2Store("https://r2.fake.test", "bkt", client=FakeS3())
+
+    def vast_client() -> FakeVast:
+        fakes.append(FakeVast())
+        return fakes[-1]
+
+    monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
+    monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
+    monkeypatch.setattr(loop_mod, "_loop_r2_store", store)
+    monkeypatch.setattr(loop_mod, "_poll_r2_store", store)
+    monkeypatch.setattr(loop_mod, "_loop_vast_client", vast_client)
+    monkeypatch.chdir(tmp_path)
+    env = loop_mod.IO_WORKERS_ENV
+    assert env == "LAB_FLEET_IO_WORKERS"
+
+    def run(raw: str | None, home: Path) -> int:
+        seen.clear()
+        pools.clear()
+        if raw is None:
+            monkeypatch.delenv(env, raising=False)
+        else:
+            monkeypatch.setenv(env, raw)
+        monkeypatch.setenv(loop_mod.HOME_ENV, str(home))
+        return loop_mod.main([RUN])
+
+    # unset, or blank (unset, as everywhere in the lab): the measured default
+    for raw in (None, "", "  "):
+        assert run(raw, tmp_path / "runs") == 0
+        assert seen["io_workers"] == loop_mod.R2_IO_WORKERS == 8
+        assert pools == [8, 8, 8]  # the loop's client, the poll's and the live passes'
+    for raw, want in (("1", 1), ("16", 16), (" 32 ", 32), ("64", 64)):
+        assert run(raw, tmp_path / "runs") == 0
+        assert seen["io_workers"] == want and pools == [want] * 3
+    # the clients' connection pools are sized for that many calls plus the result checks
+    configs: list[Any] = []
+    monkeypatch.setattr(storage, "r2_enabled", lambda: True)
+    monkeypatch.setattr(storage.R2Store, "from_env",
+                        classmethod(lambda cls, *, config=None: configs.append(config)))
+    real = loop_mod._bounded_r2_store
+    for want in (1, 32, 64):
+        real(10, 30, 3, want)
+        assert configs[-1].max_pool_connections >= want + loop_mod.MAX_CHECKS
+    real(10, 30, 3)
+    assert configs[-1].max_pool_connections >= loop_mod.R2_IO_WORKERS + loop_mod.MAX_CHECKS
+    # out of range or not a whole number: refused before any client is built or anything
+    # rented, with the variable named in the log and in the run's end reason
+    for i, raw in enumerate(("0", "65", "-3", "eight", "1.5", "8x", "1e1")):
+        home = tmp_path / f"bad{i}" / "runs"
+        js = JobStore(home)
+        js.create(make_manifest(RUN, "python x.py").model_copy(update={
+            "backend": BackendInfo(provisioner="fleet"),
+            "resources": ResourceRequest(accelerators="RTX_4090", cloud="vast"),
+            "fleet": FleetRuntime(tasks_total=1),
+        }))
+        fakes.clear()
+        capsys.readouterr()
+        assert run(raw, home) != 0, raw
+        assert seen == {} and pools == [] and all(not f.calls for f in fakes), raw
+        assert env in capsys.readouterr().err, raw
+        m = js.read_manifest(RUN)
+        assert m.status is JobState.failed, raw
+        assert (m.end_reason or "").startswith(loop_mod.NEVER_STARTED_PREFIX + ": "), raw
+        assert env in (m.end_reason or ""), raw
+        assert m.teardown_status == "succeeded"  # nothing was rented
+    assert loop_mod.io_workers_from_env({}) == loop_mod.R2_IO_WORKERS
+    assert loop_mod.io_workers_from_env({env: "12"}) == 12
+    with pytest.raises(ValueError, match=env):
+        loop_mod.io_workers_from_env({env: "100"})
+
+
+_TICK_LINE = re.compile(r"^\S+ lab-fleet-loop: \[tick\] n=(\d+) kind=(scheduled|handoff) "
+                        r"s=(\d+\.\d{3}) machines=(\d+)$")
+
+
+def test_every_tick_logs_its_kind_time_and_machines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ruling R-M3: one ``[tick] n=<int> kind=<scheduled|handoff> s=<seconds, 3 decimals>
+    machines=<int>`` line per tick in ``fleet_loop.log`` (through the redacting ``_log``), for
+    the D=64 analysis: ``n`` counts every tick of the loop process in order, ``s`` is the tick's
+    own time on the loop's clock (not the wait after it), ``machines`` the machines it handled
+    -- a scheduled tick every machine live at its start or end, a hand-off tick those it read
+    a status for."""
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=2)
+    real_tick = loop_mod.FleetLoop._tick
+
+    def slow_tick(self: Any, stop: Any) -> None:  # a scheduled tick that takes 7.25 s
+        world.t += 7.25
+        real_tick(self, stop)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", slow_tick)
+    _run(world, store, tmp_path, max_ticks=40)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "[tick]" in ln]
+    parsed = [_TICK_LINE.match(ln) for ln in lines]
+    assert lines and all(parsed), lines
+    ticks = [(int(m[1]), m[2], m[3], int(m[4])) for m in parsed if m is not None]
+    assert [n for n, *_ in ticks] == list(range(1, len(ticks) + 1))
+    scheduled = [t for t in ticks if t[1] == "scheduled"]
+    handoff = [t for t in ticks if t[1] == "handoff"]
+    assert scheduled and handoff  # results land between ticks: hand-offs ran
+    assert all(s == "7.250" for _n, _k, s, _m in scheduled)
+    assert scheduled[0][3] == 2  # the first tick rents both machines
+    assert all(0 <= m <= 2 for *_, m in scheduled)
+    assert all(1 <= m <= 2 and float(s) >= 0 for _n, _k, s, m in handoff)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded  # the run itself is untouched by its log lines
 
 
 @pytest.mark.parametrize(("what", "lag_s", "lockstep"), [

@@ -1,0 +1,31 @@
+{
+  "slug": "labnotebook",
+  "search": "{title}: the full campaign report written as an electronic laboratory notebook. The conclusion and key figures come first, then one entry per section in a left time rail: UTC time stamps from the run records, entry numbers, and Aim, Method, Parameters, Result and Decision fields; theory and appendices are reference pages. IBM Plex Sans with Plex Mono for times, hairline rules, one blue accent.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "out",
+    "tickLength": 4,
+    "grid": "value",
+    "labels": "direct",
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Data table",
+    "xTitle": "end",
+    "yTitle": "top",
+    "fontSize": 13,
+    "pointRadius": 3.5,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3,
+      "Salad and Vast": 5
+    }
+  }
+}

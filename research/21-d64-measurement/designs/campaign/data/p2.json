@@ -1,0 +1,12150 @@
+{
+ "p2_params_d": {
+  "note": "Parameters of runs D1-D5, read from each run's fleet_spec.json (task overrides, providers, budget, mode, Vast flags), manifest.json (code commit) and fleet_state.json (machines rented; peak = most machines rented at once from rent/end times). K = sum of the drawn group sizes (key_seed 1). Goal of every run: all N groups solved. Run dirs: worktrees/{d-run,d2-run,d4-run,d5-run}/runs/<id>/.",
+  "columns": [
+   "run",
+   "run_id",
+   "D",
+   "N",
+   "M",
+   "K",
+   "log2_K",
+   "mode",
+   "cards",
+   "providers",
+   "machines_asked_or_cap",
+   "fleet",
+   "machines_rented",
+   "machines_peak",
+   "vast_bids",
+   "vast_unverified",
+   "budget_usd",
+   "tasks",
+   "log2_work",
+   "kernel",
+   "commit"
+  ],
+  "rows": [
+   [
+    "D1",
+    "20261221-195857-f9f1d7",
+    52,
+    1024,
+    "3,072–5,120",
+    4194813,
+    22.0002,
+    "fixed",
+    "RTX 5080",
+    "vast+salad",
+    40,
+    "fixed",
+    41,
+    40,
+    "yes",
+    "yes",
+    10.0,
+    150,
+    39.0,
+    "eo (debba94)",
+    "debba94"
+   ],
+   [
+    "D2",
+    "20261221-203415-f5e513",
+    56,
+    1024,
+    "3,072–5,120",
+    4194813,
+    22.0002,
+    "fixed",
+    "RTX 5080",
+    "vast+salad",
+    48,
+    "fixed",
+    56,
+    48,
+    "yes",
+    "yes",
+    25.0,
+    400,
+    40.0,
+    "shoup via auto (8d0743d)",
+    "8d0743d"
+   ],
+   [
+    "D3",
+    "20261221-203500-3967d2",
+    52,
+    1024,
+    "3,072–5,120",
+    4194813,
+    22.0002,
+    "fixed",
+    "RTX 5090",
+    "vast",
+    16,
+    "fixed",
+    21,
+    17,
+    "yes",
+    "yes",
+    5.0,
+    100,
+    40.0,
+    "shoup via auto (8d0743d)",
+    "8d0743d"
+   ],
+   [
+    "D4",
+    "20261221-231839-20e3bf",
+    56,
+    1024,
+    "3,072–5,120",
+    4194813,
+    22.0002,
+    "optimise",
+    "RTX 5080/RTX 3090/RTX 5090/RTX 4090",
+    "salad",
+    48,
+    "max",
+    83,
+    48,
+    "no",
+    "no",
+    35.0,
+    280,
+    40.0,
+    "shoup; eo on the 3090 (f0af8e2)",
+    "f0af8e2"
+   ],
+   [
+    "D5",
+    "20261222-015309-78a1a8",
+    56,
+    1024,
+    "3,072–5,120",
+    4194813,
+    22.0002,
+    "optimise",
+    "RTX 5080/RTX 3090/RTX 5090/RTX 4090",
+    "salad",
+    48,
+    "max",
+    78,
+    48,
+    "no",
+    "no",
+    30.0,
+    280,
+    40.0,
+    "shoup + lookup auto: pipe on 5080, pipe_csb_fence on 3090 (bc0efd6)",
+    "bc0efd6"
+   ]
+  ]
+ },
+ "p2_params_small": {
+  "note": "Phase-2 probe and validation runs grouped by workstream, from each run's fleet_spec.json and manifest.json. 'launched' = runs that rented at least one machine. D of the probes: gpu_probe.py times the step at D=52 on a 1,024-group table (probe.json check3 table entries 4,202,475). spent = manifest fleet.spent_usd (accounted: machine time + assumed tail).",
+  "columns": [
+   "workstream",
+   "what",
+   "runs",
+   "launched",
+   "machines_rented",
+   "D",
+   "providers",
+   "budget_usd_each",
+   "spent_usd",
+   "commits"
+  ],
+  "rows": [
+   [
+    "A",
+    "Hardware probes (gpu_probe.py)",
+    21,
+    15,
+    16,
+    "52 (probe)",
+    "salad+vast",
+    "1",
+    1.1194,
+    "58d12d2"
+   ],
+   [
+    "B",
+    "Vendor validation (live, D=40)",
+    8,
+    8,
+    25,
+    "40 (live)",
+    "runpod+salad+vast",
+    "1/3.5",
+    1.54796,
+    "251e877, 3a0e204, 90542e9, d3569e1, e84e44e"
+   ],
+   [
+    "C1",
+    "Kernel round 2: shoup probes + 1 live",
+    12,
+    12,
+    12,
+    "40 (live); 52 (probe)",
+    "vast",
+    "1",
+    0.881919,
+    "0d59c8f, 0fc40c6, 10694a7, 50d26d2, 823c1a0, ea0f6d0"
+   ],
+   [
+    "C2",
+    "Kernel round 3: lookup probes",
+    8,
+    8,
+    9,
+    "52 (probe)",
+    "salad+vast",
+    "1",
+    0.638672,
+    "396633d, 51c4b36, 821e0e6, 97ab28f"
+   ]
+  ]
+ },
+ "p2_kernel_rates": {
+  "note": "Probe rate of the full step per card and kernel version (1 mont32, 2 eo, 3 shoup, 4 shoup with the lookup schedule mul_impl/lookup=auto picks: 3090 pipe_csb_fence, 4090 pipe_fence, 5080 pipe; not probed on the 4080 and 5090). Median over boxes, min-max over boxes; log2 of tries/s. Source: facts/perf/data/kernel_rates_by_card.csv (from every probe.json, perf/scripts/kernel_probes.py).",
+  "columns": [
+   "card",
+   "version",
+   "kernel",
+   "log2_rate",
+   "log2_lo",
+   "log2_hi",
+   "rate_G",
+   "n_boxes",
+   "vendors"
+  ],
+  "rows": [
+   [
+    "RTX 3090",
+    1,
+    "mont32",
+    28.0819,
+    28.0272,
+    28.1359,
+    0.28411,
+    6,
+    "salad;vast"
+   ],
+   [
+    "RTX 3090",
+    2,
+    "eo",
+    28.597,
+    28.5412,
+    28.6525,
+    0.40602,
+    6,
+    "salad;vast"
+   ],
+   [
+    "RTX 3090",
+    3,
+    "shoup",
+    28.3286,
+    28.3056,
+    28.3406,
+    0.33709,
+    4,
+    "salad;vast"
+   ],
+   [
+    "RTX 3090",
+    4,
+    "shoup + pipe_csb_fence",
+    29.1237,
+    29.1237,
+    29.1237,
+    0.58492,
+    1,
+    "vast"
+   ],
+   [
+    "RTX 4080",
+    1,
+    "mont32",
+    28.5361,
+    28.5304,
+    28.5418,
+    0.38925,
+    2,
+    "vast"
+   ],
+   [
+    "RTX 4080",
+    2,
+    "eo",
+    29.0467,
+    29.0392,
+    29.0543,
+    0.55455,
+    2,
+    "vast"
+   ],
+   [
+    "RTX 4080",
+    3,
+    "shoup",
+    29.3496,
+    29.3496,
+    29.3496,
+    0.68407,
+    1,
+    "vast"
+   ],
+   [
+    "RTX 4090",
+    1,
+    "mont32",
+    29.2718,
+    29.1122,
+    29.3008,
+    0.64817,
+    3,
+    "vast"
+   ],
+   [
+    "RTX 4090",
+    2,
+    "eo",
+    29.788,
+    29.6263,
+    29.8177,
+    0.92697,
+    3,
+    "vast"
+   ],
+   [
+    "RTX 4090",
+    3,
+    "shoup",
+    30.1019,
+    29.9161,
+    30.1149,
+    1.1523,
+    3,
+    "vast"
+   ],
+   [
+    "RTX 4090",
+    4,
+    "shoup + pipe_fence",
+    30.3229,
+    30.3229,
+    30.3229,
+    1.3431,
+    1,
+    "vast"
+   ],
+   [
+    "RTX 5080",
+    1,
+    "mont32",
+    29.0061,
+    28.9826,
+    29.1341,
+    0.53915,
+    6,
+    "salad;vast"
+   ],
+   [
+    "RTX 5080",
+    2,
+    "eo",
+    29.3883,
+    29.3661,
+    29.4792,
+    0.70268,
+    6,
+    "salad;vast"
+   ],
+   [
+    "RTX 5080",
+    3,
+    "shoup",
+    29.5753,
+    29.4014,
+    29.5864,
+    0.79995,
+    3,
+    "vast"
+   ],
+   [
+    "RTX 5080",
+    4,
+    "shoup + pipe",
+    29.6586,
+    29.6487,
+    29.6685,
+    0.8475,
+    2,
+    "vast"
+   ],
+   [
+    "RTX 5090",
+    1,
+    "mont32",
+    30.0052,
+    29.5955,
+    30.0338,
+    1.0776,
+    3,
+    "salad;vast"
+   ],
+   [
+    "RTX 5090",
+    2,
+    "eo",
+    30.3887,
+    29.9235,
+    30.4134,
+    1.4058,
+    3,
+    "salad;vast"
+   ],
+   [
+    "RTX 5090",
+    3,
+    "shoup",
+    30.589,
+    30.589,
+    30.589,
+    1.6151,
+    1,
+    "vast"
+   ]
+  ]
+ },
+ "p2_kernel_gains": {
+  "note": "Kernel gains as ratios. Probe rows: paired ratio on the same box, median over boxes, lo/hi = min and max over boxes (n = boxes, second n = probes); facts/perf/data/kernel_gains.csv. Live rows: ratio of in-task medians over machines between two runs, bootstrap 95% interval over machines (n = machines in the later run, second n = in the earlier run); facts/perf/data/live_rate_changes.csv. Live ratios also carry any change of host population.",
+  "columns": [
+   "label",
+   "ratio",
+   "lo",
+   "hi",
+   "kind",
+   "n",
+   "n2"
+  ],
+  "rows": [
+   [
+    "RTX 3090: eo vs mont32",
+    1.428,
+    1.4245,
+    1.4449,
+    "probe, paired on one box",
+    6,
+    7
+   ],
+   [
+    "RTX 4080: eo vs mont32",
+    1.4229,
+    1.4228,
+    1.4301,
+    "probe, paired on one box",
+    2,
+    3
+   ],
+   [
+    "RTX 4090: eo vs mont32",
+    1.4302,
+    1.425,
+    1.4323,
+    "probe, paired on one box",
+    3,
+    4
+   ],
+   [
+    "RTX 5080: eo vs mont32",
+    1.3013,
+    1.2703,
+    1.3045,
+    "probe, paired on one box",
+    6,
+    9
+   ],
+   [
+    "RTX 5090: eo vs mont32",
+    1.3009,
+    1.2553,
+    1.3045,
+    "probe, paired on one box",
+    3,
+    3
+   ],
+   [
+    "RTX 3090: shoup vs eo",
+    0.82072,
+    0.7904,
+    0.84409,
+    "probe, paired on one box",
+    4,
+    5
+   ],
+   [
+    "RTX 4080: shoup vs eo",
+    1.2272,
+    1.2235,
+    1.2309,
+    "probe, paired on one box",
+    1,
+    2
+   ],
+   [
+    "RTX 4090: shoup vs eo",
+    1.2252,
+    1.2177,
+    1.2543,
+    "probe, paired on one box",
+    3,
+    3
+   ],
+   [
+    "RTX 5080: shoup vs eo",
+    1.1579,
+    1.1526,
+    1.1581,
+    "probe, paired on one box",
+    2,
+    3
+   ],
+   [
+    "RTX 5090: shoup vs eo",
+    1.1295,
+    1.1295,
+    1.1295,
+    "probe, paired on one box",
+    1,
+    1
+   ],
+   [
+    "RTX 3090: new auto vs eo",
+    1.4827,
+    1.4827,
+    1.4827,
+    "probe, paired on one box",
+    1,
+    1
+   ],
+   [
+    "RTX 4090: new auto vs shoup",
+    1.1656,
+    1.1656,
+    1.1656,
+    "probe, paired on one box",
+    1,
+    1
+   ],
+   [
+    "RTX 5080: new auto vs shoup",
+    1.0441,
+    1.0441,
+    1.0441,
+    "probe, paired on one box",
+    1,
+    1
+   ],
+   [
+    "RTX 5080 Salad: shoup vs eo (P1 to D2)",
+    1.1648,
+    1.0815,
+    1.2603,
+    "live, in-task between runs",
+    37,
+    5
+   ],
+   [
+    "RTX 5080 Vast: shoup vs eo (P1 to D2)",
+    1.2453,
+    1.1425,
+    1.2809,
+    "live, in-task between runs",
+    11,
+    15
+   ],
+   [
+    "RTX 5080 Salad: same kernel (D2 to D4)",
+    0.99463,
+    0.96091,
+    1.038,
+    "live, in-task between runs",
+    24,
+    37
+   ],
+   [
+    "RTX 5080 Salad: pipe vs plain (D4 to D5)",
+    1.0421,
+    1.0036,
+    1.0872,
+    "live, in-task between runs",
+    32,
+    24
+   ],
+   [
+    "RTX 3090 Salad: new auto vs eo (D4 to D5)",
+    1.6987,
+    1.5917,
+    1.7513,
+    "live, in-task between runs",
+    28,
+    32
+   ]
+  ]
+ },
+ "p2_kernel_live": {
+  "note": "Figure view of p2_kernel_gains: the five live (in-task) ratios between runs, speed after a kernel change over speed before it on the same card and provider, with the bootstrap 95% interval over machines, each beside the paired one-box probe ratio of the same change (no interval drawn: one to two boxes; the probe rows of p2_kernel_gains keep their ranges). machines_from / machines_to: machines with a rate in the earlier and later run (live rows); boxes: boxes probed (benchmark rows). Kernel 1 mont32, 2 eo, 3 shoup, 4 shoup + lookup schedule (pipe on the 5080, pipe_csb_fence on the 3090).",
+  "columns": [
+   "change",
+   "series",
+   "ratio",
+   "lo",
+   "hi",
+   "machines_from",
+   "machines_to",
+   "boxes",
+   "source_row"
+  ],
+  "rows": [
+   [
+    "RTX 3090, Salad: kernel 2 → 4 (D4 → D5)",
+    "in real runs",
+    1.6987,
+    1.5917,
+    1.7513,
+    32,
+    28,
+    null,
+    "RTX 3090 Salad: new auto vs eo (D4 to D5)"
+   ],
+   [
+    "RTX 3090, Salad: kernel 2 → 4 (D4 → D5)",
+    "short benchmark on one box",
+    1.4827,
+    null,
+    null,
+    null,
+    null,
+    1,
+    "RTX 3090: new auto vs eo"
+   ],
+   [
+    "RTX 5080, Salad: kernel 2 → 3 (phase 1 → D2)",
+    "in real runs",
+    1.1648,
+    1.0815,
+    1.2603,
+    5,
+    37,
+    null,
+    "RTX 5080 Salad: shoup vs eo (P1 to D2)"
+   ],
+   [
+    "RTX 5080, Salad: kernel 2 → 3 (phase 1 → D2)",
+    "short benchmark on one box",
+    1.1579,
+    null,
+    null,
+    null,
+    null,
+    2,
+    "RTX 5080: shoup vs eo"
+   ],
+   [
+    "RTX 5080, Vast: kernel 2 → 3 (phase 1 → D2)",
+    "in real runs",
+    1.2453,
+    1.1425,
+    1.2809,
+    15,
+    11,
+    null,
+    "RTX 5080 Vast: shoup vs eo (P1 to D2)"
+   ],
+   [
+    "RTX 5080, Vast: kernel 2 → 3 (phase 1 → D2)",
+    "short benchmark on one box",
+    1.1579,
+    null,
+    null,
+    null,
+    null,
+    2,
+    "RTX 5080: shoup vs eo"
+   ],
+   [
+    "RTX 5080, Salad: kernel 3 → 4 (D4 → D5)",
+    "in real runs",
+    1.0421,
+    1.0036,
+    1.0872,
+    24,
+    32,
+    null,
+    "RTX 5080 Salad: pipe vs plain (D4 to D5)"
+   ],
+   [
+    "RTX 5080, Salad: kernel 3 → 4 (D4 → D5)",
+    "short benchmark on one box",
+    1.0441,
+    null,
+    null,
+    null,
+    null,
+    1,
+    "RTX 5080: new auto vs shoup"
+   ],
+   [
+    "RTX 5080, Salad: same kernel, D2 → D4 (control)",
+    "in real runs",
+    0.99463,
+    0.96091,
+    1.038,
+    37,
+    24,
+    null,
+    "RTX 5080 Salad: same kernel (D2 to D4)"
+   ]
+  ]
+ },
+ "p2_probe_price": {
+  "note": "Hardware probes (workstream A): machine $ per 2^40 tries on the eo kernel = billed $/h (fleet_state billed_dph; Salad = batch list price, assumed to be what Salad bills) / probe rate (full step, D=52, median of repeats) x 2^40 / 3600. Machine time only: no boot, idle or billing tail. Probe rates run 11-31% above sustained in-task rates (check-summary A2), so these overstate tries per $. One row per card, vendor and host. Source: facts/perf/data/kernel_probe_rates.csv (worktree hw-probe).",
+  "columns": [
+   "label",
+   "usd_per_2p40",
+   "vendor",
+   "card",
+   "usd_per_h",
+   "rate_G",
+   "log2_rate",
+   "probe_run"
+  ],
+  "rows": [
+   [
+    "RTX 5080 Salad",
+    0.061215,
+    "Salad",
+    "RTX 5080",
+    0.15,
+    0.7484,
+    29.4792,
+    "20261221-190004-ebebf1"
+   ],
+   [
+    "RTX 3090 Salad",
+    0.068449,
+    "Salad",
+    "RTX 3090",
+    0.09,
+    0.40158,
+    28.5811,
+    "20261221-191707-8fb2e4"
+   ],
+   [
+    "RTX 5090 Salad",
+    0.074982,
+    "Salad",
+    "RTX 5090",
+    0.25,
+    1.0183,
+    29.9235,
+    "20261221-190418-747da0"
+   ],
+   [
+    "RTX 4070 Ti Vast",
+    0.094102,
+    "Vast",
+    "RTX 4070 Ti",
+    0.13667,
+    0.44357,
+    28.7246,
+    "20261221-185345-51e9e9"
+   ],
+   [
+    "RTX 5090 Vast",
+    0.09948,
+    "Vast",
+    "RTX 5090",
+    0.45789,
+    1.4058,
+    30.3887,
+    "20261221-185341-3126a2"
+   ],
+   [
+    "RTX 3080 Vast",
+    0.1015,
+    "Vast",
+    "RTX 3080",
+    0.10167,
+    0.30593,
+    28.1886,
+    "20261221-184727-29c35b"
+   ],
+   [
+    "RTX 4090 Vast",
+    0.11451,
+    "Vast",
+    "RTX 4090",
+    0.355,
+    0.94681,
+    29.8185,
+    "20261221-183718-bbc7a0"
+   ],
+   [
+    "RTX 3090 Vast",
+    0.11728,
+    "Vast",
+    "RTX 3090",
+    0.15,
+    0.39063,
+    28.5412,
+    "20261221-185349-568d8e"
+   ],
+   [
+    "RTX 5060 Ti Vast",
+    0.11914,
+    "Vast",
+    "RTX 5060 Ti",
+    0.10167,
+    0.26063,
+    27.9574,
+    "20261221-184807-54e6cd"
+   ],
+   [
+    "RTX 4070 Ti Super Vast",
+    0.12297,
+    "Vast",
+    "RTX 4070 Ti Super",
+    0.16833,
+    0.41807,
+    28.6392,
+    "20261221-183723-487e92"
+   ],
+   [
+    "RTX 5070 Ti Vast",
+    0.16183,
+    "Vast",
+    "RTX 5070 Ti",
+    0.155,
+    0.29252,
+    28.124,
+    "20261221-184214-ec3bb9"
+   ]
+  ]
+ },
+ "p2_card_price": {
+  "note": "$ per 2^40 tries by card, vendor and kernel in the D=56 runs of phase 2, on four bases: in-task ($/h over the in-task rate: the cost of a machine while it searches); all rented time (machine $ over tries searched, incl. boot, idle, dead launches and the cut-off at the goal); plus 1 or 2 x the assumed billing tail (Salad 1,860 s, Vast 600 s). Converted from facts/perf/data/card_value.csv ($ per 1e12) by x 2^40/1e12 = 1.0995. Brackets: bootstrap 95% over machines. Salad $/h = batch list price, assumed billed.",
+  "columns": [
+   "label",
+   "basis",
+   "usd_per_2p40",
+   "lo",
+   "hi",
+   "machines_rented",
+   "machines_with_rate",
+   "usd_per_h_median"
+  ],
+  "rows": [
+   [
+    "3090 Salad, shoup+pipe_csb_fence (D5)",
+    "in-task",
+    0.050114,
+    0.049085,
+    0.051293,
+    31,
+    28,
+    0.09
+   ],
+   [
+    "3090 Salad, shoup+pipe_csb_fence (D5)",
+    "all rented time",
+    0.056542,
+    0.054541,
+    0.058994,
+    31,
+    28,
+    0.09
+   ],
+   [
+    "3090 Salad, shoup+pipe_csb_fence (D5)",
+    "rented + 1 x assumed tail",
+    0.072807,
+    0.069643,
+    0.076701,
+    31,
+    28,
+    0.09
+   ],
+   [
+    "3090 Salad, shoup+pipe_csb_fence (D5)",
+    "rented + 2 x assumed tail",
+    0.089072,
+    0.084236,
+    0.095322,
+    31,
+    28,
+    0.09
+   ],
+   [
+    "5080 Salad, shoup+pipe (D5)",
+    "in-task",
+    0.062564,
+    0.061162,
+    0.06396,
+    47,
+    32,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+pipe (D5)",
+    "all rented time",
+    0.072073,
+    0.069505,
+    0.075648,
+    47,
+    32,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+pipe (D5)",
+    "rented + 1 x assumed tail",
+    0.099761,
+    0.093099,
+    0.10984,
+    47,
+    32,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+pipe (D5)",
+    "rented + 2 x assumed tail",
+    0.12745,
+    0.11632,
+    0.14404,
+    47,
+    32,
+    0.15
+   ],
+   [
+    "5090 Salad, shoup+plain (D4)",
+    "in-task",
+    0.062504,
+    0.058012,
+    0.066493,
+    18,
+    14,
+    0.25
+   ],
+   [
+    "5090 Salad, shoup+plain (D4)",
+    "all rented time",
+    0.079059,
+    0.071815,
+    0.088502,
+    18,
+    14,
+    0.25
+   ],
+   [
+    "5090 Salad, shoup+plain (D4)",
+    "rented + 1 x assumed tail",
+    0.11935,
+    0.10493,
+    0.14225,
+    18,
+    14,
+    0.25
+   ],
+   [
+    "5090 Salad, shoup+plain (D4)",
+    "rented + 2 x assumed tail",
+    0.15965,
+    0.13593,
+    0.19797,
+    18,
+    14,
+    0.25
+   ],
+   [
+    "5080 Salad, shoup+plain (D4)",
+    "in-task",
+    0.063845,
+    0.061809,
+    0.06612,
+    30,
+    24,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+plain (D4)",
+    "all rented time",
+    0.070179,
+    0.067817,
+    0.073195,
+    30,
+    24,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+plain (D4)",
+    "rented + 1 x assumed tail",
+    0.095979,
+    0.088921,
+    0.10671,
+    30,
+    24,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+plain (D4)",
+    "rented + 2 x assumed tail",
+    0.12178,
+    0.1096,
+    0.14087,
+    30,
+    24,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+plain (D2)",
+    "in-task",
+    0.06484,
+    0.063463,
+    0.066248,
+    38,
+    37,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+plain (D2)",
+    "all rented time",
+    0.07368,
+    0.071885,
+    0.075661,
+    38,
+    37,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+plain (D2)",
+    "rented + 1 x assumed tail",
+    0.10365,
+    0.1007,
+    0.1073,
+    38,
+    37,
+    0.15
+   ],
+   [
+    "5080 Salad, shoup+plain (D2)",
+    "rented + 2 x assumed tail",
+    0.13363,
+    0.12931,
+    0.13928,
+    38,
+    37,
+    0.15
+   ],
+   [
+    "3090 Salad, eo+plain (D4)",
+    "in-task",
+    0.083029,
+    0.080403,
+    0.08569,
+    34,
+    32,
+    0.09
+   ],
+   [
+    "3090 Salad, eo+plain (D4)",
+    "all rented time",
+    0.089436,
+    0.086654,
+    0.092421,
+    34,
+    32,
+    0.09
+   ],
+   [
+    "3090 Salad, eo+plain (D4)",
+    "rented + 1 x assumed tail",
+    0.11556,
+    0.11126,
+    0.12062,
+    34,
+    32,
+    0.09
+   ],
+   [
+    "3090 Salad, eo+plain (D4)",
+    "rented + 2 x assumed tail",
+    0.14168,
+    0.13503,
+    0.15005,
+    34,
+    32,
+    0.09
+   ],
+   [
+    "5080 Vast, shoup+plain (D2)",
+    "in-task",
+    0.093251,
+    0.085225,
+    0.099792,
+    18,
+    11,
+    0.22278
+   ],
+   [
+    "5080 Vast, shoup+plain (D2)",
+    "all rented time",
+    0.11787,
+    0.10552,
+    0.13909,
+    18,
+    11,
+    0.22278
+   ],
+   [
+    "5080 Vast, shoup+plain (D2)",
+    "rented + 1 x assumed tail",
+    0.13919,
+    0.12258,
+    0.17181,
+    18,
+    11,
+    0.22278
+   ],
+   [
+    "5080 Vast, shoup+plain (D2)",
+    "rented + 2 x assumed tail",
+    0.16052,
+    0.13873,
+    0.20365,
+    18,
+    11,
+    0.22278
+   ]
+  ]
+ },
+ "p2_card_price_two_bases": {
+  "note": "Figure view of p2_card_price on two bases: while searching (in-task: $/h over the in-task rate, bootstrap 95% over machines) and machine time + one assumed tail (all rented time plus one assumed billing tail per machine: Salad 1,860 s, Vast 600 s; its interval is left out of the figure and kept in p2_card_price). Configurations in ascending cost while searching; kernel 2 eo, 3 shoup, 4 shoup + lookup schedule.",
+  "columns": [
+   "config",
+   "basis",
+   "usd_per_2p40",
+   "lo",
+   "hi",
+   "machines_rented",
+   "machines_with_rate",
+   "source_label"
+  ],
+  "rows": [
+   [
+    "RTX 3090, Salad, kernel 4 (D5)",
+    "while searching",
+    0.050114,
+    0.049085,
+    0.051293,
+    31,
+    28,
+    "3090 Salad, shoup+pipe_csb_fence (D5)"
+   ],
+   [
+    "RTX 3090, Salad, kernel 4 (D5)",
+    "machine time + one assumed tail",
+    0.072807,
+    null,
+    null,
+    31,
+    28,
+    "3090 Salad, shoup+pipe_csb_fence (D5)"
+   ],
+   [
+    "RTX 5090, Salad, kernel 3 (D4)",
+    "while searching",
+    0.062504,
+    0.058012,
+    0.066493,
+    18,
+    14,
+    "5090 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5090, Salad, kernel 3 (D4)",
+    "machine time + one assumed tail",
+    0.11935,
+    null,
+    null,
+    18,
+    14,
+    "5090 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 4 (D5)",
+    "while searching",
+    0.062564,
+    0.061162,
+    0.06396,
+    47,
+    32,
+    "5080 Salad, shoup+pipe (D5)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 4 (D5)",
+    "machine time + one assumed tail",
+    0.099761,
+    null,
+    null,
+    47,
+    32,
+    "5080 Salad, shoup+pipe (D5)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D4)",
+    "while searching",
+    0.063845,
+    0.061809,
+    0.06612,
+    30,
+    24,
+    "5080 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D4)",
+    "machine time + one assumed tail",
+    0.095979,
+    null,
+    null,
+    30,
+    24,
+    "5080 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D2)",
+    "while searching",
+    0.06484,
+    0.063463,
+    0.066248,
+    38,
+    37,
+    "5080 Salad, shoup+plain (D2)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D2)",
+    "machine time + one assumed tail",
+    0.10365,
+    null,
+    null,
+    38,
+    37,
+    "5080 Salad, shoup+plain (D2)"
+   ],
+   [
+    "RTX 3090, Salad, kernel 2 (D4)",
+    "while searching",
+    0.083029,
+    0.080403,
+    0.08569,
+    34,
+    32,
+    "3090 Salad, eo+plain (D4)"
+   ],
+   [
+    "RTX 3090, Salad, kernel 2 (D4)",
+    "machine time + one assumed tail",
+    0.11556,
+    null,
+    null,
+    34,
+    32,
+    "3090 Salad, eo+plain (D4)"
+   ],
+   [
+    "RTX 5080, Vast, kernel 3 (D2)",
+    "while searching",
+    0.093251,
+    0.085225,
+    0.099792,
+    18,
+    11,
+    "5080 Vast, shoup+plain (D2)"
+   ],
+   [
+    "RTX 5080, Vast, kernel 3 (D2)",
+    "machine time + one assumed tail",
+    0.13919,
+    null,
+    null,
+    18,
+    11,
+    "5080 Vast, shoup+plain (D2)"
+   ]
+  ]
+ },
+ "p2_machine_rates": {
+  "note": "In-task rate of every machine with a verified task in D2, D4 and D5 (median of its tasks), log2 tries/s. Source: facts/perf/data/card_rates_per_machine.csv.",
+  "columns": [
+   "category",
+   "log2_rate",
+   "provider",
+   "run",
+   "card",
+   "kernel",
+   "machine",
+   "n_tasks",
+   "rate_G"
+  ],
+  "rows": [
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4087,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m03",
+    2,
+    0.71267
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.459,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m04",
+    1,
+    0.73798
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3949,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m05",
+    2,
+    0.70588
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3399,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m06",
+    2,
+    0.67952
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3974,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m07",
+    2,
+    0.70711
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.247,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m08",
+    2,
+    0.63711
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.5496,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m09",
+    1,
+    0.78582
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3603,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m10",
+    2,
+    0.6892
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3156,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m11",
+    2,
+    0.66815
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.453,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m12",
+    2,
+    0.7349
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4044,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m13",
+    2,
+    0.71057
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.5551,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m14",
+    3,
+    0.78879
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4276,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m15",
+    2,
+    0.72209
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.319,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m16",
+    2,
+    0.66975
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4505,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m17",
+    2,
+    0.73363
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.531,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m18",
+    3,
+    0.77577
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3889,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m19",
+    1,
+    0.70299
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.388,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m20",
+    2,
+    0.70252
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4758,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m21",
+    2,
+    0.74663
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.2948,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m22",
+    2,
+    0.65858
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4265,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m23",
+    2,
+    0.72154
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.2479,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m24",
+    2,
+    0.63753
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.31,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m25",
+    2,
+    0.66555
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3419,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m26",
+    2,
+    0.68044
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.2746,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m27",
+    2,
+    0.64945
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3451,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m28",
+    2,
+    0.68194
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3938,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m29",
+    2,
+    0.70536
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4508,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m30",
+    2,
+    0.73379
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.3934,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m31",
+    2,
+    0.70515
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.2815,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m32",
+    2,
+    0.65256
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.5561,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m33",
+    3,
+    0.78938
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.2856,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m34",
+    2,
+    0.65439
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4364,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m51",
+    2,
+    0.72649
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4861,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m53",
+    2,
+    0.75199
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.4202,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m54",
+    2,
+    0.7184
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.1311,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m55",
+    1,
+    0.58794
+   ],
+   [
+    "D2 5080 Salad shoup+plain",
+    29.2989,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m56",
+    1,
+    0.66046
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.3821,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m36",
+    2,
+    0.69967
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.2405,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m37",
+    2,
+    0.63427
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.4242,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m38",
+    2,
+    0.72038
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.4211,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m39",
+    2,
+    0.71883
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.4433,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m40",
+    2,
+    0.72997
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.3992,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m42",
+    2,
+    0.70799
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.3062,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m44",
+    2,
+    0.66379
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.3862,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m45",
+    2,
+    0.70167
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.4086,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m46",
+    2,
+    0.71263
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.3826,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m49",
+    2,
+    0.69993
+   ],
+   [
+    "D2 5080 Vast shoup+plain",
+    29.3845,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "shoup+plain",
+    "m52",
+    2,
+    0.70081
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.1679,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m01",
+    1,
+    0.30157
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.5005,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m05",
+    2,
+    0.37975
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2214,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m06",
+    2,
+    0.31296
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.3907,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m08",
+    2,
+    0.35192
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.01,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m09",
+    1,
+    0.27031
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.1086,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m10",
+    2,
+    0.28942
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2441,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m11",
+    2,
+    0.31793
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.5485,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m12",
+    1,
+    0.3926
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    27.9324,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m13",
+    1,
+    0.25614
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2819,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m14",
+    1,
+    0.32637
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2951,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m15",
+    1,
+    0.32937
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.456,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m16",
+    2,
+    0.36821
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2508,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m17",
+    2,
+    0.31941
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2592,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m18",
+    2,
+    0.32128
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2794,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m19",
+    2,
+    0.3258
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2268,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m20",
+    2,
+    0.31413
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2307,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m21",
+    2,
+    0.31499
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2756,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m22",
+    1,
+    0.32494
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2931,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m23",
+    2,
+    0.32891
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2841,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m24",
+    2,
+    0.32687
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.5167,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m25",
+    2,
+    0.38405
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2044,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m26",
+    2,
+    0.30929
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.2323,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m27",
+    1,
+    0.31533
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.5274,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m28",
+    1,
+    0.38689
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.1866,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m29",
+    1,
+    0.3055
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.468,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m30",
+    1,
+    0.37129
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.3369,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m31",
+    2,
+    0.33905
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.4368,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m32",
+    1,
+    0.36336
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.3943,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m33",
+    1,
+    0.3528
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.3795,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m35",
+    1,
+    0.34921
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.434,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m46",
+    1,
+    0.36266
+   ],
+   [
+    "D4 3090 Salad eo+plain",
+    28.3606,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "eo+plain",
+    "m47",
+    1,
+    0.34467
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.5781,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m02",
+    6,
+    0.80151
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4901,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m36",
+    5,
+    0.75405
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.475,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m37",
+    5,
+    0.74621
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.3644,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m38",
+    5,
+    0.69112
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.5845,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m40",
+    6,
+    0.80503
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4972,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m41",
+    5,
+    0.75779
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4059,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m42",
+    5,
+    0.7113
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.2199,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m43",
+    4,
+    0.62528
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.3636,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m44",
+    5,
+    0.69076
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.3988,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m45",
+    5,
+    0.70781
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.3809,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m50",
+    3,
+    0.69909
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.2685,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m51",
+    3,
+    0.64668
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4432,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m52",
+    3,
+    0.72993
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.2075,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m57",
+    2,
+    0.61991
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.2699,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m60",
+    2,
+    0.64733
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4124,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m62",
+    2,
+    0.71453
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4386,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m64",
+    2,
+    0.72764
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.3514,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m65",
+    2,
+    0.68493
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4647,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m66",
+    2,
+    0.74092
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.2865,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m68",
+    1,
+    0.65481
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.2724,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m71",
+    1,
+    0.64843
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.3601,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m72",
+    1,
+    0.68906
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.3489,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m73",
+    1,
+    0.68375
+   ],
+   [
+    "D4 5080 Salad shoup+plain",
+    29.4089,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "shoup+plain",
+    "m74",
+    1,
+    0.71278
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.2107,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m04",
+    4,
+    1.2426
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.1448,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m48",
+    3,
+    1.1871
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.0783,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m49",
+    7,
+    1.1336
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.0741,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m53",
+    4,
+    1.1303
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    29.7959,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m54",
+    2,
+    0.9321
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.0649,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m55",
+    5,
+    1.1232
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.5228,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m56",
+    6,
+    1.5427
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.3408,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m59",
+    4,
+    1.3599
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.135,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m61",
+    3,
+    1.1791
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.1461,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m63",
+    4,
+    1.1882
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.085,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m67",
+    2,
+    1.1389
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.2245,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m69",
+    1,
+    1.2545
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.2727,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m75",
+    1,
+    1.2972
+   ],
+   [
+    "D4 5090 Salad shoup+plain",
+    30.3715,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "shoup+plain",
+    "m76",
+    1,
+    1.3891
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.027,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m01",
+    3,
+    0.54702
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    28.5596,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m03",
+    1,
+    0.39564
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0523,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m06",
+    3,
+    0.5567
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    28.924,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m07",
+    3,
+    0.50934
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0191,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m08",
+    4,
+    0.54401
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.1171,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m09",
+    2,
+    0.58226
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.1006,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m10",
+    2,
+    0.57565
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0368,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m11",
+    3,
+    0.55075
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.1313,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m12",
+    4,
+    0.58802
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0729,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m13",
+    4,
+    0.56469
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    28.9344,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m14",
+    3,
+    0.51301
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0545,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m15",
+    3,
+    0.55756
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    28.9979,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m16",
+    3,
+    0.53611
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0275,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m33",
+    3,
+    0.5472
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    28.8835,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m34",
+    3,
+    0.49522
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m35",
+    3,
+    0.53687
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0553,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m36",
+    3,
+    0.55787
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.127,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m37",
+    1,
+    0.58626
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0514,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m38",
+    1,
+    0.55632
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0738,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m39",
+    2,
+    0.56504
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    28.8767,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m40",
+    2,
+    0.49291
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0619,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m41",
+    1,
+    0.56041
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0999,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m43",
+    1,
+    0.57537
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0819,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m44",
+    1,
+    0.56823
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0338,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m45",
+    2,
+    0.54961
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.1618,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m46",
+    1,
+    0.60057
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0163,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m47",
+    3,
+    0.54299
+   ],
+   [
+    "D5 3090 Salad shoup+pipe_csb_fence",
+    29.0248,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "shoup+pipe_csb_fence",
+    "m48",
+    2,
+    0.54617
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3967,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m02",
+    5,
+    0.70679
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3957,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m17",
+    5,
+    0.70628
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3542,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m18",
+    5,
+    0.68625
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4276,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m20",
+    5,
+    0.72209
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3612,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m21",
+    5,
+    0.68959
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.485,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m22",
+    4,
+    0.75138
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4892,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m23",
+    4,
+    0.75361
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4396,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m24",
+    5,
+    0.7281
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.5739,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m25",
+    6,
+    0.79918
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.57,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m26",
+    6,
+    0.79699
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3029,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m27",
+    5,
+    0.66229
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4395,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m28",
+    5,
+    0.72808
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3608,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m29",
+    3,
+    0.68941
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4361,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m30",
+    5,
+    0.72636
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.5495,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m31",
+    5,
+    0.78575
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3544,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m32",
+    4,
+    0.68635
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4296,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m49",
+    4,
+    0.72307
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.57,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m50",
+    4,
+    0.79699
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3671,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m51",
+    3,
+    0.69244
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4707,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m52",
+    2,
+    0.74399
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4876,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m55",
+    1,
+    0.75275
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4725,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m56",
+    2,
+    0.74489
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.5116,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m57",
+    2,
+    0.76538
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.1955,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m58",
+    2,
+    0.61477
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.5412,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m59",
+    2,
+    0.78127
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.455,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m60",
+    2,
+    0.73595
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4269,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m61",
+    2,
+    0.72172
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.4158,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m62",
+    1,
+    0.71622
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.3022,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m63",
+    1,
+    0.66198
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.5277,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m65",
+    1,
+    0.77398
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.5104,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m68",
+    1,
+    0.76475
+   ],
+   [
+    "D5 5080 Salad shoup+pipe",
+    29.5752,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "shoup+pipe",
+    "m69",
+    1,
+    0.7999
+   ]
+  ]
+ },
+ "p2_boot": {
+  "note": "Boot time (rent to the loop seeing the worker ready) of every machine that became ready in D1-D5, seconds. Machines never ready are left out (D1 5, D2 4, D3 8, D4 1, D5 1; build/scripts/never_ready_cost.out). Source: facts/perf/data/machines.csv (from fleet_state.json rented_at/ready_at).",
+  "columns": [
+   "category",
+   "boot_s",
+   "provider",
+   "run",
+   "card",
+   "machine",
+   "interruptible"
+  ],
+  "rows": [
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m03",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m04",
+    false
+   ],
+   [
+    "D1 Salad",
+    164.81,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m05",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m06",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m07",
+    false
+   ],
+   [
+    "D1 Salad",
+    164.81,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m08",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m10",
+    false
+   ],
+   [
+    "D1 Salad",
+    164.81,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m11",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m12",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m13",
+    false
+   ],
+   [
+    "D1 Salad",
+    164.81,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m14",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m15",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m16",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m17",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m18",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m19",
+    false
+   ],
+   [
+    "D1 Salad",
+    252.6,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m20",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m21",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m22",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m23",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m24",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m25",
+    false
+   ],
+   [
+    "D1 Salad",
+    164.81,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m27",
+    false
+   ],
+   [
+    "D1 Salad",
+    206.01,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m28",
+    false
+   ],
+   [
+    "D1 Salad",
+    164.81,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m29",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m30",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m31",
+    false
+   ],
+   [
+    "D1 Salad",
+    105.77,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m32",
+    false
+   ],
+   [
+    "D1 Salad",
+    164.81,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m34",
+    false
+   ],
+   [
+    "D1 Salad",
+    72.969,
+    "Salad",
+    "D1",
+    "RTX 5080",
+    "m44",
+    false
+   ],
+   [
+    "D1 Vast",
+    164.81,
+    "Vast",
+    "D1",
+    "RTX 5080",
+    "m35",
+    true
+   ],
+   [
+    "D1 Vast",
+    164.81,
+    "Vast",
+    "D1",
+    "RTX 5080",
+    "m37",
+    false
+   ],
+   [
+    "D1 Vast",
+    164.81,
+    "Vast",
+    "D1",
+    "RTX 5080",
+    "m39",
+    true
+   ],
+   [
+    "D1 Vast",
+    297.68,
+    "Vast",
+    "D1",
+    "RTX 5080",
+    "m40",
+    false
+   ],
+   [
+    "D1 Vast",
+    100.24,
+    "Vast",
+    "D1",
+    "RTX 5080",
+    "m41",
+    false
+   ],
+   [
+    "D1 Vast",
+    100.24,
+    "Vast",
+    "D1",
+    "RTX 5080",
+    "m42",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m03",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m04",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m05",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m06",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m07",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m08",
+    false
+   ],
+   [
+    "D2 Salad",
+    379.5,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m09",
+    false
+   ],
+   [
+    "D2 Salad",
+    203.94,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m10",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m11",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m12",
+    false
+   ],
+   [
+    "D2 Salad",
+    203.94,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m13",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m14",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m15",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m16",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m17",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m18",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m19",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m20",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m21",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m22",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m23",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m24",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m25",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m26",
+    false
+   ],
+   [
+    "D2 Salad",
+    203.94,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m27",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m28",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m29",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m30",
+    false
+   ],
+   [
+    "D2 Salad",
+    379.5,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m31",
+    false
+   ],
+   [
+    "D2 Salad",
+    131.66,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m32",
+    false
+   ],
+   [
+    "D2 Salad",
+    203.94,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m33",
+    false
+   ],
+   [
+    "D2 Salad",
+    203.94,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m34",
+    false
+   ],
+   [
+    "D2 Salad",
+    85.156,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m51",
+    false
+   ],
+   [
+    "D2 Salad",
+    49.946,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m53",
+    false
+   ],
+   [
+    "D2 Salad",
+    96.725,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m54",
+    false
+   ],
+   [
+    "D2 Salad",
+    96.725,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m55",
+    false
+   ],
+   [
+    "D2 Salad",
+    1116.6,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m56",
+    false
+   ],
+   [
+    "D2 Salad",
+    89.665,
+    "Salad",
+    "D2",
+    "RTX 5080",
+    "m58",
+    false
+   ],
+   [
+    "D2 Vast",
+    131.66,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m02",
+    true
+   ],
+   [
+    "D2 Vast",
+    131.66,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m36",
+    true
+   ],
+   [
+    "D2 Vast",
+    203.94,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m37",
+    false
+   ],
+   [
+    "D2 Vast",
+    131.66,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m38",
+    false
+   ],
+   [
+    "D2 Vast",
+    203.94,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m39",
+    false
+   ],
+   [
+    "D2 Vast",
+    203.94,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m40",
+    false
+   ],
+   [
+    "D2 Vast",
+    379.5,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m42",
+    false
+   ],
+   [
+    "D2 Vast",
+    131.66,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m44",
+    true
+   ],
+   [
+    "D2 Vast",
+    336.27,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m45",
+    false
+   ],
+   [
+    "D2 Vast",
+    468.32,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m46",
+    false
+   ],
+   [
+    "D2 Vast",
+    117.95,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m49",
+    false
+   ],
+   [
+    "D2 Vast",
+    117.95,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m50",
+    false
+   ],
+   [
+    "D2 Vast",
+    116.42,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m52",
+    true
+   ],
+   [
+    "D2 Vast",
+    340.4,
+    "Vast",
+    "D2",
+    "RTX 5080",
+    "m57",
+    false
+   ],
+   [
+    "D3 Vast",
+    88.792,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m04",
+    true
+   ],
+   [
+    "D3 Vast",
+    138.83,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m05",
+    true
+   ],
+   [
+    "D3 Vast",
+    80.544,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m06",
+    true
+   ],
+   [
+    "D3 Vast",
+    80.544,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m08",
+    true
+   ],
+   [
+    "D3 Vast",
+    115.61,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m12",
+    false
+   ],
+   [
+    "D3 Vast",
+    90.016,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m15",
+    true
+   ],
+   [
+    "D3 Vast",
+    180.02,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m16",
+    true
+   ],
+   [
+    "D3 Vast",
+    56.65,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m19",
+    false
+   ],
+   [
+    "D3 Vast",
+    55.498,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m20",
+    false
+   ],
+   [
+    "D3 Vast",
+    60.002,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m25",
+    true
+   ],
+   [
+    "D3 Vast",
+    105.77,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m26",
+    true
+   ],
+   [
+    "D3 Vast",
+    59.998,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m27",
+    true
+   ],
+   [
+    "D3 Vast",
+    230.9,
+    "Vast",
+    "D3",
+    "RTX 5090",
+    "m28",
+    true
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m01",
+    false
+   ],
+   [
+    "D4 Salad",
+    131.03,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m02",
+    false
+   ],
+   [
+    "D4 Salad",
+    161.33,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m04",
+    false
+   ],
+   [
+    "D4 Salad",
+    131.03,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m05",
+    false
+   ],
+   [
+    "D4 Salad",
+    66.258,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m06",
+    false
+   ],
+   [
+    "D4 Salad",
+    161.33,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m07",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m08",
+    false
+   ],
+   [
+    "D4 Salad",
+    66.258,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m09",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m10",
+    false
+   ],
+   [
+    "D4 Salad",
+    66.258,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m11",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m12",
+    false
+   ],
+   [
+    "D4 Salad",
+    325.55,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m13",
+    false
+   ],
+   [
+    "D4 Salad",
+    66.258,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m14",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m15",
+    false
+   ],
+   [
+    "D4 Salad",
+    465.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m16",
+    false
+   ],
+   [
+    "D4 Salad",
+    266.86,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m17",
+    false
+   ],
+   [
+    "D4 Salad",
+    131.03,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m18",
+    false
+   ],
+   [
+    "D4 Salad",
+    266.86,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m19",
+    false
+   ],
+   [
+    "D4 Salad",
+    131.03,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m20",
+    false
+   ],
+   [
+    "D4 Salad",
+    131.03,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m21",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m22",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m23",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m24",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m25",
+    false
+   ],
+   [
+    "D4 Salad",
+    131.03,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m26",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m27",
+    false
+   ],
+   [
+    "D4 Salad",
+    105.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m28",
+    false
+   ],
+   [
+    "D4 Salad",
+    998.88,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m29",
+    false
+   ],
+   [
+    "D4 Salad",
+    105.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m30",
+    false
+   ],
+   [
+    "D4 Salad",
+    105.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m31",
+    false
+   ],
+   [
+    "D4 Salad",
+    105.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m32",
+    false
+   ],
+   [
+    "D4 Salad",
+    105.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m33",
+    false
+   ],
+   [
+    "D4 Salad",
+    105.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m34",
+    false
+   ],
+   [
+    "D4 Salad",
+    105.53,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m35",
+    false
+   ],
+   [
+    "D4 Salad",
+    60.141,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m36",
+    false
+   ],
+   [
+    "D4 Salad",
+    165.61,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m37",
+    false
+   ],
+   [
+    "D4 Salad",
+    60.141,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m38",
+    false
+   ],
+   [
+    "D4 Salad",
+    118.83,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m39",
+    false
+   ],
+   [
+    "D4 Salad",
+    60.141,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m40",
+    false
+   ],
+   [
+    "D4 Salad",
+    118.83,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m41",
+    false
+   ],
+   [
+    "D4 Salad",
+    118.83,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m42",
+    false
+   ],
+   [
+    "D4 Salad",
+    60.141,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m43",
+    false
+   ],
+   [
+    "D4 Salad",
+    301.7,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m44",
+    false
+   ],
+   [
+    "D4 Salad",
+    60.141,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m45",
+    false
+   ],
+   [
+    "D4 Salad",
+    214.24,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m46",
+    false
+   ],
+   [
+    "D4 Salad",
+    214.24,
+    "Salad",
+    "D4",
+    "RTX 3090",
+    "m47",
+    false
+   ],
+   [
+    "D4 Salad",
+    287.26,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m48",
+    false
+   ],
+   [
+    "D4 Salad",
+    138.22,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m49",
+    false
+   ],
+   [
+    "D4 Salad",
+    88.828,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m50",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.26,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m51",
+    false
+   ],
+   [
+    "D4 Salad",
+    98.482,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m52",
+    false
+   ],
+   [
+    "D4 Salad",
+    809.47,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m53",
+    false
+   ],
+   [
+    "D4 Salad",
+    117.2,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m54",
+    false
+   ],
+   [
+    "D4 Salad",
+    104.75,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m55",
+    false
+   ],
+   [
+    "D4 Salad",
+    153.2,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m56",
+    false
+   ],
+   [
+    "D4 Salad",
+    104.75,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m57",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.698,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m58",
+    false
+   ],
+   [
+    "D4 Salad",
+    46.891,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m59",
+    false
+   ],
+   [
+    "D4 Salad",
+    111.34,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m60",
+    false
+   ],
+   [
+    "D4 Salad",
+    134.06,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m61",
+    false
+   ],
+   [
+    "D4 Salad",
+    136.31,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m62",
+    false
+   ],
+   [
+    "D4 Salad",
+    195.14,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m63",
+    false
+   ],
+   [
+    "D4 Salad",
+    89.424,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m64",
+    false
+   ],
+   [
+    "D4 Salad",
+    91.939,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m65",
+    false
+   ],
+   [
+    "D4 Salad",
+    89.778,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m66",
+    false
+   ],
+   [
+    "D4 Salad",
+    94.105,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m67",
+    false
+   ],
+   [
+    "D4 Salad",
+    93.386,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m68",
+    false
+   ],
+   [
+    "D4 Salad",
+    89.915,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m69",
+    false
+   ],
+   [
+    "D4 Salad",
+    48.51,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m70",
+    false
+   ],
+   [
+    "D4 Salad",
+    96.169,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m71",
+    false
+   ],
+   [
+    "D4 Salad",
+    104.7,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m72",
+    false
+   ],
+   [
+    "D4 Salad",
+    104.7,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m73",
+    false
+   ],
+   [
+    "D4 Salad",
+    102.94,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m74",
+    false
+   ],
+   [
+    "D4 Salad",
+    165.17,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m75",
+    false
+   ],
+   [
+    "D4 Salad",
+    109.37,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m76",
+    false
+   ],
+   [
+    "D4 Salad",
+    159.89,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m77",
+    false
+   ],
+   [
+    "D4 Salad",
+    199.5,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m78",
+    false
+   ],
+   [
+    "D4 Salad",
+    59.732,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m79",
+    false
+   ],
+   [
+    "D4 Salad",
+    174.26,
+    "Salad",
+    "D4",
+    "RTX 5090",
+    "m80",
+    false
+   ],
+   [
+    "D4 Salad",
+    58.845,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m81",
+    false
+   ],
+   [
+    "D4 Salad",
+    61.488,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m85",
+    false
+   ],
+   [
+    "D4 Salad",
+    129.03,
+    "Salad",
+    "D4",
+    "RTX 5080",
+    "m86",
+    false
+   ],
+   [
+    "D5 Salad",
+    544.11,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m01",
+    false
+   ],
+   [
+    "D5 Salad",
+    73.522,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m02",
+    false
+   ],
+   [
+    "D5 Salad",
+    1070.0,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m03",
+    false
+   ],
+   [
+    "D5 Salad",
+    544.11,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m04",
+    false
+   ],
+   [
+    "D5 Salad",
+    73.522,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m05",
+    false
+   ],
+   [
+    "D5 Salad",
+    108.51,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m06",
+    false
+   ],
+   [
+    "D5 Salad",
+    78.509,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m07",
+    false
+   ],
+   [
+    "D5 Salad",
+    78.509,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m08",
+    false
+   ],
+   [
+    "D5 Salad",
+    108.51,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m09",
+    false
+   ],
+   [
+    "D5 Salad",
+    78.509,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m10",
+    false
+   ],
+   [
+    "D5 Salad",
+    108.51,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m11",
+    false
+   ],
+   [
+    "D5 Salad",
+    108.51,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m12",
+    false
+   ],
+   [
+    "D5 Salad",
+    78.509,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m13",
+    false
+   ],
+   [
+    "D5 Salad",
+    140.53,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m14",
+    false
+   ],
+   [
+    "D5 Salad",
+    78.509,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m15",
+    false
+   ],
+   [
+    "D5 Salad",
+    215.79,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m16",
+    false
+   ],
+   [
+    "D5 Salad",
+    497.11,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m17",
+    false
+   ],
+   [
+    "D5 Salad",
+    107.28,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m18",
+    false
+   ],
+   [
+    "D5 Salad",
+    497.11,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m19",
+    false
+   ],
+   [
+    "D5 Salad",
+    403.58,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m20",
+    false
+   ],
+   [
+    "D5 Salad",
+    75.251,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m21",
+    false
+   ],
+   [
+    "D5 Salad",
+    403.58,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m22",
+    false
+   ],
+   [
+    "D5 Salad",
+    520.34,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m23",
+    false
+   ],
+   [
+    "D5 Salad",
+    75.251,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m24",
+    false
+   ],
+   [
+    "D5 Salad",
+    75.251,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m25",
+    false
+   ],
+   [
+    "D5 Salad",
+    75.251,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m26",
+    false
+   ],
+   [
+    "D5 Salad",
+    124.29,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m27",
+    false
+   ],
+   [
+    "D5 Salad",
+    403.58,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m28",
+    false
+   ],
+   [
+    "D5 Salad",
+    465.09,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m29",
+    false
+   ],
+   [
+    "D5 Salad",
+    124.29,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m30",
+    false
+   ],
+   [
+    "D5 Salad",
+    124.29,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m31",
+    false
+   ],
+   [
+    "D5 Salad",
+    75.251,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m32",
+    false
+   ],
+   [
+    "D5 Salad",
+    124.29,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m33",
+    false
+   ],
+   [
+    "D5 Salad",
+    124.29,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m34",
+    false
+   ],
+   [
+    "D5 Salad",
+    124.29,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m35",
+    false
+   ],
+   [
+    "D5 Salad",
+    465.09,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m36",
+    false
+   ],
+   [
+    "D5 Salad",
+    186.46,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m37",
+    false
+   ],
+   [
+    "D5 Salad",
+    124.29,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m38",
+    false
+   ],
+   [
+    "D5 Salad",
+    152.11,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m39",
+    false
+   ],
+   [
+    "D5 Salad",
+    450.69,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m40",
+    false
+   ],
+   [
+    "D5 Salad",
+    104.38,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m41",
+    false
+   ],
+   [
+    "D5 Salad",
+    67.492,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m42",
+    false
+   ],
+   [
+    "D5 Salad",
+    67.492,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m43",
+    false
+   ],
+   [
+    "D5 Salad",
+    127.18,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m44",
+    false
+   ],
+   [
+    "D5 Salad",
+    127.18,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m45",
+    false
+   ],
+   [
+    "D5 Salad",
+    67.492,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m46",
+    false
+   ],
+   [
+    "D5 Salad",
+    67.492,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m47",
+    false
+   ],
+   [
+    "D5 Salad",
+    67.492,
+    "Salad",
+    "D5",
+    "RTX 3090",
+    "m48",
+    false
+   ],
+   [
+    "D5 Salad",
+    50.638,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m49",
+    false
+   ],
+   [
+    "D5 Salad",
+    100.26,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m50",
+    false
+   ],
+   [
+    "D5 Salad",
+    314.72,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m51",
+    false
+   ],
+   [
+    "D5 Salad",
+    104.15,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m52",
+    false
+   ],
+   [
+    "D5 Salad",
+    152.87,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m54",
+    false
+   ],
+   [
+    "D5 Salad",
+    1658.8,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m55",
+    false
+   ],
+   [
+    "D5 Salad",
+    54.78,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m56",
+    false
+   ],
+   [
+    "D5 Salad",
+    110.93,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m57",
+    false
+   ],
+   [
+    "D5 Salad",
+    110.93,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m58",
+    false
+   ],
+   [
+    "D5 Salad",
+    57.761,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m59",
+    false
+   ],
+   [
+    "D5 Salad",
+    54.9,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m60",
+    false
+   ],
+   [
+    "D5 Salad",
+    99.662,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m61",
+    false
+   ],
+   [
+    "D5 Salad",
+    51.97,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m62",
+    false
+   ],
+   [
+    "D5 Salad",
+    106.24,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m63",
+    false
+   ],
+   [
+    "D5 Salad",
+    104.73,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m64",
+    false
+   ],
+   [
+    "D5 Salad",
+    104.73,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m65",
+    false
+   ],
+   [
+    "D5 Salad",
+    51.96,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m68",
+    false
+   ],
+   [
+    "D5 Salad",
+    51.96,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m69",
+    false
+   ],
+   [
+    "D5 Salad",
+    554.4,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m70",
+    false
+   ],
+   [
+    "D5 Salad",
+    119.37,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m71",
+    false
+   ],
+   [
+    "D5 Salad",
+    175.53,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m75",
+    false
+   ],
+   [
+    "D5 Salad",
+    175.53,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m76",
+    false
+   ],
+   [
+    "D5 Salad",
+    117.55,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m77",
+    false
+   ],
+   [
+    "D5 Salad",
+    117.55,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m78",
+    false
+   ],
+   [
+    "D5 Salad",
+    112.09,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m79",
+    false
+   ],
+   [
+    "D5 Salad",
+    57.983,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m80",
+    false
+   ],
+   [
+    "D5 Salad",
+    54.111,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m81",
+    false
+   ],
+   [
+    "D5 Salad",
+    104.44,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m82",
+    false
+   ],
+   [
+    "D5 Salad",
+    108.39,
+    "Salad",
+    "D5",
+    "RTX 5080",
+    "m83",
+    false
+   ]
+  ]
+ },
+ "p2_solved_t": {
+  "note": "Groups solved against minutes since live version 0 (the goal clock) for the D=56 runs D2, D4, D5. Observed: referee acceptances read from each run's live/log.jsonl (call lines, verdict accepted). Expected: E S(W) = sum_g (1 - exp(-W m_g / 2^56)) at the fleet's cumulative tries searched W(t) (facts/perf/data/fleet_per_minute.csv, minute bins, linear in between; 17-27% of these tries are estimated for attempts without a result, uncalibrated), with the drawn group sizes m_g (key_seed 1). Band: E S +- 1.96 sqrt(Var S), Var S = sum p_g (1 - p_g), clipped to [0, 1,024]: the spread of the count given the tries, not of the tries. Last row of each run = the 1,024th acceptance.",
+  "columns": [
+   "run",
+   "minute",
+   "observed",
+   "expected",
+   "band_lo",
+   "band_hi",
+   "tries_searched"
+  ],
+  "rows": [
+   [
+    "D2",
+    0.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D2",
+    1.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D2",
+    2.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D2",
+    3.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D2",
+    4.0,
+    34,
+    46.0078,
+    33.0214,
+    58.9941,
+    808999000000.0
+   ],
+   [
+    "D2",
+    5.0,
+    107,
+    121.825,
+    101.545,
+    142.106,
+    2230940000000.0
+   ],
+   [
+    "D2",
+    6.0,
+    189,
+    200.165,
+    175.343,
+    224.987,
+    3834480000000.0
+   ],
+   [
+    "D2",
+    7.0,
+    266,
+    271.986,
+    244.361,
+    299.611,
+    5447730000000.0
+   ],
+   [
+    "D2",
+    8.0,
+    329,
+    342.068,
+    312.587,
+    371.548,
+    7181300000000.0
+   ],
+   [
+    "D2",
+    9.0,
+    403,
+    407.146,
+    376.575,
+    437.716,
+    8962390000000.0
+   ],
+   [
+    "D2",
+    10.0,
+    470,
+    468.01,
+    436.911,
+    499.109,
+    10811100000000.0
+   ],
+   [
+    "D2",
+    11.0,
+    522,
+    523.231,
+    492.039,
+    554.422,
+    12676800000000.0
+   ],
+   [
+    "D2",
+    12.0,
+    571,
+    572.863,
+    541.898,
+    603.827,
+    14542400000000.0
+   ],
+   [
+    "D2",
+    13.0,
+    611,
+    616.789,
+    586.274,
+    647.303,
+    16377600000000.0
+   ],
+   [
+    "D2",
+    14.0,
+    660,
+    656.113,
+    626.208,
+    686.019,
+    18200900000000.0
+   ],
+   [
+    "D2",
+    15.0,
+    701,
+    691.567,
+    662.389,
+    720.746,
+    20024100000000.0
+   ],
+   [
+    "D2",
+    16.0,
+    737,
+    723.539,
+    695.17,
+    751.908,
+    21847400000000.0
+   ],
+   [
+    "D2",
+    17.0,
+    768,
+    752.858,
+    725.372,
+    780.344,
+    23702800000000.0
+   ],
+   [
+    "D2",
+    18.0,
+    796,
+    779.397,
+    752.837,
+    805.957,
+    25568300000000.0
+   ],
+   [
+    "D2",
+    19.0,
+    819,
+    803.288,
+    777.676,
+    828.901,
+    27433800000000.0
+   ],
+   [
+    "D2",
+    20.0,
+    840,
+    824.801,
+    800.145,
+    849.456,
+    29299300000000.0
+   ],
+   [
+    "D2",
+    21.0,
+    865,
+    843.967,
+    820.256,
+    867.678,
+    31143600000000.0
+   ],
+   [
+    "D2",
+    22.0,
+    879,
+    861.041,
+    838.255,
+    883.828,
+    32964000000000.0
+   ],
+   [
+    "D2",
+    23.0,
+    895,
+    876.487,
+    854.612,
+    898.362,
+    34787300000000.0
+   ],
+   [
+    "D2",
+    24.0,
+    909,
+    890.753,
+    869.792,
+    911.714,
+    36653600000000.0
+   ],
+   [
+    "D2",
+    25.0,
+    918,
+    904.024,
+    883.984,
+    924.064,
+    38582900000000.0
+   ],
+   [
+    "D2",
+    26.0,
+    928,
+    916.052,
+    896.915,
+    935.19,
+    40530200000000.0
+   ],
+   [
+    "D2",
+    27.0,
+    938,
+    926.631,
+    908.348,
+    944.914,
+    42435300000000.0
+   ],
+   [
+    "D2",
+    28.0,
+    947,
+    935.923,
+    918.444,
+    953.402,
+    44292200000000.0
+   ],
+   [
+    "D2",
+    29.0,
+    957,
+    943.895,
+    927.153,
+    960.638,
+    46052400000000.0
+   ],
+   [
+    "D2",
+    30.0,
+    960,
+    950.751,
+    934.68,
+    966.822,
+    47715500000000.0
+   ],
+   [
+    "D2",
+    31.0,
+    966,
+    956.801,
+    941.358,
+    972.245,
+    49321100000000.0
+   ],
+   [
+    "D2",
+    32.0,
+    971,
+    962.479,
+    947.656,
+    977.303,
+    50968300000000.0
+   ],
+   [
+    "D2",
+    33.0,
+    973,
+    967.986,
+    953.798,
+    982.173,
+    52721200000000.0
+   ],
+   [
+    "D2",
+    34.0,
+    978,
+    973.09,
+    959.526,
+    986.654,
+    54511000000000.0
+   ],
+   [
+    "D2",
+    35.0,
+    982,
+    977.915,
+    964.975,
+    990.854,
+    56380000000000.0
+   ],
+   [
+    "D2",
+    36.0,
+    987,
+    982.35,
+    970.019,
+    994.681,
+    58283400000000.0
+   ],
+   [
+    "D2",
+    37.0,
+    990,
+    986.436,
+    974.698,
+    998.174,
+    60230000000000.0
+   ],
+   [
+    "D2",
+    38.0,
+    991,
+    990.114,
+    978.943,
+    1001.29,
+    62176500000000.0
+   ],
+   [
+    "D2",
+    39.0,
+    995,
+    993.425,
+    982.793,
+    1004.06,
+    64123000000000.0
+   ],
+   [
+    "D2",
+    40.0,
+    996,
+    996.406,
+    986.289,
+    1006.52,
+    66069600000000.0
+   ],
+   [
+    "D2",
+    41.0,
+    1000,
+    999.091,
+    989.464,
+    1008.72,
+    68016100000000.0
+   ],
+   [
+    "D2",
+    42.0,
+    1001,
+    1001.54,
+    992.384,
+    1010.69,
+    69986400000000.0
+   ],
+   [
+    "D2",
+    43.0,
+    1004,
+    1003.73,
+    995.023,
+    1012.44,
+    71947400000000.0
+   ],
+   [
+    "D2",
+    44.0,
+    1008,
+    1005.77,
+    997.505,
+    1014.04,
+    73978400000000.0
+   ],
+   [
+    "D2",
+    45.0,
+    1009,
+    1007.6,
+    999.755,
+    1015.45,
+    76009500000000.0
+   ],
+   [
+    "D2",
+    46.0,
+    1009,
+    1009.25,
+    1001.8,
+    1016.7,
+    78040500000000.0
+   ],
+   [
+    "D2",
+    47.0,
+    1010,
+    1010.72,
+    1003.65,
+    1017.8,
+    80071600000000.0
+   ],
+   [
+    "D2",
+    48.0,
+    1011,
+    1012.02,
+    1005.3,
+    1018.75,
+    82058900000000.0
+   ],
+   [
+    "D2",
+    49.0,
+    1012,
+    1013.21,
+    1006.82,
+    1019.6,
+    84074900000000.0
+   ],
+   [
+    "D2",
+    50.0,
+    1012,
+    1014.27,
+    1008.2,
+    1020.34,
+    86087500000000.0
+   ],
+   [
+    "D2",
+    51.0,
+    1012,
+    1015.22,
+    1009.45,
+    1020.99,
+    88067800000000.0
+   ],
+   [
+    "D2",
+    52.0,
+    1014,
+    1016.08,
+    1010.59,
+    1021.56,
+    90067200000000.0
+   ],
+   [
+    "D2",
+    53.0,
+    1015,
+    1016.84,
+    1011.62,
+    1022.05,
+    92038100000000.0
+   ],
+   [
+    "D2",
+    54.0,
+    1015,
+    1017.52,
+    1012.56,
+    1022.49,
+    94003900000000.0
+   ],
+   [
+    "D2",
+    55.0,
+    1017,
+    1018.13,
+    1013.4,
+    1022.86,
+    95924600000000.0
+   ],
+   [
+    "D2",
+    56.0,
+    1018,
+    1018.64,
+    1014.13,
+    1023.16,
+    97719900000000.0
+   ],
+   [
+    "D2",
+    57.0,
+    1018,
+    1019.14,
+    1014.83,
+    1023.44,
+    99625400000000.0
+   ],
+   [
+    "D2",
+    58.0,
+    1019,
+    1019.58,
+    1015.48,
+    1023.69,
+    101516000000000.0
+   ],
+   [
+    "D2",
+    59.0,
+    1019,
+    1019.99,
+    1016.08,
+    1023.9,
+    103432000000000.0
+   ],
+   [
+    "D2",
+    60.0,
+    1019,
+    1020.35,
+    1016.62,
+    1024.0,
+    105271000000000.0
+   ],
+   [
+    "D2",
+    61.0,
+    1019,
+    1020.66,
+    1017.09,
+    1024.0,
+    107040000000000.0
+   ],
+   [
+    "D2",
+    62.0,
+    1019,
+    1020.96,
+    1017.55,
+    1024.0,
+    108870000000000.0
+   ],
+   [
+    "D2",
+    63.0,
+    1019,
+    1021.23,
+    1017.98,
+    1024.0,
+    110739000000000.0
+   ],
+   [
+    "D2",
+    64.0,
+    1019,
+    1021.48,
+    1018.38,
+    1024.0,
+    112644000000000.0
+   ],
+   [
+    "D2",
+    65.0,
+    1019,
+    1021.72,
+    1018.76,
+    1024.0,
+    114579000000000.0
+   ],
+   [
+    "D2",
+    66.0,
+    1019,
+    1021.93,
+    1019.12,
+    1024.0,
+    116563000000000.0
+   ],
+   [
+    "D2",
+    67.0,
+    1020,
+    1022.13,
+    1019.46,
+    1024.0,
+    118592000000000.0
+   ],
+   [
+    "D2",
+    68.0,
+    1020,
+    1022.31,
+    1019.77,
+    1024.0,
+    120599000000000.0
+   ],
+   [
+    "D2",
+    69.0,
+    1020,
+    1022.47,
+    1020.05,
+    1024.0,
+    122593000000000.0
+   ],
+   [
+    "D2",
+    70.0,
+    1020,
+    1022.61,
+    1020.31,
+    1024.0,
+    124563000000000.0
+   ],
+   [
+    "D2",
+    71.0,
+    1021,
+    1022.75,
+    1020.55,
+    1024.0,
+    126579000000000.0
+   ],
+   [
+    "D2",
+    72.0,
+    1023,
+    1022.87,
+    1020.78,
+    1024.0,
+    128608000000000.0
+   ],
+   [
+    "D2",
+    73.0,
+    1023,
+    1022.97,
+    1020.99,
+    1024.0,
+    130591000000000.0
+   ],
+   [
+    "D2",
+    74.0,
+    1023,
+    1023.07,
+    1021.18,
+    1024.0,
+    132598000000000.0
+   ],
+   [
+    "D2",
+    75.0,
+    1023,
+    1023.16,
+    1021.36,
+    1024.0,
+    134603000000000.0
+   ],
+   [
+    "D2",
+    76.0,
+    1023,
+    1023.24,
+    1021.53,
+    1024.0,
+    136602000000000.0
+   ],
+   [
+    "D2",
+    77.0,
+    1023,
+    1023.31,
+    1021.68,
+    1024.0,
+    138578000000000.0
+   ],
+   [
+    "D2",
+    78.0,
+    1023,
+    1023.37,
+    1021.82,
+    1024.0,
+    140572000000000.0
+   ],
+   [
+    "D2",
+    78.0481,
+    1024,
+    1023.37,
+    1021.82,
+    1024.0,
+    140575000000000.0
+   ],
+   [
+    "D4",
+    0.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D4",
+    1.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D4",
+    2.0,
+    0,
+    0.363457,
+    0.0,
+    1.54488,
+    6244520000.0
+   ],
+   [
+    "D4",
+    3.0,
+    17,
+    11.6589,
+    5.00541,
+    18.3123,
+    201446000000.0
+   ],
+   [
+    "D4",
+    4.0,
+    44,
+    36.341,
+    24.7413,
+    47.9408,
+    635842000000.0
+   ],
+   [
+    "D4",
+    5.0,
+    73,
+    64.9389,
+    49.6633,
+    80.2145,
+    1153230000000.0
+   ],
+   [
+    "D4",
+    6.0,
+    106,
+    101.753,
+    83.0091,
+    120.497,
+    1842940000000.0
+   ],
+   [
+    "D4",
+    7.0,
+    144,
+    149.764,
+    127.634,
+    171.893,
+    2785900000000.0
+   ],
+   [
+    "D4",
+    8.0,
+    203,
+    199.661,
+    174.863,
+    224.46,
+    3823680000000.0
+   ],
+   [
+    "D4",
+    9.0,
+    249,
+    250.19,
+    223.308,
+    277.072,
+    4942090000000.0
+   ],
+   [
+    "D4",
+    10.0,
+    289,
+    299.362,
+    270.92,
+    327.803,
+    6104470000000.0
+   ],
+   [
+    "D4",
+    11.0,
+    333,
+    346.395,
+    316.824,
+    375.966,
+    7294240000000.0
+   ],
+   [
+    "D4",
+    12.0,
+    378,
+    392.442,
+    362.069,
+    422.815,
+    8543730000000.0
+   ],
+   [
+    "D4",
+    13.0,
+    421,
+    435.298,
+    404.427,
+    466.17,
+    9793210000000.0
+   ],
+   [
+    "D4",
+    14.0,
+    462,
+    475.083,
+    443.952,
+    506.214,
+    11039200000000.0
+   ],
+   [
+    "D4",
+    15.0,
+    493,
+    511.68,
+    480.478,
+    542.882,
+    12269700000000.0
+   ],
+   [
+    "D4",
+    16.0,
+    531,
+    546.641,
+    515.52,
+    577.761,
+    13532000000000.0
+   ],
+   [
+    "D4",
+    17.0,
+    570,
+    579.724,
+    548.814,
+    610.633,
+    14816700000000.0
+   ],
+   [
+    "D4",
+    18.0,
+    595,
+    610.598,
+    580.006,
+    641.191,
+    16107000000000.0
+   ],
+   [
+    "D4",
+    19.0,
+    628,
+    638.759,
+    608.56,
+    668.957,
+    17372800000000.0
+   ],
+   [
+    "D4",
+    20.0,
+    649,
+    664.873,
+    635.131,
+    694.615,
+    18634100000000.0
+   ],
+   [
+    "D4",
+    21.0,
+    675,
+    689.761,
+    660.541,
+    718.981,
+    19926500000000.0
+   ],
+   [
+    "D4",
+    22.0,
+    698,
+    712.993,
+    684.34,
+    741.646,
+    21225000000000.0
+   ],
+   [
+    "D4",
+    23.0,
+    720,
+    734.656,
+    706.605,
+    762.707,
+    22528200000000.0
+   ],
+   [
+    "D4",
+    24.0,
+    747,
+    754.658,
+    727.23,
+    782.085,
+    23823300000000.0
+   ],
+   [
+    "D4",
+    25.0,
+    775,
+    773.318,
+    746.534,
+    800.101,
+    25123300000000.0
+   ],
+   [
+    "D4",
+    26.0,
+    790,
+    790.652,
+    764.524,
+    816.78,
+    26422800000000.0
+   ],
+   [
+    "D4",
+    27.0,
+    807,
+    806.0,
+    780.502,
+    831.497,
+    27658400000000.0
+   ],
+   [
+    "D4",
+    28.0,
+    821,
+    820.936,
+    796.101,
+    845.771,
+    28949400000000.0
+   ],
+   [
+    "D4",
+    29.0,
+    835,
+    834.872,
+    810.702,
+    859.043,
+    30244600000000.0
+   ],
+   [
+    "D4",
+    30.0,
+    850,
+    847.892,
+    824.386,
+    871.397,
+    31545900000000.0
+   ],
+   [
+    "D4",
+    31.0,
+    860,
+    859.872,
+    837.02,
+    882.725,
+    32833300000000.0
+   ],
+   [
+    "D4",
+    32.0,
+    869,
+    870.279,
+    848.029,
+    892.53,
+    34032100000000.0
+   ],
+   [
+    "D4",
+    33.0,
+    875,
+    879.935,
+    858.274,
+    901.595,
+    35220900000000.0
+   ],
+   [
+    "D4",
+    34.0,
+    881,
+    889.867,
+    868.848,
+    910.887,
+    36531900000000.0
+   ],
+   [
+    "D4",
+    35.0,
+    886,
+    898.743,
+    878.328,
+    919.158,
+    37790300000000.0
+   ],
+   [
+    "D4",
+    36.0,
+    897,
+    907.298,
+    887.497,
+    927.099,
+    39092500000000.0
+   ],
+   [
+    "D4",
+    37.0,
+    908,
+    915.219,
+    896.017,
+    934.422,
+    40388300000000.0
+   ],
+   [
+    "D4",
+    38.0,
+    914,
+    922.446,
+    903.818,
+    941.075,
+    41657600000000.0
+   ],
+   [
+    "D4",
+    39.0,
+    925,
+    929.327,
+    911.271,
+    947.382,
+    42954800000000.0
+   ],
+   [
+    "D4",
+    40.0,
+    930,
+    935.799,
+    918.31,
+    953.289,
+    44266200000000.0
+   ],
+   [
+    "D4",
+    41.0,
+    935,
+    941.844,
+    924.908,
+    958.781,
+    45583000000000.0
+   ],
+   [
+    "D4",
+    42.0,
+    942,
+    947.467,
+    931.07,
+    963.864,
+    46899800000000.0
+   ],
+   [
+    "D4",
+    43.0,
+    946,
+    952.578,
+    936.693,
+    968.463,
+    48185700000000.0
+   ],
+   [
+    "D4",
+    44.0,
+    954,
+    957.329,
+    941.942,
+    972.717,
+    49468200000000.0
+   ],
+   [
+    "D4",
+    45.0,
+    960,
+    961.933,
+    947.048,
+    976.817,
+    50803100000000.0
+   ],
+   [
+    "D4",
+    46.0,
+    963,
+    966.212,
+    951.816,
+    980.608,
+    52138000000000.0
+   ],
+   [
+    "D4",
+    47.0,
+    970,
+    970.19,
+    956.268,
+    984.112,
+    53472800000000.0
+   ],
+   [
+    "D4",
+    48.0,
+    970,
+    973.889,
+    960.426,
+    987.352,
+    54807700000000.0
+   ],
+   [
+    "D4",
+    49.0,
+    972,
+    977.25,
+    964.222,
+    990.278,
+    56110900000000.0
+   ],
+   [
+    "D4",
+    50.0,
+    977,
+    980.276,
+    967.656,
+    992.897,
+    57369000000000.0
+   ],
+   [
+    "D4",
+    51.0,
+    981,
+    983.08,
+    970.853,
+    995.308,
+    58616600000000.0
+   ],
+   [
+    "D4",
+    52.0,
+    984,
+    985.795,
+    973.962,
+    997.628,
+    59910500000000.0
+   ],
+   [
+    "D4",
+    53.0,
+    986,
+    988.391,
+    976.95,
+    999.832,
+    61239100000000.0
+   ],
+   [
+    "D4",
+    54.0,
+    987,
+    990.852,
+    979.798,
+    1001.91,
+    62593000000000.0
+   ],
+   [
+    "D4",
+    55.0,
+    990,
+    993.084,
+    982.396,
+    1003.77,
+    63913300000000.0
+   ],
+   [
+    "D4",
+    56.0,
+    991,
+    995.19,
+    984.86,
+    1005.52,
+    65250800000000.0
+   ],
+   [
+    "D4",
+    57.0,
+    992,
+    997.142,
+    987.157,
+    1007.13,
+    66583000000000.0
+   ],
+   [
+    "D4",
+    58.0,
+    996,
+    998.987,
+    989.341,
+    1008.63,
+    67936800000000.0
+   ],
+   [
+    "D4",
+    59.0,
+    996,
+    1000.58,
+    991.24,
+    1009.92,
+    69191700000000.0
+   ],
+   [
+    "D4",
+    60.0,
+    996,
+    1002.05,
+    992.994,
+    1011.1,
+    70423600000000.0
+   ],
+   [
+    "D4",
+    61.0,
+    998,
+    1003.45,
+    994.689,
+    1012.22,
+    71688100000000.0
+   ],
+   [
+    "D4",
+    62.0,
+    998,
+    1004.75,
+    996.257,
+    1013.24,
+    72931900000000.0
+   ],
+   [
+    "D4",
+    63.0,
+    999,
+    1005.97,
+    997.746,
+    1014.19,
+    74186700000000.0
+   ],
+   [
+    "D4",
+    64.0,
+    1001,
+    1007.2,
+    999.254,
+    1015.14,
+    75540100000000.0
+   ],
+   [
+    "D4",
+    65.0,
+    1003,
+    1008.46,
+    1000.81,
+    1016.1,
+    77036400000000.0
+   ],
+   [
+    "D4",
+    66.0,
+    1003,
+    1009.62,
+    1002.26,
+    1016.98,
+    78527100000000.0
+   ],
+   [
+    "D4",
+    67.0,
+    1004,
+    1010.67,
+    1003.59,
+    1017.76,
+    79998500000000.0
+   ],
+   [
+    "D4",
+    68.0,
+    1006,
+    1011.71,
+    1004.9,
+    1018.52,
+    81561400000000.0
+   ],
+   [
+    "D4",
+    69.0,
+    1008,
+    1012.67,
+    1006.13,
+    1019.22,
+    83136600000000.0
+   ],
+   [
+    "D4",
+    70.0,
+    1008,
+    1013.57,
+    1007.29,
+    1019.85,
+    84733800000000.0
+   ],
+   [
+    "D4",
+    71.0,
+    1008,
+    1014.39,
+    1008.36,
+    1020.43,
+    86328100000000.0
+   ],
+   [
+    "D4",
+    72.0,
+    1008,
+    1015.15,
+    1009.36,
+    1020.95,
+    87925400000000.0
+   ],
+   [
+    "D4",
+    73.0,
+    1011,
+    1015.86,
+    1010.3,
+    1021.42,
+    89534700000000.0
+   ],
+   [
+    "D4",
+    74.0,
+    1012,
+    1016.47,
+    1011.12,
+    1021.82,
+    91069100000000.0
+   ],
+   [
+    "D4",
+    75.0,
+    1012,
+    1017.03,
+    1011.88,
+    1022.18,
+    92569900000000.0
+   ],
+   [
+    "D4",
+    76.0,
+    1013,
+    1017.55,
+    1012.6,
+    1022.5,
+    94087500000000.0
+   ],
+   [
+    "D4",
+    77.0,
+    1013,
+    1018.03,
+    1013.26,
+    1022.8,
+    95587200000000.0
+   ],
+   [
+    "D4",
+    78.0,
+    1013,
+    1018.48,
+    1013.89,
+    1023.06,
+    97117600000000.0
+   ],
+   [
+    "D4",
+    79.0,
+    1014,
+    1018.89,
+    1014.48,
+    1023.31,
+    98665300000000.0
+   ],
+   [
+    "D4",
+    80.0,
+    1015,
+    1019.26,
+    1015.0,
+    1023.51,
+    100112000000000.0
+   ],
+   [
+    "D4",
+    81.0,
+    1015,
+    1019.61,
+    1015.51,
+    1023.7,
+    101611000000000.0
+   ],
+   [
+    "D4",
+    82.0,
+    1017,
+    1019.93,
+    1015.99,
+    1023.87,
+    103120000000000.0
+   ],
+   [
+    "D4",
+    83.0,
+    1018,
+    1020.22,
+    1016.43,
+    1024.0,
+    104599000000000.0
+   ],
+   [
+    "D4",
+    84.0,
+    1018,
+    1020.51,
+    1016.86,
+    1024.0,
+    106174000000000.0
+   ],
+   [
+    "D4",
+    85.0,
+    1018,
+    1020.78,
+    1017.28,
+    1024.0,
+    107776000000000.0
+   ],
+   [
+    "D4",
+    86.0,
+    1020,
+    1021.03,
+    1017.66,
+    1024.0,
+    109369000000000.0
+   ],
+   [
+    "D4",
+    87.0,
+    1020,
+    1021.26,
+    1018.02,
+    1024.0,
+    110959000000000.0
+   ],
+   [
+    "D4",
+    88.0,
+    1020,
+    1021.47,
+    1018.36,
+    1024.0,
+    112532000000000.0
+   ],
+   [
+    "D4",
+    89.0,
+    1020,
+    1021.67,
+    1018.68,
+    1024.0,
+    114150000000000.0
+   ],
+   [
+    "D4",
+    90.0,
+    1020,
+    1021.84,
+    1018.97,
+    1024.0,
+    115713000000000.0
+   ],
+   [
+    "D4",
+    91.0,
+    1020,
+    1022.02,
+    1019.27,
+    1024.0,
+    117415000000000.0
+   ],
+   [
+    "D4",
+    92.0,
+    1021,
+    1022.19,
+    1019.55,
+    1024.0,
+    119172000000000.0
+   ],
+   [
+    "D4",
+    93.0,
+    1021,
+    1022.34,
+    1019.82,
+    1024.0,
+    120952000000000.0
+   ],
+   [
+    "D4",
+    94.0,
+    1021,
+    1022.48,
+    1020.06,
+    1024.0,
+    122687000000000.0
+   ],
+   [
+    "D4",
+    95.0,
+    1021,
+    1022.61,
+    1020.3,
+    1024.0,
+    124485000000000.0
+   ],
+   [
+    "D4",
+    96.0,
+    1021,
+    1022.73,
+    1020.52,
+    1024.0,
+    126289000000000.0
+   ],
+   [
+    "D4",
+    97.0,
+    1021,
+    1022.83,
+    1020.72,
+    1024.0,
+    128026000000000.0
+   ],
+   [
+    "D4",
+    98.0,
+    1021,
+    1022.92,
+    1020.89,
+    1024.0,
+    129618000000000.0
+   ],
+   [
+    "D4",
+    99.0,
+    1021,
+    1023.01,
+    1021.06,
+    1024.0,
+    131347000000000.0
+   ],
+   [
+    "D4",
+    100.0,
+    1021,
+    1023.09,
+    1021.23,
+    1024.0,
+    133108000000000.0
+   ],
+   [
+    "D4",
+    101.0,
+    1021,
+    1023.17,
+    1021.38,
+    1024.0,
+    134874000000000.0
+   ],
+   [
+    "D4",
+    102.0,
+    1021,
+    1023.23,
+    1021.52,
+    1024.0,
+    136552000000000.0
+   ],
+   [
+    "D4",
+    103.0,
+    1021,
+    1023.3,
+    1021.65,
+    1024.0,
+    138252000000000.0
+   ],
+   [
+    "D4",
+    104.0,
+    1021,
+    1023.36,
+    1021.78,
+    1024.0,
+    140039000000000.0
+   ],
+   [
+    "D4",
+    105.0,
+    1021,
+    1023.41,
+    1021.9,
+    1024.0,
+    141790000000000.0
+   ],
+   [
+    "D4",
+    106.0,
+    1021,
+    1023.46,
+    1022.01,
+    1024.0,
+    143511000000000.0
+   ],
+   [
+    "D4",
+    107.0,
+    1021,
+    1023.5,
+    1022.12,
+    1024.0,
+    145311000000000.0
+   ],
+   [
+    "D4",
+    108.0,
+    1021,
+    1023.54,
+    1022.22,
+    1024.0,
+    147035000000000.0
+   ],
+   [
+    "D4",
+    109.0,
+    1021,
+    1023.58,
+    1022.31,
+    1024.0,
+    148701000000000.0
+   ],
+   [
+    "D4",
+    110.0,
+    1022,
+    1023.61,
+    1022.4,
+    1024.0,
+    150486000000000.0
+   ],
+   [
+    "D4",
+    111.0,
+    1022,
+    1023.65,
+    1022.48,
+    1024.0,
+    152280000000000.0
+   ],
+   [
+    "D4",
+    112.0,
+    1022,
+    1023.67,
+    1022.56,
+    1024.0,
+    154016000000000.0
+   ],
+   [
+    "D4",
+    113.0,
+    1022,
+    1023.7,
+    1022.63,
+    1024.0,
+    155780000000000.0
+   ],
+   [
+    "D4",
+    114.0,
+    1022,
+    1023.73,
+    1022.7,
+    1024.0,
+    157585000000000.0
+   ],
+   [
+    "D4",
+    115.0,
+    1022,
+    1023.75,
+    1022.76,
+    1024.0,
+    159247000000000.0
+   ],
+   [
+    "D4",
+    116.0,
+    1022,
+    1023.77,
+    1022.83,
+    1024.0,
+    161045000000000.0
+   ],
+   [
+    "D4",
+    117.0,
+    1023,
+    1023.79,
+    1022.89,
+    1024.0,
+    162816000000000.0
+   ],
+   [
+    "D4",
+    118.0,
+    1023,
+    1023.81,
+    1022.94,
+    1024.0,
+    164555000000000.0
+   ],
+   [
+    "D4",
+    119.0,
+    1023,
+    1023.82,
+    1022.99,
+    1024.0,
+    166298000000000.0
+   ],
+   [
+    "D4",
+    120.0,
+    1023,
+    1023.84,
+    1023.04,
+    1024.0,
+    168120000000000.0
+   ],
+   [
+    "D4",
+    121.0,
+    1023,
+    1023.85,
+    1023.09,
+    1024.0,
+    169937000000000.0
+   ],
+   [
+    "D4",
+    122.0,
+    1023,
+    1023.86,
+    1023.13,
+    1024.0,
+    171646000000000.0
+   ],
+   [
+    "D4",
+    123.0,
+    1023,
+    1023.87,
+    1023.17,
+    1024.0,
+    173424000000000.0
+   ],
+   [
+    "D4",
+    124.0,
+    1023,
+    1023.88,
+    1023.22,
+    1024.0,
+    175292000000000.0
+   ],
+   [
+    "D4",
+    125.0,
+    1023,
+    1023.89,
+    1023.26,
+    1024.0,
+    177192000000000.0
+   ],
+   [
+    "D4",
+    126.0,
+    1023,
+    1023.9,
+    1023.29,
+    1024.0,
+    179092000000000.0
+   ],
+   [
+    "D4",
+    127.0,
+    1023,
+    1023.91,
+    1023.33,
+    1024.0,
+    180910000000000.0
+   ],
+   [
+    "D4",
+    128.0,
+    1023,
+    1023.92,
+    1023.36,
+    1024.0,
+    182648000000000.0
+   ],
+   [
+    "D4",
+    129.0,
+    1023,
+    1023.93,
+    1023.39,
+    1024.0,
+    184455000000000.0
+   ],
+   [
+    "D4",
+    130.0,
+    1023,
+    1023.93,
+    1023.42,
+    1024.0,
+    186358000000000.0
+   ],
+   [
+    "D4",
+    131.0,
+    1023,
+    1023.94,
+    1023.45,
+    1024.0,
+    188219000000000.0
+   ],
+   [
+    "D4",
+    132.0,
+    1023,
+    1023.94,
+    1023.48,
+    1024.0,
+    190144000000000.0
+   ],
+   [
+    "D4",
+    133.0,
+    1023,
+    1023.95,
+    1023.5,
+    1024.0,
+    192138000000000.0
+   ],
+   [
+    "D4",
+    134.0,
+    1023,
+    1023.95,
+    1023.53,
+    1024.0,
+    194092000000000.0
+   ],
+   [
+    "D4",
+    135.0,
+    1023,
+    1023.96,
+    1023.55,
+    1024.0,
+    196061000000000.0
+   ],
+   [
+    "D4",
+    136.0,
+    1023,
+    1023.96,
+    1023.57,
+    1024.0,
+    198152000000000.0
+   ],
+   [
+    "D4",
+    137.0,
+    1023,
+    1023.96,
+    1023.6,
+    1024.0,
+    200240000000000.0
+   ],
+   [
+    "D4",
+    138.0,
+    1023,
+    1023.97,
+    1023.62,
+    1024.0,
+    202370000000000.0
+   ],
+   [
+    "D4",
+    139.0,
+    1023,
+    1023.97,
+    1023.64,
+    1024.0,
+    204381000000000.0
+   ],
+   [
+    "D4",
+    140.0,
+    1023,
+    1023.97,
+    1023.66,
+    1024.0,
+    206456000000000.0
+   ],
+   [
+    "D4",
+    141.0,
+    1023,
+    1023.98,
+    1023.67,
+    1024.0,
+    208555000000000.0
+   ],
+   [
+    "D4",
+    142.0,
+    1023,
+    1023.98,
+    1023.69,
+    1024.0,
+    210490000000000.0
+   ],
+   [
+    "D4",
+    143.0,
+    1023,
+    1023.98,
+    1023.71,
+    1024.0,
+    212602000000000.0
+   ],
+   [
+    "D4",
+    144.0,
+    1023,
+    1023.98,
+    1023.72,
+    1024.0,
+    214536000000000.0
+   ],
+   [
+    "D4",
+    145.0,
+    1023,
+    1023.98,
+    1023.73,
+    1024.0,
+    216514000000000.0
+   ],
+   [
+    "D4",
+    146.0,
+    1023,
+    1023.99,
+    1023.75,
+    1024.0,
+    218701000000000.0
+   ],
+   [
+    "D4",
+    147.0,
+    1023,
+    1023.99,
+    1023.76,
+    1024.0,
+    221013000000000.0
+   ],
+   [
+    "D4",
+    148.0,
+    1023,
+    1023.99,
+    1023.77,
+    1024.0,
+    223245000000000.0
+   ],
+   [
+    "D4",
+    149.0,
+    1023,
+    1023.99,
+    1023.79,
+    1024.0,
+    225503000000000.0
+   ],
+   [
+    "D4",
+    150.0,
+    1023,
+    1023.99,
+    1023.8,
+    1024.0,
+    227680000000000.0
+   ],
+   [
+    "D4",
+    150.725,
+    1024,
+    1023.99,
+    1023.8,
+    1024.0,
+    228688000000000.0
+   ],
+   [
+    "D5",
+    0.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D5",
+    1.0,
+    0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    "D5",
+    2.0,
+    2,
+    1.58315,
+    0.0,
+    4.04734,
+    27216400000.0
+   ],
+   [
+    "D5",
+    3.0,
+    12,
+    16.0595,
+    8.26804,
+    23.851,
+    278098000000.0
+   ],
+   [
+    "D5",
+    4.0,
+    29,
+    36.7262,
+    25.0675,
+    48.385,
+    642709000000.0
+   ],
+   [
+    "D5",
+    5.0,
+    62,
+    63.7826,
+    48.6343,
+    78.9308,
+    1132000000000.0
+   ],
+   [
+    "D5",
+    6.0,
+    100,
+    106.918,
+    87.7597,
+    126.077,
+    1941960000000.0
+   ],
+   [
+    "D5",
+    7.0,
+    154,
+    155.302,
+    132.84,
+    177.764,
+    2898060000000.0
+   ],
+   [
+    "D5",
+    8.0,
+    204,
+    202.99,
+    178.037,
+    227.943,
+    3895170000000.0
+   ],
+   [
+    "D5",
+    9.0,
+    253,
+    250.518,
+    223.624,
+    277.412,
+    4949590000000.0
+   ],
+   [
+    "D5",
+    10.0,
+    304,
+    300.758,
+    272.278,
+    329.238,
+    6138630000000.0
+   ],
+   [
+    "D5",
+    11.0,
+    361,
+    357.552,
+    327.76,
+    387.344,
+    7588840000000.0
+   ],
+   [
+    "D5",
+    12.0,
+    407,
+    415.173,
+    384.507,
+    445.84,
+    9195280000000.0
+   ],
+   [
+    "D5",
+    13.0,
+    453,
+    467.948,
+    436.849,
+    499.046,
+    10809100000000.0
+   ],
+   [
+    "D5",
+    14.0,
+    504,
+    515.868,
+    484.668,
+    547.068,
+    12416200000000.0
+   ],
+   [
+    "D5",
+    15.0,
+    552,
+    559.579,
+    528.525,
+    590.632,
+    14023300000000.0
+   ],
+   [
+    "D5",
+    16.0,
+    602,
+    599.457,
+    568.736,
+    630.177,
+    15630400000000.0
+   ],
+   [
+    "D5",
+    17.0,
+    634,
+    635.844,
+    605.6,
+    666.088,
+    17237500000000.0
+   ],
+   [
+    "D5",
+    18.0,
+    663,
+    669.052,
+    639.392,
+    698.712,
+    18844600000000.0
+   ],
+   [
+    "D5",
+    19.0,
+    695,
+    699.437,
+    670.444,
+    728.431,
+    20455800000000.0
+   ],
+   [
+    "D5",
+    20.0,
+    722,
+    727.508,
+    699.25,
+    755.765,
+    22087500000000.0
+   ],
+   [
+    "D5",
+    21.0,
+    749,
+    753.743,
+    726.286,
+    781.201,
+    23762000000000.0
+   ],
+   [
+    "D5",
+    22.0,
+    769,
+    777.612,
+    750.985,
+    804.239,
+    25436500000000.0
+   ],
+   [
+    "D5",
+    23.0,
+    788,
+    798.811,
+    773.012,
+    824.61,
+    27069000000000.0
+   ],
+   [
+    "D5",
+    24.0,
+    808,
+    818.117,
+    793.153,
+    843.081,
+    28698500000000.0
+   ],
+   [
+    "D5",
+    25.0,
+    832,
+    835.735,
+    811.607,
+    859.863,
+    30328000000000.0
+   ],
+   [
+    "D5",
+    26.0,
+    840,
+    851.837,
+    828.542,
+    875.132,
+    31959700000000.0
+   ],
+   [
+    "D5",
+    27.0,
+    854,
+    866.902,
+    844.453,
+    889.352,
+    33634200000000.0
+   ],
+   [
+    "D5",
+    28.0,
+    862,
+    879.967,
+    858.309,
+    901.626,
+    35225000000000.0
+   ],
+   [
+    "D5",
+    29.0,
+    872,
+    892.229,
+    871.367,
+    913.091,
+    36858200000000.0
+   ],
+   [
+    "D5",
+    30.0,
+    885,
+    903.33,
+    883.24,
+    923.42,
+    38476800000000.0
+   ],
+   [
+    "D5",
+    31.0,
+    893,
+    913.508,
+    894.174,
+    932.842,
+    40100400000000.0
+   ],
+   [
+    "D5",
+    32.0,
+    900,
+    922.518,
+    903.895,
+    941.14,
+    41670600000000.0
+   ],
+   [
+    "D5",
+    33.0,
+    909,
+    931.058,
+    913.151,
+    948.964,
+    43296300000000.0
+   ],
+   [
+    "D5",
+    34.0,
+    920,
+    938.855,
+    921.642,
+    956.068,
+    44919900000000.0
+   ],
+   [
+    "D5",
+    35.0,
+    927,
+    945.761,
+    929.197,
+    962.324,
+    46490000000000.0
+   ],
+   [
+    "D5",
+    36.0,
+    936,
+    952.028,
+    936.087,
+    967.969,
+    48042900000000.0
+   ],
+   [
+    "D5",
+    37.0,
+    941,
+    957.773,
+    942.432,
+    973.113,
+    49592500000000.0
+   ],
+   [
+    "D5",
+    38.0,
+    947,
+    962.906,
+    948.131,
+    977.681,
+    51098300000000.0
+   ],
+   [
+    "D5",
+    39.0,
+    949,
+    967.709,
+    953.488,
+    981.929,
+    52628800000000.0
+   ],
+   [
+    "D5",
+    40.0,
+    953,
+    972.029,
+    958.333,
+    985.725,
+    54124300000000.0
+   ],
+   [
+    "D5",
+    41.0,
+    959,
+    976.084,
+    962.903,
+    989.264,
+    55648100000000.0
+   ],
+   [
+    "D5",
+    42.0,
+    965,
+    979.819,
+    967.136,
+    992.502,
+    57173300000000.0
+   ],
+   [
+    "D5",
+    43.0,
+    969,
+    983.15,
+    970.932,
+    995.368,
+    58648700000000.0
+   ],
+   [
+    "D5",
+    44.0,
+    973,
+    986.242,
+    974.476,
+    998.009,
+    60132800000000.0
+   ],
+   [
+    "D5",
+    45.0,
+    976,
+    989.188,
+    977.871,
+    1000.5,
+    61666800000000.0
+   ],
+   [
+    "D5",
+    46.0,
+    980,
+    992.091,
+    981.238,
+    1002.94,
+    63314200000000.0
+   ],
+   [
+    "D5",
+    47.0,
+    982,
+    994.847,
+    984.457,
+    1005.24,
+    65026200000000.0
+   ],
+   [
+    "D5",
+    48.0,
+    984,
+    997.367,
+    987.422,
+    1007.31,
+    66742900000000.0
+   ],
+   [
+    "D5",
+    49.0,
+    985,
+    999.567,
+    990.03,
+    1009.1,
+    68382900000000.0
+   ],
+   [
+    "D5",
+    50.0,
+    988,
+    1001.57,
+    992.422,
+    1010.72,
+    70013500000000.0
+   ],
+   [
+    "D5",
+    51.0,
+    989,
+    1003.39,
+    994.606,
+    1012.17,
+    71624900000000.0
+   ],
+   [
+    "D5",
+    52.0,
+    991,
+    1005.05,
+    996.619,
+    1013.47,
+    73230200000000.0
+   ],
+   [
+    "D5",
+    53.0,
+    994,
+    1006.64,
+    998.571,
+    1014.71,
+    74916500000000.0
+   ],
+   [
+    "D5",
+    54.0,
+    999,
+    1008.09,
+    1000.35,
+    1015.82,
+    76584400000000.0
+   ],
+   [
+    "D5",
+    55.0,
+    1000,
+    1009.39,
+    1001.98,
+    1016.81,
+    78229200000000.0
+   ],
+   [
+    "D5",
+    56.0,
+    1002,
+    1010.62,
+    1003.52,
+    1017.72,
+    79920700000000.0
+   ],
+   [
+    "D5",
+    57.0,
+    1007,
+    1011.75,
+    1004.94,
+    1018.55,
+    81615900000000.0
+   ],
+   [
+    "D5",
+    58.0,
+    1007,
+    1012.79,
+    1006.28,
+    1019.3,
+    83337200000000.0
+   ],
+   [
+    "D5",
+    59.0,
+    1008,
+    1013.76,
+    1007.53,
+    1019.99,
+    85088800000000.0
+   ],
+   [
+    "D5",
+    60.0,
+    1009,
+    1014.6,
+    1008.64,
+    1020.57,
+    86758500000000.0
+   ],
+   [
+    "D5",
+    61.0,
+    1011,
+    1015.4,
+    1009.69,
+    1021.11,
+    88473500000000.0
+   ],
+   [
+    "D5",
+    62.0,
+    1012,
+    1016.11,
+    1010.64,
+    1021.58,
+    90150400000000.0
+   ],
+   [
+    "D5",
+    63.0,
+    1013,
+    1016.76,
+    1011.52,
+    1022.01,
+    91840600000000.0
+   ],
+   [
+    "D5",
+    64.0,
+    1015,
+    1017.36,
+    1012.33,
+    1022.38,
+    93509800000000.0
+   ],
+   [
+    "D5",
+    65.0,
+    1017,
+    1017.9,
+    1013.08,
+    1022.72,
+    95178300000000.0
+   ],
+   [
+    "D5",
+    66.0,
+    1017,
+    1018.4,
+    1013.78,
+    1023.02,
+    96845400000000.0
+   ],
+   [
+    "D5",
+    67.0,
+    1017,
+    1018.85,
+    1014.42,
+    1023.28,
+    98500400000000.0
+   ],
+   [
+    "D5",
+    68.0,
+    1017,
+    1019.27,
+    1015.02,
+    1023.51,
+    100145000000000.0
+   ],
+   [
+    "D5",
+    69.0,
+    1019,
+    1019.65,
+    1015.58,
+    1023.73,
+    101825000000000.0
+   ],
+   [
+    "D5",
+    70.0,
+    1019,
+    1020.01,
+    1016.1,
+    1023.91,
+    103492000000000.0
+   ],
+   [
+    "D5",
+    71.0,
+    1019,
+    1020.33,
+    1016.58,
+    1024.0,
+    105151000000000.0
+   ],
+   [
+    "D5",
+    72.0,
+    1020,
+    1020.62,
+    1017.02,
+    1024.0,
+    106782000000000.0
+   ],
+   [
+    "D5",
+    73.0,
+    1022,
+    1020.88,
+    1017.43,
+    1024.0,
+    108397000000000.0
+   ],
+   [
+    "D5",
+    74.0,
+    1022,
+    1021.12,
+    1017.81,
+    1024.0,
+    109981000000000.0
+   ],
+   [
+    "D5",
+    75.0,
+    1022,
+    1021.32,
+    1018.13,
+    1024.0,
+    111426000000000.0
+   ],
+   [
+    "D5",
+    76.0,
+    1022,
+    1021.52,
+    1018.44,
+    1024.0,
+    112931000000000.0
+   ],
+   [
+    "D5",
+    77.0,
+    1022,
+    1021.71,
+    1018.74,
+    1024.0,
+    114495000000000.0
+   ],
+   [
+    "D5",
+    78.0,
+    1022,
+    1021.88,
+    1019.03,
+    1024.0,
+    116050000000000.0
+   ],
+   [
+    "D5",
+    79.0,
+    1022,
+    1022.04,
+    1019.3,
+    1024.0,
+    117602000000000.0
+   ],
+   [
+    "D5",
+    80.0,
+    1022,
+    1022.19,
+    1019.56,
+    1024.0,
+    119241000000000.0
+   ],
+   [
+    "D5",
+    81.0,
+    1022,
+    1022.34,
+    1019.83,
+    1024.0,
+    120998000000000.0
+   ],
+   [
+    "D5",
+    82.0,
+    1022,
+    1022.48,
+    1020.07,
+    1024.0,
+    122767000000000.0
+   ],
+   [
+    "D5",
+    83.0,
+    1022,
+    1022.6,
+    1020.29,
+    1024.0,
+    124432000000000.0
+   ],
+   [
+    "D5",
+    84.0,
+    1022,
+    1022.72,
+    1020.5,
+    1024.0,
+    126130000000000.0
+   ],
+   [
+    "D5",
+    85.0,
+    1022,
+    1022.83,
+    1020.71,
+    1024.0,
+    127911000000000.0
+   ],
+   [
+    "D5",
+    86.0,
+    1022,
+    1022.92,
+    1020.89,
+    1024.0,
+    129672000000000.0
+   ],
+   [
+    "D5",
+    87.0,
+    1022,
+    1023.01,
+    1021.07,
+    1024.0,
+    131389000000000.0
+   ],
+   [
+    "D5",
+    88.0,
+    1022,
+    1023.09,
+    1021.22,
+    1024.0,
+    133022000000000.0
+   ],
+   [
+    "D5",
+    89.0,
+    1022,
+    1023.16,
+    1021.37,
+    1024.0,
+    134766000000000.0
+   ],
+   [
+    "D5",
+    90.0,
+    1022,
+    1023.24,
+    1021.52,
+    1024.0,
+    136569000000000.0
+   ],
+   [
+    "D5",
+    91.0,
+    1022,
+    1023.3,
+    1021.66,
+    1024.0,
+    138316000000000.0
+   ],
+   [
+    "D5",
+    92.0,
+    1022,
+    1023.36,
+    1021.78,
+    1024.0,
+    140054000000000.0
+   ],
+   [
+    "D5",
+    93.0,
+    1022,
+    1023.41,
+    1021.9,
+    1024.0,
+    141821000000000.0
+   ],
+   [
+    "D5",
+    94.0,
+    1022,
+    1023.46,
+    1022.02,
+    1024.0,
+    143614000000000.0
+   ],
+   [
+    "D5",
+    95.0,
+    1022,
+    1023.51,
+    1022.13,
+    1024.0,
+    145426000000000.0
+   ],
+   [
+    "D5",
+    96.0,
+    1022,
+    1023.55,
+    1022.23,
+    1024.0,
+    147238000000000.0
+   ],
+   [
+    "D5",
+    97.0,
+    1022,
+    1023.59,
+    1022.32,
+    1024.0,
+    149050000000000.0
+   ],
+   [
+    "D5",
+    98.0,
+    1022,
+    1023.62,
+    1022.41,
+    1024.0,
+    150832000000000.0
+   ],
+   [
+    "D5",
+    99.0,
+    1022,
+    1023.65,
+    1022.49,
+    1024.0,
+    152470000000000.0
+   ],
+   [
+    "D5",
+    100.0,
+    1022,
+    1023.68,
+    1022.57,
+    1024.0,
+    154222000000000.0
+   ],
+   [
+    "D5",
+    101.0,
+    1022,
+    1023.7,
+    1022.64,
+    1024.0,
+    155958000000000.0
+   ],
+   [
+    "D5",
+    102.0,
+    1022,
+    1023.73,
+    1022.71,
+    1024.0,
+    157707000000000.0
+   ],
+   [
+    "D5",
+    103.0,
+    1022,
+    1023.75,
+    1022.77,
+    1024.0,
+    159500000000000.0
+   ],
+   [
+    "D5",
+    104.0,
+    1022,
+    1023.77,
+    1022.84,
+    1024.0,
+    161300000000000.0
+   ],
+   [
+    "D5",
+    105.0,
+    1022,
+    1023.79,
+    1022.9,
+    1024.0,
+    163103000000000.0
+   ],
+   [
+    "D5",
+    106.0,
+    1022,
+    1023.81,
+    1022.95,
+    1024.0,
+    164934000000000.0
+   ],
+   [
+    "D5",
+    107.0,
+    1022,
+    1023.83,
+    1023.01,
+    1024.0,
+    166790000000000.0
+   ],
+   [
+    "D5",
+    108.0,
+    1022,
+    1023.84,
+    1023.06,
+    1024.0,
+    168627000000000.0
+   ],
+   [
+    "D5",
+    109.0,
+    1022,
+    1023.85,
+    1023.1,
+    1024.0,
+    170419000000000.0
+   ],
+   [
+    "D5",
+    110.0,
+    1022,
+    1023.87,
+    1023.14,
+    1024.0,
+    172155000000000.0
+   ],
+   [
+    "D5",
+    111.0,
+    1022,
+    1023.88,
+    1023.19,
+    1024.0,
+    173974000000000.0
+   ],
+   [
+    "D5",
+    112.0,
+    1022,
+    1023.89,
+    1023.23,
+    1024.0,
+    175799000000000.0
+   ],
+   [
+    "D5",
+    113.0,
+    1022,
+    1023.9,
+    1023.26,
+    1024.0,
+    177494000000000.0
+   ],
+   [
+    "D5",
+    114.0,
+    1022,
+    1023.9,
+    1023.3,
+    1024.0,
+    179152000000000.0
+   ],
+   [
+    "D5",
+    115.0,
+    1022,
+    1023.91,
+    1023.33,
+    1024.0,
+    180938000000000.0
+   ],
+   [
+    "D5",
+    116.0,
+    1022,
+    1023.92,
+    1023.36,
+    1024.0,
+    182738000000000.0
+   ],
+   [
+    "D5",
+    117.0,
+    1022,
+    1023.93,
+    1023.39,
+    1024.0,
+    184621000000000.0
+   ],
+   [
+    "D5",
+    118.0,
+    1022,
+    1023.93,
+    1023.42,
+    1024.0,
+    186470000000000.0
+   ],
+   [
+    "D5",
+    119.0,
+    1022,
+    1023.94,
+    1023.45,
+    1024.0,
+    188320000000000.0
+   ],
+   [
+    "D5",
+    120.0,
+    1022,
+    1023.94,
+    1023.47,
+    1024.0,
+    190082000000000.0
+   ],
+   [
+    "D5",
+    121.0,
+    1022,
+    1023.95,
+    1023.5,
+    1024.0,
+    191747000000000.0
+   ],
+   [
+    "D5",
+    122.0,
+    1022,
+    1023.95,
+    1023.52,
+    1024.0,
+    193450000000000.0
+   ],
+   [
+    "D5",
+    123.0,
+    1022,
+    1023.95,
+    1023.54,
+    1024.0,
+    195094000000000.0
+   ],
+   [
+    "D5",
+    124.0,
+    1023,
+    1023.96,
+    1023.56,
+    1024.0,
+    196935000000000.0
+   ],
+   [
+    "D5",
+    125.0,
+    1023,
+    1023.96,
+    1023.58,
+    1024.0,
+    198775000000000.0
+   ],
+   [
+    "D5",
+    126.0,
+    1023,
+    1023.97,
+    1023.6,
+    1024.0,
+    200548000000000.0
+   ],
+   [
+    "D5",
+    127.0,
+    1023,
+    1023.97,
+    1023.62,
+    1024.0,
+    202169000000000.0
+   ],
+   [
+    "D5",
+    128.0,
+    1023,
+    1023.97,
+    1023.63,
+    1024.0,
+    203748000000000.0
+   ],
+   [
+    "D5",
+    129.0,
+    1023,
+    1023.97,
+    1023.65,
+    1024.0,
+    205372000000000.0
+   ],
+   [
+    "D5",
+    130.0,
+    1023,
+    1023.97,
+    1023.66,
+    1024.0,
+    207064000000000.0
+   ],
+   [
+    "D5",
+    131.0,
+    1023,
+    1023.98,
+    1023.68,
+    1024.0,
+    208836000000000.0
+   ],
+   [
+    "D5",
+    132.0,
+    1023,
+    1023.98,
+    1023.69,
+    1024.0,
+    210741000000000.0
+   ],
+   [
+    "D5",
+    133.0,
+    1023,
+    1023.98,
+    1023.71,
+    1024.0,
+    212716000000000.0
+   ],
+   [
+    "D5",
+    134.0,
+    1023,
+    1023.98,
+    1023.72,
+    1024.0,
+    214681000000000.0
+   ],
+   [
+    "D5",
+    135.0,
+    1023,
+    1023.98,
+    1023.73,
+    1024.0,
+    216524000000000.0
+   ],
+   [
+    "D5",
+    136.0,
+    1023,
+    1023.99,
+    1023.75,
+    1024.0,
+    218496000000000.0
+   ],
+   [
+    "D5",
+    137.0,
+    1023,
+    1023.99,
+    1023.76,
+    1024.0,
+    220515000000000.0
+   ],
+   [
+    "D5",
+    138.0,
+    1023,
+    1023.99,
+    1023.77,
+    1024.0,
+    222496000000000.0
+   ],
+   [
+    "D5",
+    139.0,
+    1023,
+    1023.99,
+    1023.78,
+    1024.0,
+    224464000000000.0
+   ],
+   [
+    "D5",
+    140.0,
+    1023,
+    1023.99,
+    1023.79,
+    1024.0,
+    226389000000000.0
+   ],
+   [
+    "D5",
+    141.0,
+    1023,
+    1023.99,
+    1023.8,
+    1024.0,
+    228353000000000.0
+   ],
+   [
+    "D5",
+    142.0,
+    1023,
+    1023.99,
+    1023.81,
+    1024.0,
+    230332000000000.0
+   ],
+   [
+    "D5",
+    143.0,
+    1023,
+    1023.99,
+    1023.82,
+    1024.0,
+    232273000000000.0
+   ],
+   [
+    "D5",
+    144.0,
+    1023,
+    1023.99,
+    1023.83,
+    1024.0,
+    234219000000000.0
+   ],
+   [
+    "D5",
+    145.0,
+    1023,
+    1023.99,
+    1023.84,
+    1024.0,
+    236142000000000.0
+   ],
+   [
+    "D5",
+    146.0,
+    1023,
+    1023.99,
+    1023.84,
+    1024.0,
+    238064000000000.0
+   ],
+   [
+    "D5",
+    147.0,
+    1023,
+    1023.99,
+    1023.85,
+    1024.0,
+    239815000000000.0
+   ],
+   [
+    "D5",
+    148.0,
+    1023,
+    1023.99,
+    1023.86,
+    1024.0,
+    241599000000000.0
+   ],
+   [
+    "D5",
+    148.292,
+    1024,
+    1023.99,
+    1023.86,
+    1024.0,
+    241743000000000.0
+   ]
+  ]
+ },
+ "p2_fleet_rate": {
+  "note": "Fleet try rate per minute of the goal clock (tries searched in the minute / 60 s), log2 tries/s, D2/D4/D5, whole minutes before the goal with a non-zero rate (the partial minute the goal fell in is left out). Searched tries include the estimate for attempts without a result. Source: facts/perf/data/fleet_per_minute.csv.",
+  "columns": [
+   "run",
+   "minute",
+   "log2_rate",
+   "rate_G",
+   "machines_searching"
+  ],
+  "rows": [
+   [
+    "D2",
+    3,
+    33.6505,
+    13.483,
+    19.11
+   ],
+   [
+    "D2",
+    4,
+    34.4641,
+    23.699,
+    33.67
+   ],
+   [
+    "D2",
+    5,
+    34.6375,
+    26.726,
+    38.0
+   ],
+   [
+    "D2",
+    6,
+    34.6462,
+    26.887,
+    38.23
+   ],
+   [
+    "D2",
+    7,
+    34.75,
+    28.893,
+    40.98
+   ],
+   [
+    "D2",
+    8,
+    34.789,
+    29.685,
+    42.05
+   ],
+   [
+    "D2",
+    9,
+    34.8428,
+    30.812,
+    43.61
+   ],
+   [
+    "D2",
+    10,
+    34.8559,
+    31.095,
+    44.0
+   ],
+   [
+    "D2",
+    11,
+    34.8559,
+    31.095,
+    44.0
+   ],
+   [
+    "D2",
+    12,
+    34.8321,
+    30.585,
+    43.28
+   ],
+   [
+    "D2",
+    13,
+    34.8228,
+    30.388,
+    43.0
+   ],
+   [
+    "D2",
+    14,
+    34.8228,
+    30.388,
+    43.0
+   ],
+   [
+    "D2",
+    15,
+    34.8228,
+    30.388,
+    43.0
+   ],
+   [
+    "D2",
+    16,
+    34.848,
+    30.923,
+    43.76
+   ],
+   [
+    "D2",
+    17,
+    34.8558,
+    31.091,
+    44.0
+   ],
+   [
+    "D2",
+    18,
+    34.8558,
+    31.091,
+    44.0
+   ],
+   [
+    "D2",
+    19,
+    34.8558,
+    31.091,
+    44.0
+   ],
+   [
+    "D2",
+    20,
+    34.8393,
+    30.739,
+    43.53
+   ],
+   [
+    "D2",
+    21,
+    34.8205,
+    30.341,
+    43.0
+   ],
+   [
+    "D2",
+    22,
+    34.8227,
+    30.387,
+    43.06
+   ],
+   [
+    "D2",
+    23,
+    34.8564,
+    31.105,
+    43.98
+   ],
+   [
+    "D2",
+    24,
+    34.9044,
+    32.156,
+    45.54
+   ],
+   [
+    "D2",
+    25,
+    34.9177,
+    32.454,
+    46.0
+   ],
+   [
+    "D2",
+    26,
+    34.8862,
+    31.753,
+    45.1
+   ],
+   [
+    "D2",
+    27,
+    34.8491,
+    30.948,
+    44.03
+   ],
+   [
+    "D2",
+    28,
+    34.772,
+    29.336,
+    41.82
+   ],
+   [
+    "D2",
+    29,
+    34.6901,
+    27.719,
+    39.45
+   ],
+   [
+    "D2",
+    30,
+    34.6394,
+    26.76,
+    38.01
+   ],
+   [
+    "D2",
+    31,
+    34.6762,
+    27.453,
+    38.81
+   ],
+   [
+    "D2",
+    32,
+    34.766,
+    29.215,
+    41.22
+   ],
+   [
+    "D2",
+    33,
+    34.7961,
+    29.831,
+    42.19
+   ],
+   [
+    "D2",
+    34,
+    34.8584,
+    31.149,
+    44.17
+   ],
+   [
+    "D2",
+    35,
+    34.8849,
+    31.725,
+    45.0
+   ],
+   [
+    "D2",
+    36,
+    34.9172,
+    32.442,
+    46.0
+   ],
+   [
+    "D2",
+    37,
+    34.9172,
+    32.442,
+    46.0
+   ],
+   [
+    "D2",
+    38,
+    34.9172,
+    32.442,
+    46.0
+   ],
+   [
+    "D2",
+    39,
+    34.9172,
+    32.442,
+    46.0
+   ],
+   [
+    "D2",
+    40,
+    34.9172,
+    32.442,
+    46.0
+   ],
+   [
+    "D2",
+    41,
+    34.9346,
+    32.837,
+    46.6
+   ],
+   [
+    "D2",
+    42,
+    34.9278,
+    32.683,
+    46.39
+   ],
+   [
+    "D2",
+    43,
+    34.9785,
+    33.851,
+    48.0
+   ],
+   [
+    "D2",
+    44,
+    34.9785,
+    33.851,
+    48.0
+   ],
+   [
+    "D2",
+    45,
+    34.9785,
+    33.851,
+    48.0
+   ],
+   [
+    "D2",
+    46,
+    34.9785,
+    33.851,
+    48.0
+   ],
+   [
+    "D2",
+    47,
+    34.9471,
+    33.122,
+    47.03
+   ],
+   [
+    "D2",
+    48,
+    34.9677,
+    33.6,
+    47.67
+   ],
+   [
+    "D2",
+    49,
+    34.9653,
+    33.544,
+    47.57
+   ],
+   [
+    "D2",
+    50,
+    34.9419,
+    33.004,
+    46.89
+   ],
+   [
+    "D2",
+    51,
+    34.9559,
+    33.324,
+    47.32
+   ],
+   [
+    "D2",
+    52,
+    34.9351,
+    32.848,
+    46.7
+   ],
+   [
+    "D2",
+    53,
+    34.9314,
+    32.764,
+    46.52
+   ],
+   [
+    "D2",
+    54,
+    34.8979,
+    32.011,
+    45.43
+   ],
+   [
+    "D2",
+    55,
+    34.8005,
+    29.922,
+    42.39
+   ],
+   [
+    "D2",
+    56,
+    34.8864,
+    31.758,
+    45.06
+   ],
+   [
+    "D2",
+    57,
+    34.8754,
+    31.518,
+    44.63
+   ],
+   [
+    "D2",
+    58,
+    34.8944,
+    31.934,
+    45.18
+   ],
+   [
+    "D2",
+    59,
+    34.8349,
+    30.645,
+    43.41
+   ],
+   [
+    "D2",
+    60,
+    34.7788,
+    29.475,
+    41.79
+   ],
+   [
+    "D2",
+    61,
+    34.8285,
+    30.508,
+    43.11
+   ],
+   [
+    "D2",
+    62,
+    34.8583,
+    31.145,
+    44.13
+   ],
+   [
+    "D2",
+    63,
+    34.8866,
+    31.762,
+    45.0
+   ],
+   [
+    "D2",
+    64,
+    34.908,
+    32.236,
+    45.74
+   ],
+   [
+    "D2",
+    65,
+    34.9451,
+    33.077,
+    46.95
+   ],
+   [
+    "D2",
+    66,
+    34.977,
+    33.817,
+    48.0
+   ],
+   [
+    "D2",
+    67,
+    34.9608,
+    33.438,
+    47.49
+   ],
+   [
+    "D2",
+    68,
+    34.9521,
+    33.238,
+    47.22
+   ],
+   [
+    "D2",
+    69,
+    34.9346,
+    32.837,
+    46.58
+   ],
+   [
+    "D2",
+    70,
+    34.9674,
+    33.592,
+    47.68
+   ],
+   [
+    "D2",
+    71,
+    34.977,
+    33.817,
+    48.0
+   ],
+   [
+    "D2",
+    72,
+    34.9444,
+    33.06,
+    47.0
+   ],
+   [
+    "D2",
+    73,
+    34.961,
+    33.443,
+    47.5
+   ],
+   [
+    "D2",
+    74,
+    34.9598,
+    33.416,
+    47.49
+   ],
+   [
+    "D2",
+    75,
+    34.9559,
+    33.324,
+    47.36
+   ],
+   [
+    "D2",
+    76,
+    34.9383,
+    32.922,
+    46.79
+   ],
+   [
+    "D2",
+    77,
+    34.9521,
+    33.237,
+    47.26
+   ],
+   [
+    "D4",
+    1,
+    26.633,
+    0.10408,
+    0.331
+   ],
+   [
+    "D4",
+    2,
+    31.5993,
+    3.2534,
+    9.815
+   ],
+   [
+    "D4",
+    3,
+    32.7533,
+    7.2399,
+    19.86
+   ],
+   [
+    "D4",
+    4,
+    33.0056,
+    8.6231,
+    22.0
+   ],
+   [
+    "D4",
+    5,
+    33.4203,
+    11.495,
+    27.93
+   ],
+   [
+    "D4",
+    6,
+    33.8715,
+    15.716,
+    36.67
+   ],
+   [
+    "D4",
+    7,
+    34.0097,
+    17.296,
+    39.22
+   ],
+   [
+    "D4",
+    8,
+    34.1177,
+    18.64,
+    42.22
+   ],
+   [
+    "D4",
+    9,
+    34.1733,
+    19.373,
+    43.64
+   ],
+   [
+    "D4",
+    10,
+    34.2069,
+    19.83,
+    44.17
+   ],
+   [
+    "D4",
+    11,
+    34.2776,
+    20.825,
+    45.0
+   ],
+   [
+    "D4",
+    12,
+    34.2776,
+    20.825,
+    45.0
+   ],
+   [
+    "D4",
+    13,
+    34.2736,
+    20.767,
+    44.82
+   ],
+   [
+    "D4",
+    14,
+    34.2555,
+    20.508,
+    44.0
+   ],
+   [
+    "D4",
+    15,
+    34.2923,
+    21.039,
+    44.47
+   ],
+   [
+    "D4",
+    16,
+    34.3177,
+    21.411,
+    44.24
+   ],
+   [
+    "D4",
+    17,
+    34.324,
+    21.505,
+    44.53
+   ],
+   [
+    "D4",
+    18,
+    34.2962,
+    21.096,
+    45.26
+   ],
+   [
+    "D4",
+    19,
+    34.2911,
+    21.021,
+    45.03
+   ],
+   [
+    "D4",
+    20,
+    34.3263,
+    21.54,
+    44.67
+   ],
+   [
+    "D4",
+    21,
+    34.333,
+    21.641,
+    45.0
+   ],
+   [
+    "D4",
+    22,
+    34.3384,
+    21.721,
+    45.37
+   ],
+   [
+    "D4",
+    23,
+    34.3293,
+    21.585,
+    45.0
+   ],
+   [
+    "D4",
+    24,
+    34.3348,
+    21.667,
+    45.25
+   ],
+   [
+    "D4",
+    25,
+    34.3342,
+    21.658,
+    45.68
+   ],
+   [
+    "D4",
+    26,
+    34.2615,
+    20.594,
+    44.81
+   ],
+   [
+    "D4",
+    27,
+    34.3247,
+    21.516,
+    45.67
+   ],
+   [
+    "D4",
+    28,
+    34.3295,
+    21.587,
+    45.6
+   ],
+   [
+    "D4",
+    29,
+    34.3362,
+    21.689,
+    45.7
+   ],
+   [
+    "D4",
+    30,
+    34.3207,
+    21.456,
+    45.4
+   ],
+   [
+    "D4",
+    31,
+    34.2178,
+    19.98,
+    43.26
+   ],
+   [
+    "D4",
+    32,
+    34.2058,
+    19.813,
+    42.78
+   ],
+   [
+    "D4",
+    33,
+    34.347,
+    21.851,
+    45.82
+   ],
+   [
+    "D4",
+    34,
+    34.2878,
+    20.972,
+    45.21
+   ],
+   [
+    "D4",
+    35,
+    34.3372,
+    21.703,
+    45.5
+   ],
+   [
+    "D4",
+    36,
+    34.3301,
+    21.597,
+    45.32
+   ],
+   [
+    "D4",
+    37,
+    34.3003,
+    21.155,
+    44.26
+   ],
+   [
+    "D4",
+    38,
+    34.3316,
+    21.62,
+    45.0
+   ],
+   [
+    "D4",
+    39,
+    34.3474,
+    21.858,
+    45.73
+   ],
+   [
+    "D4",
+    40,
+    34.3533,
+    21.947,
+    46.0
+   ],
+   [
+    "D4",
+    41,
+    34.3533,
+    21.947,
+    46.0
+   ],
+   [
+    "D4",
+    42,
+    34.319,
+    21.431,
+    45.57
+   ],
+   [
+    "D4",
+    43,
+    34.3152,
+    21.375,
+    46.13
+   ],
+   [
+    "D4",
+    44,
+    34.373,
+    22.248,
+    47.0
+   ],
+   [
+    "D4",
+    45,
+    34.373,
+    22.248,
+    47.0
+   ],
+   [
+    "D4",
+    46,
+    34.373,
+    22.248,
+    47.0
+   ],
+   [
+    "D4",
+    47,
+    34.373,
+    22.248,
+    47.0
+   ],
+   [
+    "D4",
+    48,
+    34.3383,
+    21.719,
+    46.5
+   ],
+   [
+    "D4",
+    49,
+    34.2875,
+    20.968,
+    45.28
+   ],
+   [
+    "D4",
+    50,
+    34.2755,
+    20.794,
+    44.86
+   ],
+   [
+    "D4",
+    51,
+    34.328,
+    21.565,
+    45.44
+   ],
+   [
+    "D4",
+    52,
+    34.3661,
+    22.143,
+    45.84
+   ],
+   [
+    "D4",
+    53,
+    34.3934,
+    22.566,
+    46.56
+   ],
+   [
+    "D4",
+    54,
+    34.3571,
+    22.005,
+    45.33
+   ],
+   [
+    "D4",
+    55,
+    34.3757,
+    22.291,
+    45.76
+   ],
+   [
+    "D4",
+    56,
+    34.3701,
+    22.204,
+    45.64
+   ],
+   [
+    "D4",
+    57,
+    34.3933,
+    22.564,
+    45.61
+   ],
+   [
+    "D4",
+    58,
+    34.2838,
+    20.915,
+    41.47
+   ],
+   [
+    "D4",
+    59,
+    34.2571,
+    20.531,
+    42.97
+   ],
+   [
+    "D4",
+    60,
+    34.2948,
+    21.075,
+    40.66
+   ],
+   [
+    "D4",
+    61,
+    34.2709,
+    20.729,
+    39.7
+   ],
+   [
+    "D4",
+    62,
+    34.2837,
+    20.913,
+    40.12
+   ],
+   [
+    "D4",
+    63,
+    34.3928,
+    22.557,
+    42.17
+   ],
+   [
+    "D4",
+    64,
+    34.5376,
+    24.938,
+    45.08
+   ],
+   [
+    "D4",
+    65,
+    34.5323,
+    24.846,
+    44.75
+   ],
+   [
+    "D4",
+    66,
+    34.5134,
+    24.523,
+    44.0
+   ],
+   [
+    "D4",
+    67,
+    34.6005,
+    26.048,
+    45.67
+   ],
+   [
+    "D4",
+    68,
+    34.6117,
+    26.253,
+    46.0
+   ],
+   [
+    "D4",
+    69,
+    34.6318,
+    26.621,
+    46.57
+   ],
+   [
+    "D4",
+    70,
+    34.6292,
+    26.572,
+    46.0
+   ],
+   [
+    "D4",
+    71,
+    34.6319,
+    26.622,
+    46.04
+   ],
+   [
+    "D4",
+    72,
+    34.6427,
+    26.821,
+    46.22
+   ],
+   [
+    "D4",
+    73,
+    34.5739,
+    25.573,
+    44.85
+   ],
+   [
+    "D4",
+    74,
+    34.542,
+    25.014,
+    44.24
+   ],
+   [
+    "D4",
+    75,
+    34.5581,
+    25.294,
+    44.23
+   ],
+   [
+    "D4",
+    76,
+    34.5409,
+    24.995,
+    44.35
+   ],
+   [
+    "D4",
+    77,
+    34.5702,
+    25.507,
+    43.81
+   ],
+   [
+    "D4",
+    78,
+    34.5863,
+    25.794,
+    44.2
+   ],
+   [
+    "D4",
+    79,
+    34.4896,
+    24.121,
+    43.19
+   ],
+   [
+    "D4",
+    80,
+    34.5401,
+    24.981,
+    43.72
+   ],
+   [
+    "D4",
+    81,
+    34.55,
+    25.153,
+    42.95
+   ],
+   [
+    "D4",
+    82,
+    34.5205,
+    24.644,
+    41.65
+   ],
+   [
+    "D4",
+    83,
+    34.6115,
+    26.248,
+    44.45
+   ],
+   [
+    "D4",
+    84,
+    34.6364,
+    26.705,
+    44.77
+   ],
+   [
+    "D4",
+    85,
+    34.6273,
+    26.537,
+    44.51
+   ],
+   [
+    "D4",
+    86,
+    34.6255,
+    26.504,
+    44.54
+   ],
+   [
+    "D4",
+    87,
+    34.6102,
+    26.224,
+    44.09
+   ],
+   [
+    "D4",
+    88,
+    34.6501,
+    26.959,
+    44.87
+   ],
+   [
+    "D4",
+    89,
+    34.601,
+    26.058,
+    44.18
+   ],
+   [
+    "D4",
+    90,
+    34.7236,
+    28.368,
+    45.44
+   ],
+   [
+    "D4",
+    91,
+    34.7688,
+    29.272,
+    46.55
+   ],
+   [
+    "D4",
+    92,
+    34.7888,
+    29.68,
+    46.98
+   ],
+   [
+    "D4",
+    93,
+    34.7509,
+    28.911,
+    46.16
+   ],
+   [
+    "D4",
+    94,
+    34.8023,
+    29.96,
+    47.64
+   ],
+   [
+    "D4",
+    95,
+    34.808,
+    30.079,
+    46.82
+   ],
+   [
+    "D4",
+    96,
+    34.7523,
+    28.939,
+    45.63
+   ],
+   [
+    "D4",
+    97,
+    34.6277,
+    26.545,
+    43.08
+   ],
+   [
+    "D4",
+    98,
+    34.7456,
+    28.805,
+    45.05
+   ],
+   [
+    "D4",
+    99,
+    34.7731,
+    29.359,
+    45.65
+   ],
+   [
+    "D4",
+    100,
+    34.7767,
+    29.432,
+    45.6
+   ],
+   [
+    "D4",
+    101,
+    34.7029,
+    27.964,
+    43.51
+   ],
+   [
+    "D4",
+    102,
+    34.7217,
+    28.332,
+    44.84
+   ],
+   [
+    "D4",
+    103,
+    34.7939,
+    29.786,
+    46.2
+   ],
+   [
+    "D4",
+    104,
+    34.7645,
+    29.185,
+    45.02
+   ],
+   [
+    "D4",
+    105,
+    34.7395,
+    28.683,
+    44.5
+   ],
+   [
+    "D4",
+    106,
+    34.8041,
+    29.996,
+    45.73
+   ],
+   [
+    "D4",
+    107,
+    34.7421,
+    28.735,
+    43.83
+   ],
+   [
+    "D4",
+    108,
+    34.6929,
+    27.771,
+    43.06
+   ],
+   [
+    "D4",
+    109,
+    34.7919,
+    29.743,
+    45.0
+   ],
+   [
+    "D4",
+    110,
+    34.7995,
+    29.902,
+    44.87
+   ],
+   [
+    "D4",
+    111,
+    34.7522,
+    28.937,
+    43.47
+   ],
+   [
+    "D4",
+    112,
+    34.7751,
+    29.4,
+    43.93
+   ],
+   [
+    "D4",
+    113,
+    34.8083,
+    30.084,
+    45.25
+   ],
+   [
+    "D4",
+    114,
+    34.6889,
+    27.696,
+    42.67
+   ],
+   [
+    "D4",
+    115,
+    34.8024,
+    29.961,
+    44.38
+   ],
+   [
+    "D4",
+    116,
+    34.7812,
+    29.524,
+    44.0
+   ],
+   [
+    "D4",
+    117,
+    34.7544,
+    28.981,
+    42.84
+   ],
+   [
+    "D4",
+    118,
+    34.7582,
+    29.057,
+    42.16
+   ],
+   [
+    "D4",
+    119,
+    34.8217,
+    30.364,
+    43.17
+   ],
+   [
+    "D4",
+    120,
+    34.8173,
+    30.273,
+    43.15
+   ],
+   [
+    "D4",
+    121,
+    34.7292,
+    28.479,
+    42.39
+   ],
+   [
+    "D4",
+    122,
+    34.7873,
+    29.649,
+    44.45
+   ],
+   [
+    "D4",
+    123,
+    34.8577,
+    31.133,
+    45.66
+   ],
+   [
+    "D4",
+    124,
+    34.882,
+    31.66,
+    46.0
+   ],
+   [
+    "D4",
+    125,
+    34.882,
+    31.66,
+    46.0
+   ],
+   [
+    "D4",
+    126,
+    34.8188,
+    30.303,
+    44.81
+   ],
+   [
+    "D4",
+    127,
+    34.7538,
+    28.968,
+    43.05
+   ],
+   [
+    "D4",
+    128,
+    34.8097,
+    30.113,
+    44.92
+   ],
+   [
+    "D4",
+    129,
+    34.885,
+    31.726,
+    45.24
+   ],
+   [
+    "D4",
+    130,
+    34.8524,
+    31.019,
+    44.05
+   ],
+   [
+    "D4",
+    131,
+    34.901,
+    32.08,
+    45.13
+   ],
+   [
+    "D4",
+    132,
+    34.9517,
+    33.228,
+    45.46
+   ],
+   [
+    "D4",
+    133,
+    34.9231,
+    32.576,
+    44.28
+   ],
+   [
+    "D4",
+    134,
+    34.9334,
+    32.809,
+    44.71
+   ],
+   [
+    "D4",
+    135,
+    35.0204,
+    34.85,
+    46.91
+   ],
+   [
+    "D4",
+    136,
+    35.0186,
+    34.805,
+    46.57
+   ],
+   [
+    "D4",
+    137,
+    35.0466,
+    35.487,
+    46.5
+   ],
+   [
+    "D4",
+    138,
+    34.9647,
+    33.528,
+    44.82
+   ],
+   [
+    "D4",
+    139,
+    35.009,
+    34.575,
+    45.42
+   ],
+   [
+    "D4",
+    140,
+    35.0263,
+    34.991,
+    45.46
+   ],
+   [
+    "D4",
+    141,
+    34.9089,
+    32.256,
+    42.11
+   ],
+   [
+    "D4",
+    142,
+    35.0348,
+    35.199,
+    43.91
+   ],
+   [
+    "D4",
+    143,
+    34.9072,
+    32.218,
+    41.22
+   ],
+   [
+    "D4",
+    144,
+    34.9407,
+    32.977,
+    41.62
+   ],
+   [
+    "D4",
+    145,
+    35.0853,
+    36.451,
+    44.92
+   ],
+   [
+    "D4",
+    146,
+    35.1651,
+    38.526,
+    47.77
+   ],
+   [
+    "D4",
+    147,
+    35.1144,
+    37.196,
+    46.74
+   ],
+   [
+    "D4",
+    148,
+    35.1318,
+    37.646,
+    47.11
+   ],
+   [
+    "D4",
+    149,
+    35.078,
+    36.269,
+    45.68
+   ],
+   [
+    "D5",
+    1,
+    28.7569,
+    0.45361,
+    0.6955
+   ],
+   [
+    "D5",
+    2,
+    31.9613,
+    4.1814,
+    7.274
+   ],
+   [
+    "D5",
+    3,
+    32.5007,
+    6.0769,
+    10.68
+   ],
+   [
+    "D5",
+    4,
+    32.925,
+    8.1549,
+    13.62
+   ],
+   [
+    "D5",
+    5,
+    33.6522,
+    13.499,
+    21.62
+   ],
+   [
+    "D5",
+    6,
+    33.8915,
+    15.935,
+    25.65
+   ],
+   [
+    "D5",
+    7,
+    33.9521,
+    16.619,
+    26.85
+   ],
+   [
+    "D5",
+    8,
+    34.0327,
+    17.574,
+    28.5
+   ],
+   [
+    "D5",
+    9,
+    34.206,
+    19.817,
+    32.39
+   ],
+   [
+    "D5",
+    10,
+    34.4925,
+    24.17,
+    39.31
+   ],
+   [
+    "D5",
+    11,
+    34.6401,
+    26.774,
+    43.33
+   ],
+   [
+    "D5",
+    12,
+    34.6467,
+    26.897,
+    43.12
+   ],
+   [
+    "D5",
+    13,
+    34.6407,
+    26.785,
+    43.0
+   ],
+   [
+    "D5",
+    14,
+    34.6407,
+    26.785,
+    43.0
+   ],
+   [
+    "D5",
+    15,
+    34.6407,
+    26.785,
+    43.0
+   ],
+   [
+    "D5",
+    16,
+    34.6407,
+    26.785,
+    43.0
+   ],
+   [
+    "D5",
+    17,
+    34.6407,
+    26.785,
+    43.0
+   ],
+   [
+    "D5",
+    18,
+    34.6444,
+    26.853,
+    43.17
+   ],
+   [
+    "D5",
+    19,
+    34.6626,
+    27.195,
+    44.02
+   ],
+   [
+    "D5",
+    20,
+    34.7,
+    27.909,
+    45.0
+   ],
+   [
+    "D5",
+    21,
+    34.7,
+    27.909,
+    45.0
+   ],
+   [
+    "D5",
+    22,
+    34.6633,
+    27.208,
+    44.07
+   ],
+   [
+    "D5",
+    23,
+    34.6607,
+    27.159,
+    44.0
+   ],
+   [
+    "D5",
+    24,
+    34.6607,
+    27.159,
+    44.0
+   ],
+   [
+    "D5",
+    25,
+    34.6626,
+    27.195,
+    44.05
+   ],
+   [
+    "D5",
+    26,
+    34.7,
+    27.909,
+    45.0
+   ],
+   [
+    "D5",
+    27,
+    34.626,
+    26.513,
+    43.19
+   ],
+   [
+    "D5",
+    28,
+    34.6639,
+    27.22,
+    44.11
+   ],
+   [
+    "D5",
+    29,
+    34.6509,
+    26.976,
+    43.78
+   ],
+   [
+    "D5",
+    30,
+    34.6555,
+    27.061,
+    43.83
+   ],
+   [
+    "D5",
+    31,
+    34.6072,
+    26.17,
+    42.53
+   ],
+   [
+    "D5",
+    32,
+    34.6573,
+    27.096,
+    43.87
+   ],
+   [
+    "D5",
+    33,
+    34.6555,
+    27.06,
+    43.68
+   ],
+   [
+    "D5",
+    34,
+    34.6071,
+    26.169,
+    42.07
+   ],
+   [
+    "D5",
+    35,
+    34.5912,
+    25.881,
+    41.91
+   ],
+   [
+    "D5",
+    36,
+    34.5882,
+    25.827,
+    41.93
+   ],
+   [
+    "D5",
+    37,
+    34.5468,
+    25.097,
+    40.83
+   ],
+   [
+    "D5",
+    38,
+    34.5702,
+    25.508,
+    41.0
+   ],
+   [
+    "D5",
+    39,
+    34.5369,
+    24.926,
+    39.87
+   ],
+   [
+    "D5",
+    40,
+    34.5639,
+    25.396,
+    40.7
+   ],
+   [
+    "D5",
+    41,
+    34.5652,
+    25.419,
+    40.7
+   ],
+   [
+    "D5",
+    42,
+    34.5173,
+    24.59,
+    39.19
+   ],
+   [
+    "D5",
+    43,
+    34.5258,
+    24.735,
+    39.52
+   ],
+   [
+    "D5",
+    44,
+    34.5736,
+    25.567,
+    41.0
+   ],
+   [
+    "D5",
+    45,
+    34.6764,
+    27.456,
+    44.75
+   ],
+   [
+    "D5",
+    46,
+    34.732,
+    28.534,
+    46.59
+   ],
+   [
+    "D5",
+    47,
+    34.7359,
+    28.611,
+    46.6
+   ],
+   [
+    "D5",
+    48,
+    34.67,
+    27.334,
+    44.29
+   ],
+   [
+    "D5",
+    49,
+    34.6616,
+    27.176,
+    44.0
+   ],
+   [
+    "D5",
+    50,
+    34.6446,
+    26.857,
+    43.56
+   ],
+   [
+    "D5",
+    51,
+    34.6391,
+    26.755,
+    43.43
+   ],
+   [
+    "D5",
+    52,
+    34.7101,
+    28.105,
+    45.21
+   ],
+   [
+    "D5",
+    53,
+    34.6942,
+    27.797,
+    45.06
+   ],
+   [
+    "D5",
+    54,
+    34.6742,
+    27.413,
+    44.32
+   ],
+   [
+    "D5",
+    55,
+    34.7146,
+    28.192,
+    45.51
+   ],
+   [
+    "D5",
+    56,
+    34.7177,
+    28.254,
+    45.69
+   ],
+   [
+    "D5",
+    57,
+    34.7397,
+    28.688,
+    46.29
+   ],
+   [
+    "D5",
+    58,
+    34.7649,
+    29.193,
+    46.98
+   ],
+   [
+    "D5",
+    59,
+    34.6958,
+    27.828,
+    44.98
+   ],
+   [
+    "D5",
+    60,
+    34.7345,
+    28.584,
+    46.08
+   ],
+   [
+    "D5",
+    61,
+    34.702,
+    27.948,
+    45.26
+   ],
+   [
+    "D5",
+    62,
+    34.7134,
+    28.17,
+    45.53
+   ],
+   [
+    "D5",
+    63,
+    34.6954,
+    27.82,
+    45.03
+   ],
+   [
+    "D5",
+    64,
+    34.6948,
+    27.809,
+    44.92
+   ],
+   [
+    "D5",
+    65,
+    34.6936,
+    27.785,
+    44.36
+   ],
+   [
+    "D5",
+    66,
+    34.683,
+    27.583,
+    43.84
+   ],
+   [
+    "D5",
+    67,
+    34.6741,
+    27.412,
+    43.52
+   ],
+   [
+    "D5",
+    68,
+    34.705,
+    28.005,
+    44.53
+   ],
+   [
+    "D5",
+    69,
+    34.6927,
+    27.768,
+    44.11
+   ],
+   [
+    "D5",
+    70,
+    34.6872,
+    27.662,
+    43.9
+   ],
+   [
+    "D5",
+    71,
+    34.6619,
+    27.181,
+    43.14
+   ],
+   [
+    "D5",
+    72,
+    34.6481,
+    26.922,
+    42.7
+   ],
+   [
+    "D5",
+    73,
+    34.6192,
+    26.389,
+    41.74
+   ],
+   [
+    "D5",
+    74,
+    34.4875,
+    24.086,
+    38.06
+   ],
+   [
+    "D5",
+    75,
+    34.5466,
+    25.093,
+    39.04
+   ],
+   [
+    "D5",
+    76,
+    34.601,
+    26.058,
+    40.77
+   ],
+   [
+    "D5",
+    77,
+    34.5937,
+    25.927,
+    40.16
+   ],
+   [
+    "D5",
+    78,
+    34.5901,
+    25.862,
+    40.0
+   ],
+   [
+    "D5",
+    79,
+    34.6692,
+    27.32,
+    42.1
+   ],
+   [
+    "D5",
+    80,
+    34.7691,
+    29.278,
+    45.03
+   ],
+   [
+    "D5",
+    81,
+    34.7793,
+    29.485,
+    45.49
+   ],
+   [
+    "D5",
+    82,
+    34.6913,
+    27.742,
+    42.63
+   ],
+   [
+    "D5",
+    83,
+    34.72,
+    28.297,
+    43.62
+   ],
+   [
+    "D5",
+    84,
+    34.7893,
+    29.69,
+    45.48
+   ],
+   [
+    "D5",
+    85,
+    34.7724,
+    29.345,
+    44.83
+   ],
+   [
+    "D5",
+    86,
+    34.7363,
+    28.621,
+    43.66
+   ],
+   [
+    "D5",
+    87,
+    34.6635,
+    27.212,
+    41.9
+   ],
+   [
+    "D5",
+    88,
+    34.7586,
+    29.066,
+    44.35
+   ],
+   [
+    "D5",
+    89,
+    34.8067,
+    30.05,
+    45.77
+   ],
+   [
+    "D5",
+    90,
+    34.7616,
+    29.126,
+    44.57
+   ],
+   [
+    "D5",
+    91,
+    34.7537,
+    28.967,
+    44.3
+   ],
+   [
+    "D5",
+    92,
+    34.7776,
+    29.451,
+    45.0
+   ],
+   [
+    "D5",
+    93,
+    34.7984,
+    29.879,
+    45.57
+   ],
+   [
+    "D5",
+    94,
+    34.8139,
+    30.201,
+    46.0
+   ],
+   [
+    "D5",
+    95,
+    34.8139,
+    30.201,
+    46.0
+   ],
+   [
+    "D5",
+    96,
+    34.8139,
+    30.201,
+    46.0
+   ],
+   [
+    "D5",
+    97,
+    34.7898,
+    29.702,
+    45.34
+   ],
+   [
+    "D5",
+    98,
+    34.6682,
+    27.301,
+    42.21
+   ],
+   [
+    "D5",
+    99,
+    34.7648,
+    29.191,
+    44.42
+   ],
+   [
+    "D5",
+    100,
+    34.7518,
+    28.929,
+    43.96
+   ],
+   [
+    "D5",
+    101,
+    34.7635,
+    29.166,
+    44.25
+   ],
+   [
+    "D5",
+    102,
+    34.7986,
+    29.882,
+    45.36
+   ],
+   [
+    "D5",
+    103,
+    34.804,
+    29.995,
+    45.46
+   ],
+   [
+    "D5",
+    104,
+    34.8066,
+    30.049,
+    45.69
+   ],
+   [
+    "D5",
+    105,
+    34.8291,
+    30.521,
+    46.03
+   ],
+   [
+    "D5",
+    106,
+    34.8481,
+    30.925,
+    46.75
+   ],
+   [
+    "D5",
+    107,
+    34.8339,
+    30.624,
+    46.38
+   ],
+   [
+    "D5",
+    108,
+    34.798,
+    29.871,
+    45.24
+   ],
+   [
+    "D5",
+    109,
+    34.7514,
+    28.921,
+    43.71
+   ],
+   [
+    "D5",
+    110,
+    34.8199,
+    30.327,
+    45.91
+   ],
+   [
+    "D5",
+    111,
+    34.8242,
+    30.417,
+    45.85
+   ],
+   [
+    "D5",
+    112,
+    34.7173,
+    28.245,
+    42.17
+   ],
+   [
+    "D5",
+    113,
+    34.6859,
+    27.637,
+    41.59
+   ],
+   [
+    "D5",
+    114,
+    34.7925,
+    29.756,
+    45.07
+   ],
+   [
+    "D5",
+    115,
+    34.8048,
+    30.012,
+    45.51
+   ],
+   [
+    "D5",
+    116,
+    34.869,
+    31.377,
+    47.52
+   ],
+   [
+    "D5",
+    117,
+    34.8434,
+    30.826,
+    46.61
+   ],
+   [
+    "D5",
+    118,
+    34.8433,
+    30.823,
+    46.53
+   ],
+   [
+    "D5",
+    119,
+    34.7739,
+    29.375,
+    44.74
+   ],
+   [
+    "D5",
+    120,
+    34.6918,
+    27.75,
+    42.08
+   ],
+   [
+    "D5",
+    121,
+    34.7238,
+    28.374,
+    43.29
+   ],
+   [
+    "D5",
+    122,
+    34.6736,
+    27.403,
+    42.28
+   ],
+   [
+    "D5",
+    123,
+    34.8367,
+    30.683,
+    46.18
+   ],
+   [
+    "D5",
+    124,
+    34.8357,
+    30.662,
+    46.12
+   ],
+   [
+    "D5",
+    125,
+    34.783,
+    29.562,
+    44.01
+   ],
+   [
+    "D5",
+    126,
+    34.6528,
+    27.011,
+    39.69
+   ],
+   [
+    "D5",
+    127,
+    34.6154,
+    26.319,
+    38.35
+   ],
+   [
+    "D5",
+    128,
+    34.6554,
+    27.06,
+    39.17
+   ],
+   [
+    "D5",
+    129,
+    34.7151,
+    28.203,
+    40.54
+   ],
+   [
+    "D5",
+    130,
+    34.7815,
+    29.531,
+    42.23
+   ],
+   [
+    "D5",
+    131,
+    34.886,
+    31.748,
+    45.31
+   ],
+   [
+    "D5",
+    132,
+    34.938,
+    32.914,
+    47.0
+   ],
+   [
+    "D5",
+    133,
+    34.9312,
+    32.759,
+    46.78
+   ],
+   [
+    "D5",
+    134,
+    34.8385,
+    30.72,
+    43.79
+   ],
+   [
+    "D5",
+    135,
+    34.936,
+    32.869,
+    46.94
+   ],
+   [
+    "D5",
+    136,
+    34.9696,
+    33.644,
+    48.0
+   ],
+   [
+    "D5",
+    137,
+    34.9422,
+    33.011,
+    47.09
+   ],
+   [
+    "D5",
+    138,
+    34.9334,
+    32.81,
+    46.83
+   ],
+   [
+    "D5",
+    139,
+    34.9011,
+    32.083,
+    45.65
+   ],
+   [
+    "D5",
+    140,
+    34.9295,
+    32.721,
+    46.4
+   ],
+   [
+    "D5",
+    141,
+    34.9417,
+    32.999,
+    46.83
+   ],
+   [
+    "D5",
+    142,
+    34.9127,
+    32.342,
+    45.9
+   ],
+   [
+    "D5",
+    143,
+    34.917,
+    32.439,
+    46.02
+   ],
+   [
+    "D5",
+    144,
+    34.8996,
+    32.051,
+    45.36
+   ],
+   [
+    "D5",
+    145,
+    34.8989,
+    32.035,
+    45.36
+   ],
+   [
+    "D5",
+    146,
+    34.7638,
+    29.171,
+    41.34
+   ],
+   [
+    "D5",
+    147,
+    34.7914,
+    29.735,
+    41.7
+   ]
+  ]
+ },
+ "p2_time_expected": {
+  "note": "Goal-clock run time (version 0 to the 1,024th acceptance) against the time simulated for each run's own reconstructed fleet (ramp included, calibrated per run, 50,000 draws). No completion time was projected before any of D1-D5. Source: facts/stats/data/luck_runtime_quantiles.csv (stats/scripts/luck.py).",
+  "columns": [
+   "run",
+   "kind",
+   "minutes",
+   "lo",
+   "hi"
+  ],
+  "rows": [
+   [
+    "D2",
+    "simulated for the fleet as run (mean, 5–95%)",
+    77.8,
+    60.9,
+    102.6
+   ],
+   [
+    "D2",
+    "observed (goal clock)",
+    78.0,
+    78.0,
+    78.0
+   ],
+   [
+    "D4",
+    "simulated for the fleet as run (mean, 5–95%)",
+    107.5,
+    87.6,
+    135.5
+   ],
+   [
+    "D4",
+    "observed (goal clock)",
+    150.7,
+    150.7,
+    150.7
+   ],
+   [
+    "D5",
+    "simulated for the fleet as run (mean, 5–95%)",
+    101.4,
+    80.0,
+    132.9
+   ],
+   [
+    "D5",
+    "observed (goal clock)",
+    148.3,
+    148.3,
+    148.3
+   ]
+  ]
+ },
+ "p2_costs": {
+  "note": "Accounted $ of phase 2 by workstream and run, split into machine time (billed $/h x rental time; Salad price assumed = batch list) and the assumed billing tails (Salad 1,860 s, Vast 600 s, RunPod 300 s per machine). Source: facts/build/scripts/money_split.out and tail_split.out (re-derived from every fleet_state.json; equal to the manifests' spent_usd).",
+  "columns": [
+   "label",
+   "component",
+   "usd"
+  ],
+  "rows": [
+   [
+    "A probes",
+    "machine time",
+    0.3354
+   ],
+   [
+    "A probes",
+    "Salad tail (assumed)",
+    0.4289
+   ],
+   [
+    "A probes",
+    "Vast and RunPod tails (assumed)",
+    0.3551
+   ],
+   [
+    "B vendor checks",
+    "machine time",
+    0.2629
+   ],
+   [
+    "B vendor checks",
+    "Salad tail (assumed)",
+    0.6975
+   ],
+   [
+    "B vendor checks",
+    "Vast and RunPod tails (assumed)",
+    0.5876
+   ],
+   [
+    "C shoup round",
+    "machine time",
+    0.4217
+   ],
+   [
+    "C shoup round",
+    "Salad tail (assumed)",
+    0.0
+   ],
+   [
+    "C shoup round",
+    "Vast and RunPod tails (assumed)",
+    0.4602
+   ],
+   [
+    "C lookup round",
+    "machine time",
+    0.2699
+   ],
+   [
+    "C lookup round",
+    "Salad tail (assumed)",
+    0.1395
+   ],
+   [
+    "C lookup round",
+    "Vast and RunPod tails (assumed)",
+    0.2294
+   ],
+   [
+    "D1",
+    "machine time",
+    1.1667
+   ],
+   [
+    "D1",
+    "Salad tail (assumed)",
+    2.5575
+   ],
+   [
+    "D1",
+    "Vast and RunPod tails (assumed)",
+    0.2524
+   ],
+   [
+    "D2",
+    "machine time",
+    10.7338
+   ],
+   [
+    "D2",
+    "Salad tail (assumed)",
+    2.945
+   ],
+   [
+    "D2",
+    "Vast and RunPod tails (assumed)",
+    0.6323
+   ],
+   [
+    "D3",
+    "machine time",
+    1.2745
+   ],
+   [
+    "D3",
+    "Salad tail (assumed)",
+    0.0
+   ],
+   [
+    "D3",
+    "Vast and RunPod tails (assumed)",
+    1.2737
+   ],
+   [
+    "D4",
+    "machine time",
+    16.4223
+   ],
+   [
+    "D4",
+    "Salad tail (assumed)",
+    6.3137
+   ],
+   [
+    "D4",
+    "Vast and RunPod tails (assumed)",
+    0.0
+   ],
+   [
+    "D5",
+    "machine time",
+    14.4928
+   ],
+   [
+    "D5",
+    "Salad tail (assumed)",
+    5.084
+   ],
+   [
+    "D5",
+    "Vast and RunPod tails (assumed)",
+    0.0
+   ]
+  ]
+ },
+ "p2_lost_hits": {
+  "note": "Hits lost to the re-run seq-reuse bug in the four D=56 rotate runs (P1 is phase 1). lost_exact = twin-line count (stats: each verified task's local live_out line against the delivered message of the same seq; a twin naming another group is a lost hit); lost_coarse = build analyst's count (local hits vs final solve times, 30 s margin). Both see verified tasks only: lower bounds. realised_cost_s = run time the hits would have saved if delivered (none was on the run's last group). Expected cost: simulation with the dropped windows' tries removed, low and high end of the unknown window. Sources: facts/stats/data/lost_hits_summary.csv, lost_hits_delay_sim.csv, facts/build/scripts/lost_hits.out.",
+  "columns": [
+   "run",
+   "lost_exact",
+   "lost_coarse",
+   "reruns_with_losses",
+   "max_in_one_task",
+   "last_group",
+   "realised_cost_s",
+   "expected_cost_low_s",
+   "expected_cost_high_s",
+   "expected_cost_low_pct",
+   "expected_cost_high_pct"
+  ],
+  "rows": [
+   [
+    "P1",
+    9,
+    9,
+    1,
+    9,
+    619,
+    0.0,
+    14.4,
+    19.8,
+    0.08,
+    0.11
+   ],
+   [
+    "D2",
+    5,
+    4,
+    3,
+    2,
+    489,
+    0.0,
+    19.4,
+    100.6,
+    0.41,
+    2.15
+   ],
+   [
+    "D4",
+    24,
+    23,
+    9,
+    5,
+    587,
+    0.0,
+    99.3,
+    251.0,
+    1.1,
+    2.78
+   ],
+   [
+    "D5",
+    20,
+    20,
+    5,
+    12,
+    703,
+    0.0,
+    97.5,
+    190.3,
+    1.1,
+    2.14
+   ]
+  ]
+ },
+ "p2_d64": {
+  "note": "D=64 options from phase-2 measurements (audited estimate, perf/scripts/d64.py): $ per 2^40 tries in-task and with all rented time at 0, 1, 2 x the assumed tail (converted from $ per 1e12 by x 1.0995); machine $ at E[W] = 3.663e16 tries with tail x1 [95% interval over rate and churn]; at the 99th percentile of tries (1.585 E[W]); days on the slots at E[W] (5th-95th percentile of tries). Renewal model with exponential machine lives measured in D4/D5 (D2 for Vast). Sources: facts/perf/data/d64_estimate.csv, d64_mix.csv.",
+  "columns": [
+   "option",
+   "usd_per_2p40_in_task",
+   "usd_per_2p40_tail0",
+   "usd_per_2p40_tail1",
+   "usd_per_2p40_tail2",
+   "usd_at_EW_tail1",
+   "lo95",
+   "hi95",
+   "usd_at_p99_tail1",
+   "slots",
+   "days_at_EW",
+   "days_p05",
+   "days_p95"
+  ],
+  "rows": [
+   [
+    "Salad RTX 3090, shoup+pipe_csb_fence (D5)",
+    0.04938,
+    0.051477,
+    0.058992,
+    0.066507,
+    1965.39,
+    1879.59,
+    2090.46,
+    3115.52,
+    48,
+    16.62,
+    12.69,
+    22.34
+   ],
+   [
+    "Salad RTX 5080, shoup+pipe (D5)",
+    0.062367,
+    0.06475,
+    0.066732,
+    0.068715,
+    2223.26,
+    2149.29,
+    2299.98,
+    3524.3,
+    48,
+    12.5,
+    9.539,
+    16.8
+   ],
+   [
+    "Salad RTX 5090, shoup+plain (D4)",
+    0.063516,
+    0.068387,
+    0.076064,
+    0.083741,
+    2534.15,
+    2280.03,
+    2970.66,
+    4017.11,
+    48,
+    7.94,
+    6.061,
+    10.67
+   ],
+   [
+    "Vast RTX 5080, shoup+plain (D2)",
+    0.096293,
+    0.10356,
+    0.10788,
+    0.11221,
+    3594.3,
+    3409.17,
+    4073.47,
+    5697.66,
+    48,
+    13.5,
+    10.31,
+    18.15
+   ],
+   [
+    "Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)",
+    null,
+    0.06265,
+    0.065508,
+    0.068365,
+    2182.46,
+    null,
+    null,
+    3459.61,
+    250,
+    2.525,
+    1.927,
+    3.394
+   ]
+  ]
+ },
+ "p2_expected_observed": {
+  "note": "D1-D5 expected against observed. tries/E[W]: tries searched (mid estimate) over the model mean E[W] = 1.9858e-3 x 2^D, with the model's CDF at that value (perf; D1 and D3 estimated from borrowed rates: no task finished). effective/mean need: stats' calibrated effective tries over the mean need and its percentile. Goal clock = version 0 to the 1,024th acceptance; loop clock = manifest start to end. Simulated = expected run time for the fleet as run, 5-95%. Sources: facts/perf/data/run_summary.csv, luck_d56.csv, facts/stats/data/luck_runtime_quantiles.csv; budgets from fleet_spec.json.",
+  "columns": [
+   "run",
+   "D",
+   "tries_over_EW",
+   "model_cdf",
+   "effective_over_mean_need",
+   "percentile",
+   "goal_clock_min",
+   "loop_clock_min",
+   "simulated_min",
+   "sim_q05",
+   "sim_q95",
+   "estimated_share",
+   "budget_usd",
+   "accounted_usd",
+   "machine_usd"
+  ],
+  "rows": [
+   [
+    "D1",
+    52,
+    0.8034,
+    0.1059,
+    null,
+    null,
+    9.1502,
+    11.896,
+    null,
+    null,
+    null,
+    1.0,
+    10.0,
+    3.97664,
+    1.16673
+   ],
+   [
+    "D2",
+    56,
+    0.9828,
+    0.5345,
+    1.005,
+    0.5882,
+    78.028,
+    80.953,
+    77.8,
+    60.9,
+    102.6,
+    0.2651,
+    25.0,
+    14.3111,
+    10.7338
+   ],
+   [
+    "D3",
+    52,
+    0.7843,
+    0.07614,
+    null,
+    null,
+    11.189,
+    12.763,
+    null,
+    null,
+    null,
+    1.0,
+    5.0,
+    2.54822,
+    1.27447
+   ],
+   [
+    "D4",
+    56,
+    1.601,
+    0.991,
+    1.559,
+    0.9884,
+    150.71,
+    153.3,
+    107.5,
+    87.6,
+    135.5,
+    0.1744,
+    35.0,
+    22.736,
+    16.4223
+   ],
+   [
+    "D5",
+    56,
+    1.692,
+    0.9951,
+    1.53,
+    0.9861,
+    148.27,
+    151.18,
+    101.4,
+    80.0,
+    132.9,
+    0.2052,
+    30.0,
+    19.5768,
+    14.4928
+   ]
+  ]
+ }
+}

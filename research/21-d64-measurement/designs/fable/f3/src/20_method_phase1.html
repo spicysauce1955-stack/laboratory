@@ -1,0 +1,127 @@
+<h2 id="s3"><span class="secno">3</span>Apparatus and method</h2>
+
+<h3 id="s3-1"><span class="secno">3.1</span>Fleet runner and live tasks</h3>
+
+<p>A run is driven by a loop on the owner's laptop. The loop rents machines, hands out tasks, checks results and
+tears everything down; all traffic between loop and machines goes through an object store by polling. Live tasks add two paths (FB §1).
+A task appends JSON lines to an outbox, the worker on the box uploads the outbox every second when it has changed, and a pass
+thread in the loop reads every outbox in flight every 2 s and gives the new messages to a <em>referee</em>, a pure function supplied with the experiment.
+When the referee changes its public state, the loop publishes it and every worker polls it every 2 s. The referee can end the run
+(“goal reached”), which destroys every machine without waiting for running tasks.</p>
+
+<p>Delivery is exactly-once across loop restarts: the published state is the commit point, and a restarted loop refuses to continue if state and log disagree,
+if the referee's file changed or if the live files are gone. Since the fix of §5.6 a message is identified by task, attempt and sequence number
+<em>plus</em> a digest of its content. A run without a referee is byte-identical to the runner's earlier behaviour, pinned by a test.</p>
+
+<h3 id="s3-2"><span class="secno">3.2</span>Providers</h3>
+
+<ul>
+<li><b>Vast:</b> a marketplace of hosts with listed prices. The lab reads the billed $/h from the account listing. Two opt-ins were added in phase 2:
+bid (interruptible) rentals and hosts Vast has not verified (§5.3).</li>
+<li><b>Salad:</b> consumer machines at a list price per card class, used at batch priority, the cheapest tier. A machine is a container group of one replica.
+Salad has no spend API and no on-box self-delete, so a small always-on watcher droplet ends the machines of a run whose loop has gone silent.</li>
+<li><b>RunPod:</b> used only in tiny runs. Its free tier caps an account at 8 GPUs and its RTX 5080 cost [[0.38;f2;m;P2R §B]] to [[0.39;f2;m;P2R §B]] $/h, the dearest of the three for that card.</li>
+</ul>
+
+<p>Before the large phase-2 runs the three providers' terms were read for clauses on this kind of workload (VT). RunPod and Salad have none.
+Vast's clause is tied to credit bought by card; the owner wrote to Vast and reported the workload approved (L1, 18:55 UTC on 21 December).</p>
+
+<h3 id="s3-3"><span class="secno">3.3</span>Kernels</h3>
+
+<p>The multiplication went through four designs that produce identical output (FB §2): <code class="k">mont32</code>, the original 64-limb Montgomery product;
+<code class="k">eo</code>, the same arithmetic with the accumulator in two lanes of pair-aligned carry chains; <code class="k">r28</code>, 28-bit limbs, no faster and dropped;
+and <code class="k">shoup</code>, which exploits a multiplier fixed for a whole epoch and needs about [[6240;n;m;P2R §C]] wide multiply-adds per step against [[8128;n;m;P2R §C]].
+Three schedules of the key lookup followed (<code class="k">pipe</code>, <code class="k">csb</code>, <code class="k">fence</code>; §5.2). The defaults choose per GPU architecture.</p>
+
+<h3 id="s3-4"><span class="secno">3.4</span>Correctness checks</h3>
+
+<p>Three checks are independent of the GPU (FB §2). The referee recomputes every claim before accepting it. A verifier checks each finished task by
+commit-then-sample: the task commits to every hash it computed, 64 tries drawn from that commitment are recomputed together with every reported match, and the
+result is held to the task's assigned parameters. After a run, a checker re-derives every accepted solution and checks every multiplier in every task's switch log.
+Hardware probes also compare GPU and CPU match lists, but only on a table of 128 keys at <var>D</var> = 16 (FS §5).</p>
+
+<p>None of these can see a match the GPU failed to report. The only evidence on misses is statistical: the ratio of matches found to matches expected from (1).
+That ratio is the central measurement of phases 3 and 4.</p>
+
+<h3 id="s3-5"><span class="secno">3.5</span>What each phase could measure</h3>
+
+<<instrument_table>>
+
+<h3 id="s3-6"><span class="secno">3.6</span>Conduct</h3>
+
+<p>Each phase had a hard cap set by the owner and a spend ledger checked before every launch. Code changes were made by
+dispatched agents and reviewed before use; phases 1 and 2 produced [[35;n;m;FB §5]] review packages, and the merged branch passed
+[[5618;n;m;FB §5.3]] tests with the type and lint gates clean. Standing rules held throughout: at most five concurrent agents, no destructive
+reconcile, no contact with other people's machines, nothing pushed or merged without the owner's word. Phases 3 and 4 fixed their
+measures and decision rules in writing before any data existed (§6.2, §7.1).</p>
+
+<h2 id="s4"><span class="secno">4</span>Phase 1: proof of concept (21 December)</h2>
+
+<p>The design was approved at 13:57 UTC and the first live runs started at 15:11. Between 12:06 on 21 December and 05:10 on 22 December the
+branch gained [[92;n;m;FB (lead)]] commits, [[21270;n;m;FB (lead)]] added lines in [[88;n;m;FB (lead)]] files and [[313;n;m;FB §5.1]] test functions (phases 1 and 2 together).</p>
+
+<h3 id="s4-1"><span class="secno">4.1</span>Run 0: where a round trip goes</h3>
+
+<p>The first two live runs were tiny: <var>D</var> = 40, 64 groups of 64 keys, one machine, chain mode, 2 s polls. They measured the round trip of (7).
+The design had assumed “about 6–7 s typical, under 10 s at worst”. Table §T:run0§ gives the measured split.</p>
+
+<<run0_table>>
+
+<p>Vast matched the assumption and RunPod was 1.5 s better. Transport, not the referee, dominated: up plus down was [[0.66;pct;m;RUN0 §1]] of the Vast run and
+[[0.53;pct;m;RUN0 §1]] of RunPod's, the referee [[0.02;pct;m;RUN0 §1]]. Stale matches agreed with (7): [[9.3;f1;d;RUN0 §3]] expected per accepted match against
+[[9.5;f1;m;RUN0 §3]] observed on Vast, and [[10;f0;d;RUN0 §3]] against [[11.7;f1;m;RUN0 §3]] on RunPod.</p>
+
+<p>The runs also exposed the first defect. The loop read messages on its main thread, behind result checks, offer searches and its 30 s tick,
+so messages waited 17 to 35 s at each task end. The excess cost [[0.074;pct1;m;RUN0 §2]] of the Vast run and [[0.046;pct1;m;RUN0 §2]] of RunPod's.
+A review had flagged this before the run; the live pass moved to its own thread before run 1.</p>
+
+<h3 id="s4-2"><span class="secno">4.2</span>Chain mode at <var>D</var> = 52</h3>
+
+<p>Run 1 (12 RTX 4080s asked on Vast, 11 rented) solved all 1,024 groups in [[139.6;f1;m;RS run1 goal_clock_min]] minutes on the goal clock. It delivered [[26544;n;m;P1R Results]] messages for 1,024 solutions:
+[[15916;n;m;P1R Results]] were stale and [[9604;n;m;P1R Results]] fell on groups already solved. It searched [[2.816927e13;e2p;e;RS run1 tries_searched_mid (5% estimated)]] tries,
+[[3.15;f2;d;FP §4 (chain against rotate)]] times E[<var>W</var><sub>all</sub>], because most of its work ran under a value that had already been replaced.
+Figure §F:chain§ sets the interval between accepted matches against (7). The intervals sit on <var>R</var> + E[<var>X</var>], not on the alternative in which search overlaps the round trip.
+Every interval of run 1 was bound by the round trip: its expected search time never exceeded 1.5 s against a fitted <var>R</var> of [[5.0;f1;d;MID §2]] to [[5.3;f1;d;MID §2]] s.</p>
+
+<figure class="fig" id="fig1">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg>observed mean interval (run 1, three bins; run 5, two bins)</span>
+<span><svg width="22" height="14"><rect class="band" x="0" y="3" width="22" height="8"/></svg>eq. (7) with the fitted range of <var>R</var></span>
+<span><svg width="22" height="14"><line class="proj" x1="0" y1="7" x2="22" y2="7"/></svg>overlap model E[max(<var>R</var>, <var>X</var>)], <var>R</var> = 6 s</span></div>
+<div class="chart" id="c-chain"></div>
+<figcaption><!--F:chain--><b>Figure §F:chain§.</b> Chain mode: mean interval between accepted matches against expected search time. Runs 1 (<var>D</var> = 52, 603 intervals) and 5 (<var>D</var> = 56, 223 intervals).
+Observed values are measured; the bands are (7) with <var>R</var> = 5.0–5.3 s (run 1) and 5.9–6.4 s (run 5), derived. Source: MID §2.</figcaption>
+</figure>
+
+<h3 id="s4-3"><span class="secno">4.3</span>The change to rotate mode</h3>
+
+<p>With run 1 at about half its groups and a <var>D</var> = 56 chain run (run 5) started beside it, the estimate for <var>D</var> = 52 without per-match round trips was
+about 0.6 h against 2.2 h. At about 16:30 UTC the owner chose a rotating value, and at 16:45 ruled that it must never repeat and that the rotating design, not the
+round-trip one, was the proof of concept (L1). Run 5 was cancelled at [[226;n;m;SPEND run 5]] of 1,024 groups after [[2.575;usd;m;SPEND run 5]]. Run 1 was left to finish as the chain baseline.
+The first rotate run started at 16:54 UTC; the review that followed found nothing blocking (L1).</p>
+
+<<p1_runs_table>>
+
+<p>In rotate mode a run needs about one message per solution ([[1.00;f2;m;FB §2]] to [[1.09;f2;m;FB §2]] in every 1,024-group run since) instead of about 26.
+On the goal clock R1 was [[5.3;f1;d;FP §4]] times faster than run 1. That factor splits into [[3.6;f1;d;FP §4]] times fewer tries, [[1.5;f1;d;FP §4]] times more machines and
+[[1.22;f2;d;FP §4]] from the faster card; the mode's own effect is the tries factor. The first report's “5–8× from rotate mode” overstates it (Appendix B).</p>
+
+<p>The three rotate runs at <var>D</var> = 52 do not scale linearly with machine count, because at this size boot and the rent ramp dominate.
+Most cards started in 80 to 230 s, some took 10 to 13 minutes, and Salad then offered only four machines per search, so the scale run needed [[14.5;f1;m;P1R Findings 2]] minutes to rent 32 (P1R).</p>
+
+<h3 id="s4-4"><span class="secno">4.4</span>The first <var>D</var> = 56 run</h3>
+
+<p>The run called P1 here (run id ending dcc264; RTX 5080s on Vast and Salad, <code class="k">eo</code> kernel, 300 tasks of 2<sup>40</sup> tries) solved all 1,024 groups in [[312.6;f1;m;RS P1-D56 goal_clock_min]] minutes for
+[[24.55;usd;a;SPEND D=56 ROTATE]] of its $25 budget. It asked for 26 machines and never held more than 20: a fixed fleet was silently capped at the optimiser's default
+of 20, a defect fixed afterwards. It searched [[2.131154e14;e2p;e;RS P1-D56 tries_searched_mid (4% estimated)]] tries, [[1.49;f2;d;RS P1-D56 tries_over_EW]] times the mean need
+([[1.44;f2;d;SYN Excess tries (calibrated)]] after the calibration of §6.1). [[1021;n;m;P1R D=56]] groups were solved in [[184;n;m;P1R D=56]] minutes and the last three took 2 h 8 min.
+At the time this was read as a slow draw; §6 returns to it.</p>
+
+<h3 id="s4-5"><span class="secno">4.5</span>Rates, latency and defects</h3>
+
+<<p1_rates_table>>
+
+<p>Live latency was off the critical path in rotate mode. Medians were [[2.0;f1;m;SYN Build]] to [[2.6;f1;m;SYN Build]] s from a worker's read to the referee's commit with up to 32 machines, and
+[[1.7;f1;m;SYN Build]] to [[2.1;f1;m;SYN Build]] s from a publish to the worker (SYN). One host's clock in run 1 ran [[234;n;m;MID §5]] s behind;
+this is harmless in chain mode, and in rotate mode a claim's validity never depends on the clock, but the machine would search a stale epoch.</p>
+
+<<defects_table>>

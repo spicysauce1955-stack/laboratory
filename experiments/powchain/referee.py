@@ -33,14 +33,40 @@ and each group's accepted solution ``{n, group, key, epoch, b, digest, ...}``; `
 pure: the same (state, messages, params) give the same reply, and the input is never mutated. p,
 v_0 and the group sizes are cached per run parameters (deriving p takes 1-3 s); that cache
 changes no output. Keys are computed when needed (one SHA-1), never held.
+
+**Measure mode** (``mode=measure``, which needs ``v_mode=rotate``; ``mode=search``, the
+default, is everything above, untouched): nothing is solved, every match counts and the run ends
+on a stop rule. The messages that count are the tasks' measure stat lines (``powchain.
+EpochStats``: ``{"type": "stat", "mode": "measure", "epoch", ["epochs",] "tries", "rows",
+"owners", "matches": [[b, i, j], ...], "matches_n", "gpu", "t"}``, entries ``[e, b, i, j]`` when
+the line spans several epochs). A line is ``counted`` when it is well formed and in bounds
+(``0 <= rows <= tries <= work``, the run's ``work`` param, else 2^50; ``rows <= owners <= rows x
+K``; ``matches_n == owners``; ``min(matches_n, MATCH_LIST_CAP)`` distinct entries, each in range
+and under an epoch no later than the line's) and its first ``MEASURE_CHECKS`` listed matches are
+real: recomputed under ``derive_v(key_seed, e)`` (one ``pow``, one SHA-1 each) they agree with
+their key in the last D bits. Anything else typed ``stat`` is ``invalid`` and adds nothing, so it
+can neither count toward the stop rule nor start its clock; any other payload is ``ignored``.
+A counted line adds its ``tries`` and its ``matches_n``. Times are the lab's ``received_at`` of
+the counted lines: ``first_at`` the earliest, ``last_at`` the latest (unix seconds; a line
+without a readable time counts but moves neither). The state is ``{"mode": "measure", "tries",
+"matches", "lines", "checked", "bad", "first_at", "last_at"}`` (``checked``: listed matches
+recomputed and found real; ``bad``: lines judged invalid); ``public = {"mode": "measure",
+"tries", "matches", "lines"}``; ``done`` once matches >= ``measure_target_matches``, or
+``last_at - first_at >= measure_max_s`` (elapsed time counts from the first counted line, so a
+run is never ended by time before one arrives), or ``measure_max_tries`` > 0 and tries >= it;
+``reason`` names the rule. Each line is judged on its own and the sums and the min/max do not
+depend on order, so the reply's state is the same whatever the order inside a call and wherever
+a restart splits the calls. No dedupe beyond the lab's: a re-run attempt's lines are new work.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import math
 import re
 import sys
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -75,6 +101,11 @@ RVERDICTS = ("accepted", "already_solved", "invalid", "duplicate", "ignored")
 MAX_EPOCH = 1 << 40
 MAX_B = 1 << 63  # every task's exponents are below 2^63 (powchain.validate); bounds a pow's cost
 _HEX40 = re.compile(r"[0-9a-f]{40}")
+MVERDICTS = ("counted", "invalid", "ignored")
+MEASURE_CHECKS = 2  # listed matches of each measure stat line recomputed (one pow each)
+MATCH_LIST_CAP = 40  # powchain.MATCH_LIST_CAP, pinned equal by a test
+MAX_WORK = 1 << 50  # powchain.MAX_WORK: a line's tries when the run's work is not a param
+_MSTATE_INTS = ("tries", "matches", "lines", "checked", "bad")
 
 
 class Context:
@@ -252,6 +283,20 @@ def check_rotate_claim(
     dg = payload.get("digest")
     if not isinstance(dg, str) or not _HEX40.fullmatch(dg):
         return "malformed hit: digest is not 40 lowercase hex digits"
+    why = rotate_range(ctx, e, b, i, j)
+    if why:
+        return why
+    claimed = int(dg, 16)
+    if derive.low(claimed ^ derive.key(ctx.key_seed, i, j), ctx.difficulty):
+        return f"digest does not match key ({i}, {j}) in its last {ctx.difficulty} bits"
+    h = epoch_digest(ctx, e, b)
+    if h != claimed:
+        return "digest is not SHA-1 of v^b under the v of the named epoch"
+    return (e, b, i, j), h
+
+
+def rotate_range(ctx: Context, e: int, b: int, i: int, j: int) -> str:
+    """Why (e, b, i, j) cannot be a claim of this run, or "" (no derivation: cheap)."""
     if not 0 <= e < MAX_EPOCH:
         return "epoch out of range [0, 2^40)"
     if not 1 <= b < MAX_B:
@@ -260,13 +305,12 @@ def check_rotate_claim(
         return f"group out of range 1..{ctx.groups}"
     if not 1 <= j <= ctx.sizes[i - 1]:
         return f"key out of range 1..{ctx.sizes[i - 1]} for group {i}"
-    claimed = int(dg, 16)
-    if derive.low(claimed ^ derive.key(ctx.key_seed, i, j), ctx.difficulty):
-        return f"digest does not match key ({i}, {j}) in its last {ctx.difficulty} bits"
-    h = derive.digest(pow(derive.derive_v(ctx.key_seed, e, ctx.p), b, ctx.p))
-    if h != claimed:
-        return "digest is not SHA-1 of v^b under the v of the named epoch"
-    return (e, b, i, j), h
+    return ""
+
+
+def epoch_digest(ctx: Context, e: int, b: int) -> int:
+    """The try's digest under epoch e's v: SHA-1 of ``v_e^b mod p`` (one ``pow``)."""
+    return derive.digest(pow(derive.derive_v(ctx.key_seed, e, ctx.p), b, ctx.p))
 
 
 def _referee_rotate(
@@ -332,12 +376,201 @@ def _referee_rotate(
     }
 
 
+def run_mode(params: dict[str, Any]) -> str:
+    """``search`` (the default) or ``measure``, from the run's params. Raises ValueError."""
+    mode = str(params.get("mode", "search")).strip()
+    if mode not in derive.MODES:
+        raise ValueError(f"referee param mode must be one of {derive.MODES}")
+    return mode
+
+
+def measure_params(params: dict[str, Any]) -> dict[str, int]:
+    """Measure mode's stop-rule keys (their defaults when absent) and ``work``, the most tries
+    one stat line may claim (``MAX_WORK`` when the run's work is not a param). Search mode
+    never reads them. Raises ValueError naming the key."""
+    try:
+        out = derive.measure_params(params)
+    except ValueError as e:
+        raise ValueError(f"referee param {e}") from None
+    work = MAX_WORK
+    if "work" in params:
+        work = _int_param("work", params["work"])
+        if not 1 <= work <= MAX_WORK:
+            raise ValueError("referee param work must be in 1..2^50")
+    return {**out, "work": work}
+
+
+def measure_initial_state() -> dict[str, Any]:
+    return {"mode": "measure", "tries": 0, "matches": 0, "lines": 0, "checked": 0, "bad": 0,
+            "first_at": None, "last_at": None}
+
+
+def _copy_measure_state(state: dict[str, Any]) -> dict[str, Any]:
+    try:
+        if state["mode"] != "measure":
+            raise KeyError("mode")
+        out: dict[str, Any] = {"mode": "measure"}
+        for k in _MSTATE_INTS:
+            v = state[k]
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise TypeError(k)
+            out[k] = v
+        for k in ("first_at", "last_at"):
+            v = state[k]
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
+                raise TypeError(k)
+            out[k] = v
+        return out
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("referee state is not a measure-mode state (other params?)") from None
+
+
+def _received_unix(m: dict[str, Any]) -> float | None:
+    """The message's ``received_at`` (the lab's ISO-8601 time with a zone) as unix seconds, or
+    None when it cannot be read."""
+    v = m.get("received_at")
+    if not isinstance(v, str) or len(v) > 64:
+        return None
+    try:
+        dt = datetime.fromisoformat(v)
+        if dt.tzinfo is None:
+            return None
+        t = dt.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+    return t if math.isfinite(t) else None
+
+
+def _is_int(x: object) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def check_measure_line(
+    ctx: Context, payload: dict[str, Any], work: int, keys: int
+) -> tuple[int, int, int] | str:
+    """``(tries, matches_n, matches re-checked)`` when the stat line counts, else why not.
+    Every field is bounded first, the ``MEASURE_CHECKS`` recomputations (one ``pow`` each) come
+    last; ``keys`` is the run's K. The reasons never echo a claimed value (untrusted input)."""
+    if payload.get("mode") != "measure":
+        return "not a measure-mode stat line"
+    vals = []
+    for k in ("epoch", "tries", "rows", "owners", "matches_n"):
+        if not _is_int(payload.get(k)):
+            return f"malformed stat line: {k} is not an integer"
+        vals.append(payload[k])
+    epoch, tries, rows, owners, n = vals
+    epochs = payload.get("epochs", 1)
+    if not _is_int(epochs) or not 1 <= epochs <= MAX_EPOCH:
+        return "epochs is not an integer in 1..2^40"
+    if not 0 <= epoch < MAX_EPOCH:
+        return "epoch out of range [0, 2^40)"
+    if not 0 <= tries <= work:
+        return "tries out of range: negative or more than the task's work"
+    if not 0 <= rows <= tries:
+        return "rows out of range 0..tries"
+    if not rows <= owners <= rows * keys:
+        return "owners out of range rows..rows x K"
+    if n != owners:
+        return "matches_n is not owners"
+    gpu = payload.get("gpu")
+    if gpu is not None and not isinstance(gpu, dict):
+        return "gpu is neither null nor an object"
+    listed = payload.get("matches")
+    if not isinstance(listed, list) or len(listed) != min(n, MATCH_LIST_CAP):
+        return f"matches is not a list of min(matches_n, {MATCH_LIST_CAP}) entries"
+    width = 4 if epochs > 1 else 3  # [e, b, i, j] when the line spans several epochs
+    entries: list[tuple[int, int, int, int]] = []
+    for x in listed:
+        if not isinstance(x, list) or len(x) != width or not all(_is_int(v) for v in x):
+            return f"a matches entry is not {width} integers"
+        e, b, i, j = x if width == 4 else (epoch, *x)
+        if e > epoch:
+            return "a matches entry names an epoch after the line's"
+        why = rotate_range(ctx, e, b, i, j)
+        if why:
+            return f"a matches entry: {why}"
+        entries.append((e, b, i, j))
+    if len(set(entries)) != len(entries):
+        return "a match is listed twice"
+    if len({(e, b) for e, b, _i, _j in entries}) > rows:
+        return "more tries listed than rows"
+    for k, (e, b, i, j) in enumerate(entries[:MEASURE_CHECKS], 1):
+        if derive.low(epoch_digest(ctx, e, b) ^ derive.key(ctx.key_seed, i, j), ctx.difficulty):
+            return f"listed match {k} is not a match under the v of its epoch"
+    return tries, n, min(len(entries), MEASURE_CHECKS)
+
+
+def _pow2(n: int) -> str:
+    return f"2^{math.log2(n):.2f}" if n > 0 else "0"
+
+
+def _referee_measure(
+    ctx: Context, mp: dict[str, int], state: dict[str, Any] | None,
+    messages: list[dict[str, Any]],
+) -> dict[str, Any]:
+    st = measure_initial_state() if state is None else _copy_measure_state(state)
+    keys = sum(ctx.sizes)
+    verdicts: list[dict[str, str]] = []
+    for m in messages:
+        payload = m.get("payload") if isinstance(m, dict) else None
+        if not isinstance(payload, dict) or payload.get("type") != "stat":
+            verdicts.append(_verdict("ignored", "not a stat line"))
+            continue
+        res = check_measure_line(ctx, payload, mp["work"], keys)
+        if isinstance(res, str):
+            st["bad"] += 1
+            verdicts.append(_verdict("invalid", res))
+            continue
+        tries, n, checked = res
+        st["tries"] += tries
+        st["matches"] += n
+        st["lines"] += 1
+        st["checked"] += checked
+        at = _received_unix(m)
+        if at is not None:
+            st["first_at"] = at if st["first_at"] is None else min(st["first_at"], at)
+            st["last_at"] = at if st["last_at"] is None else max(st["last_at"], at)
+        verdicts.append(_verdict("counted", f"its first {checked} listed matches are real"))
+    started = st["first_at"] is not None and st["last_at"] is not None
+    elapsed = st["last_at"] - st["first_at"] if started else 0.0
+    target, max_s = mp["measure_target_matches"], mp["measure_max_s"]
+    max_tries = mp["measure_max_tries"]
+    if st["matches"] >= target:
+        reason = (f"measure_target_matches reached: {st['matches']} matches >= {target} "
+                  f"({_pow2(st['tries'])} tries)")
+    elif started and elapsed >= max_s:
+        reason = (f"measure_max_s reached: {elapsed:.1f} s since the first stat line >= "
+                  f"{max_s} s ({st['matches']} matches, {_pow2(st['tries'])} tries)")
+    elif max_tries > 0 and st["tries"] >= max_tries:
+        reason = (f"measure_max_tries reached: {_pow2(st['tries'])} tries >= "
+                  f"{_pow2(max_tries)} ({st['matches']} matches)")
+    else:
+        reason = ""
+    return {
+        "state": st,
+        "public": {"mode": "measure", "tries": st["tries"], "matches": st["matches"],
+                   "lines": st["lines"]},
+        "verdicts": verdicts,
+        "done": bool(reason),
+        "reason": reason,
+        "summary": {"mode": "measure", "tries": st["tries"], "matches": st["matches"],
+                    "lines": st["lines"], "checked": st["checked"], "bad": st["bad"],
+                    "elapsed_s": round(elapsed, 3)},
+    }
+
+
 def referee(
     state: dict[str, Any] | None, messages: list[dict[str, Any]], params: dict[str, Any]
 ) -> dict[str, Any]:
     """The lab's referee entry point (spec 3.2): ``(None, [], params)`` gives the initial state,
     then one call per batch of messages, in arrival order."""
     ctx = context(params)
+    if run_mode(params) == "measure":
+        if ctx.v_mode != "rotate":
+            raise ValueError("referee param mode=measure needs v_mode=rotate")
+        return _referee_measure(ctx, measure_params(params), state, messages)
+    if isinstance(state, dict) and state.get("mode") == "measure":
+        raise ValueError("referee state is a measure-mode state but the params say search")
     if ctx.v_mode == "rotate":
         return _referee_rotate(ctx, state, messages)
     if isinstance(state, dict) and state.get("mode") == "rotate":

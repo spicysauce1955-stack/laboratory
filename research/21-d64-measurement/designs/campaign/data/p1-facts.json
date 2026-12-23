@@ -1,0 +1,6986 @@
+{
+ "p1.arch.c6_already": {
+  "value": 35,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv:63"
+ },
+ "p1.arch.c6_expected": {
+  "value": 30.2,
+  "unit": "messages",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:63"
+ },
+ "p1.attr.run1_r1_machines_pct": {
+  "value": 24,
+  "unit": "% of log ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:attr.run1->R1.run.machines_rented (note)"
+ },
+ "p1.attr.run1_r1_mix_pct": {
+  "value": 12,
+  "unit": "% of log ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:attr.run1->R1.run.card-vendor_mix_of_searching_time (note)"
+ },
+ "p1.attr.run1_r1_rate_pct": {
+  "value": 0,
+  "unit": "% of log ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:attr.run1->R1.run.per-card_rate_at_fixed_mix (note)"
+ },
+ "p1.attr.run1_r1_searching_pct": {
+  "value": -13,
+  "unit": "% of log ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:attr.run1->R1.run.share_of_rented_time_searching (note)"
+ },
+ "p1.attr.run1_r1_total": {
+  "value": 5.348,
+  "unit": "x (a/b)",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:attr.run1->R1.run.TOTAL"
+ },
+ "p1.attr.run1_r1_tries": {
+  "value": 3.586,
+  "unit": "x (a/b)",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:attr.run1->R1.run.tries_needed"
+ },
+ "p1.attr.run1_r1_tries_pct": {
+  "value": 76,
+  "unit": "% of log ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:attr.run1->R1.run.tries_needed (note)"
+ },
+ "p1.campaign.slow_d56": {
+  "value": "three of the four",
+  "unit": "runs",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:14"
+ },
+ "p1.cfg.boot_allowance_s": {
+  "value": 1200,
+  "unit": "s",
+  "basis": "measured",
+  "source": "fleet_spec.json boot_allowance_s (every phase-1 live run)"
+ },
+ "p1.cfg.chains": {
+  "value": 4096,
+  "unit": "chains",
+  "basis": "measured",
+  "source": "fleet_spec.json tasks[0].overrides chains (every phase-1 live run)"
+ },
+ "p1.cfg.epoch_s": {
+  "value": 30,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:108"
+ },
+ "p1.cfg.io_workers": {
+  "value": 8,
+  "unit": "reads",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:30"
+ },
+ "p1.cfg.launch_s": {
+  "value": 0.5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:105"
+ },
+ "p1.cfg.line_bytes": {
+  "value": 4096,
+  "unit": "bytes",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:48"
+ },
+ "p1.cfg.max_messages": {
+  "value": 1000,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:48"
+ },
+ "p1.cfg.offer_s": {
+  "value": 120,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:107"
+ },
+ "p1.cfg.pass_s": {
+  "value": 2,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:106"
+ },
+ "p1.cfg.poll_owner": {
+  "value": 2,
+  "unit": "s",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:220"
+ },
+ "p1.cfg.r2_dates": {
+  "value": 15,
+  "unit": "headers",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:109"
+ },
+ "p1.cfg.referee_budget_s": {
+  "value": 10,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:32"
+ },
+ "p1.cfg.result_poll_s": {
+  "value": 5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:107"
+ },
+ "p1.cfg.rtt_poll_wait": {
+  "value": 3.0,
+  "unit": "s",
+  "basis": "derived",
+  "source": "sum of half-periods on the round trip: launch 0.5, scan 1, pass 2, state poll 2, launch 0.5"
+ },
+ "p1.cfg.rtt_poll_wait_max": {
+  "value": 6.0,
+  "unit": "s",
+  "basis": "derived",
+  "source": "sum of the full periods on the round trip"
+ },
+ "p1.cfg.scan_s": {
+  "value": 1,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:105"
+ },
+ "p1.cfg.state_poll_s": {
+  "value": 2,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:106"
+ },
+ "p1.cfg.tick_s": {
+  "value": 30,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:107"
+ },
+ "p1.cfg.to_2p40": {
+  "value": 1.09951,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^40 / 1e12"
+ },
+ "p1.cfg.watcher_silence_min": {
+  "value": 15,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:39"
+ },
+ "p1.chain.run1_d52_ledger_rate": {
+  "value": 0.385,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:18"
+ },
+ "p1.check.card_models": {
+  "value": 10,
+  "unit": "card models",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv:61"
+ },
+ "p1.check.check_chain_runs": {
+  "value": 28.0,
+  "unit": "runs",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:C1"
+ },
+ "p1.check.gpu_cpu": {
+  "value": 309.0,
+  "unit": "comparisons",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv:C4"
+ },
+ "p1.check.v05": {
+  "value": "ok on 10 of 10; 1,024 solutions each; 0 errors; 0 foreign_v",
+  "unit": "text",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:V05"
+ },
+ "p1.clock.diff_max": {
+  "value": 2.1902,
+  "unit": "min",
+  "basis": "derived",
+  "source": "loop clock - goal clock, maximum over the five runs that reached the goal"
+ },
+ "p1.clock.diff_min": {
+  "value": 1.297,
+  "unit": "min",
+  "basis": "derived",
+  "source": "loop clock - goal clock, minimum over the five runs that reached the goal"
+ },
+ "p1.cost.chain.accounted": {
+  "value": 8.4,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:278"
+ },
+ "p1.cost.chain.machine": {
+  "value": 7.41,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:278"
+ },
+ "p1.cost.chain.other_tail": {
+  "value": 0.99,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:278"
+ },
+ "p1.cost.chain.salad_tail": {
+  "value": 0,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:278"
+ },
+ "p1.cost.d56.accounted": {
+  "value": 24.55,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:276"
+ },
+ "p1.cost.d56.machine": {
+  "value": 23.5,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:276"
+ },
+ "p1.cost.d56.other_tail": {
+  "value": 0.67,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:276"
+ },
+ "p1.cost.d56.salad_tail": {
+  "value": 0.39,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:276"
+ },
+ "p1.cost.other_total": {
+  "value": 1.09942,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "small runs + watcher"
+ },
+ "p1.cost.rot52.accounted": {
+  "value": 8.53,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:277"
+ },
+ "p1.cost.rot52.machine": {
+  "value": 4.31,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:277"
+ },
+ "p1.cost.rot52.other_tail": {
+  "value": 1.35,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:277"
+ },
+ "p1.cost.rot52.salad_tail": {
+  "value": 2.87,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:277"
+ },
+ "p1.cost.share_of_cap": {
+  "value": 0.425794,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "phase-1 manifests total / $100 cap"
+ },
+ "p1.cost.small.accounted": {
+  "value": 0.98,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:279"
+ },
+ "p1.cost.small.machine": {
+  "value": 0.39,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:279"
+ },
+ "p1.cost.small.other_tail": {
+  "value": 0.42,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:279"
+ },
+ "p1.cost.small.salad_tail": {
+  "value": 0.17,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:279"
+ },
+ "p1.cost.tails_total": {
+  "value": 6.86,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "build/findings.md money table: Salad 3.42 + Vast/RunPod 3.44"
+ },
+ "p1.cost.total.accounted": {
+  "value": 42.58,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:281"
+ },
+ "p1.cost.total.machine": {
+  "value": 35.72,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:281"
+ },
+ "p1.cost.total.other_tail": {
+  "value": 3.44,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:281"
+ },
+ "p1.cost.total.salad_tail": {
+  "value": 3.42,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:281"
+ },
+ "p1.cost.watcher.accounted": {
+  "value": 0.12,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:280"
+ },
+ "p1.cost.watcher.machine": {
+  "value": 0.12,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:280"
+ },
+ "p1.cost.watcher.other_tail": {
+  "value": 0,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:280"
+ },
+ "p1.cost.watcher.salad_tail": {
+  "value": 0,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:280"
+ },
+ "p1.d56.accepted": {
+  "value": 1024,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl verdicts"
+ },
+ "p1.d56.after1000_exp_min": {
+  "value": 110.0,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E5-P1 (low)"
+ },
+ "p1.d56.after1000_min": {
+  "value": 208.3,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E5-P1"
+ },
+ "p1.d56.after1000_p": {
+  "value": 0.0227,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E5-P1 (note)"
+ },
+ "p1.d56.after1000_p90_min": {
+  "value": 160.3,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E5-P1 (high)"
+ },
+ "p1.d56.agg_rate_g": {
+  "value": 11.3642,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.d56.agg_rate_log2": {
+  "value": 33.4038,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.d56.alive_mean": {
+  "value": 19.9074,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56"
+ },
+ "p1.d56.alive_peak": {
+  "value": 20.0,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 max_alive_1min"
+ },
+ "p1.d56.already_solved": {
+  "value": 2,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl verdicts"
+ },
+ "p1.d56.boot_share": {
+  "value": 0.0107915,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56"
+ },
+ "p1.d56.budget": {
+  "value": 25.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_spec.json budget_usd"
+ },
+ "p1.d56.cap20": {
+  "value": 20.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:run.P1-D56.cap20"
+ },
+ "p1.d56.card_rate_g": {
+  "value": 0.589742,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 per_card_rate_G_per_s"
+ },
+ "p1.d56.card_rate_log2": {
+  "value": 29.1355,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 per_card_rate_G_per_s"
+ },
+ "p1.d56.commit": {
+  "value": "4fbe914",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/manifest.json code.git_commit"
+ },
+ "p1.d56.dead_launch_usd": {
+  "value": 0.0768435,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/machines.csv P1-D56 machines ended as dead launches, machine_usd"
+ },
+ "p1.d56.dead_launches": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_state.json end_reason 'dead launch'"
+ },
+ "p1.d56.detect_hi": {
+  "value": 1.0178,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:H2-P1-5080 (high)"
+ },
+ "p1.d56.detect_lo": {
+  "value": 0.8996,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:H2-P1-5080 (low)"
+ },
+ "p1.d56.detect_n": {
+  "value": 1025,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv:H2-P1-5080 (n)"
+ },
+ "p1.d56.detect_ratio": {
+  "value": 0.9573,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:H2-P1-5080"
+ },
+ "p1.d56.down_max": {
+  "value": 23.203,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl seen lines"
+ },
+ "p1.d56.down_med": {
+  "value": 2.032,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.d56.down_n": {
+  "value": 13741,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl seen lines"
+ },
+ "p1.d56.down_p10": {
+  "value": 1.538,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.d56.down_p90": {
+  "value": 3.166,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.d56.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl verdicts"
+ },
+ "p1.d56.end": {
+  "value": "2026-12-21T23:14:06Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/manifest.json ended_at"
+ },
+ "p1.d56.exp_at_1000": {
+  "value": 1000.81,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "expected groups solved at the tries of solution 1,000"
+ },
+ "p1.d56.exp_at_1021": {
+  "value": 1022.62,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "expected solved at the tries searched when solution 1,021 came"
+ },
+ "p1.d56.exp_mean_min": {
+  "value": 210.312,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:P1-D56 time_to_mean_tries_min"
+ },
+ "p1.d56.exp_min_stats": {
+  "value": "low/high = 5-95% of the simulated run time for this fleet (expected 217.7); observed is the 97.3th percentile; effective tries used = 1.438 x the mean need",
+  "unit": "text",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv:L1-P1 (note)"
+ },
+ "p1.d56.exp_open_end": {
+  "value": 0.0191617,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "expected groups still open after the run's tries searched"
+ },
+ "p1.d56.exp_p05_min": {
+  "value": 161.403,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:P1-D56 time_to_p05_tries_min"
+ },
+ "p1.d56.exp_p95_min": {
+  "value": 281.138,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:P1-D56 time_to_p95_tries_min"
+ },
+ "p1.d56.goal_clock_min_perf": {
+  "value": 312.553,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 goal_clock_min"
+ },
+ "p1.d56.goal_min": {
+  "value": 312.573,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.d56.goal_s": {
+  "value": 18754.4,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.d56.heard_at_goal": {
+  "value": "16 of 16",
+  "unit": "attempts",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv:68"
+ },
+ "p1.d56.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl verdicts"
+ },
+ "p1.d56.last30_rate_g": {
+  "value": 10.841,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:P1-D56 last30min_rate_G"
+ },
+ "p1.d56.last30_rate_g_log2": {
+  "value": 33.3358,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:P1-D56 last30min_rate_G (log2 of x 1e9)"
+ },
+ "p1.d56.last3_exp_min": {
+  "value": 59.6369,
+  "unit": "min",
+  "basis": "derived",
+  "source": "E[max] of the three open groups' exponential waits at the last 30 min fleet rate (facts/perf/data/run_expected_time.csv last30min_rate_G)"
+ },
+ "p1.d56.last3_min": {
+  "value": 128.901,
+  "unit": "min",
+  "basis": "measured",
+  "source": "solution 1,021 -> 1,024"
+ },
+ "p1.d56.last3_ratio": {
+  "value": 2.16143,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "last three groups observed / expected"
+ },
+ "p1.d56.last_gap_s": {
+  "value": 7046.08,
+  "unit": "s",
+  "basis": "measured",
+  "source": "solution 1,023 -> 1,024"
+ },
+ "p1.d56.last_group_exp_min": {
+  "value": 32.8,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E10-P1 (low)"
+ },
+ "p1.d56.last_group_min": {
+  "value": 117.4,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E10-P1"
+ },
+ "p1.d56.last_group_p": {
+  "value": 0.028,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E10-P1 (note)"
+ },
+ "p1.d56.last_group_p90_min": {
+  "value": 75.6,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:E10-P1 (high)"
+ },
+ "p1.d56.last_solution_utc": {
+  "value": "23:12:42",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:50"
+ },
+ "p1.d56.law_end3_min": {
+  "value": 243.293,
+  "unit": "min",
+  "basis": "derived",
+  "source": "minute at which the law's mean puts the end, from solution 1,021: p1.d56.t1021_min + p1.d56.last3_exp_min"
+ },
+ "p1.d56.loop_min": {
+  "value": 313.97,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/manifest.json started_at -> ended_at"
+ },
+ "p1.d56.lost_hits": {
+  "value": 9.0,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv:B1-P1"
+ },
+ "p1.d56.lost_hits_cost_s": {
+  "value": 0.0,
+  "unit": "s",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:B2-P1"
+ },
+ "p1.d56.machine_h": {
+  "value": 104.058,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:P1-D56"
+ },
+ "p1.d56.machine_usd": {
+  "value": 23.4965,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 machine_usd"
+ },
+ "p1.d56.machines_asked": {
+  "value": 26,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_spec.json machines"
+ },
+ "p1.d56.machines_rented": {
+  "value": 21,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_state.json machines"
+ },
+ "p1.d56.messages": {
+  "value": 1026,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.d56.msgs_per_solution": {
+  "value": 1.00195,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl messages / accepted"
+ },
+ "p1.d56.never_searched": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 dead_launches (machines that never searched)"
+ },
+ "p1.d56.obs_over_law": {
+  "value": 1.48623,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "observed / law mean for the fleet"
+ },
+ "p1.d56.open3_groups": {
+  "value": "121, 619, 810",
+  "unit": "groups",
+  "basis": "measured",
+  "source": "groups not among the first 1,021 solutions"
+ },
+ "p1.d56.open3_keys": {
+  "value": "3551, 3327, 3351",
+  "unit": "keys",
+  "basis": "derived",
+  "source": "facts/stats/data/group_exposure_by_run.csv"
+ },
+ "p1.d56.outbox_retries": {
+  "value": 128,
+  "unit": "reads",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:L07"
+ },
+ "p1.d56.pass_med": {
+  "value": 0.638,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/manifest.json fleet.live.pass_s"
+ },
+ "p1.d56.peak_rate_g": {
+  "value": 11.8091,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 peak_agg_rate_G_per_s_1min"
+ },
+ "p1.d56.peak_rate_g_log2": {
+  "value": 33.4592,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 peak_agg_rate_G_per_s_1min (log2 of x 1e9)"
+ },
+ "p1.d56.pow_cdf": {
+  "value": 0.98102,
+  "unit": "quantile",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 pow_cdf_at_W"
+ },
+ "p1.d56.proj_vs_obs": {
+  "value": 1.7964,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "observed goal clock / 2.9 h"
+ },
+ "p1.d56.race_expected": {
+  "value": 3.30782,
+  "unit": "messages",
+  "basis": "derived",
+  "source": "mean fleet rate x mean group size / 2^D x w x 1,024 (w assumed)"
+ },
+ "p1.d56.rent_span_min": {
+  "value": 20.696,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_state.json rented_at"
+ },
+ "p1.d56.rented_runpod": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_state.json machines by provider"
+ },
+ "p1.d56.rented_salad": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_state.json machines by provider"
+ },
+ "p1.d56.rented_vast": {
+  "value": 16,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_state.json machines by provider"
+ },
+ "p1.d56.report_last3_exp_min": {
+  "value": 46,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "research/20-live-tasks/phase1-report.md:69"
+ },
+ "p1.d56.salad_dph": {
+  "value": 0.15,
+  "unit": "USD/h",
+  "basis": "assumed",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.dph"
+ },
+ "p1.d56.salad_listing_failures": {
+  "value": 3,
+  "unit": "events",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:73"
+ },
+ "p1.d56.salad_rate": {
+  "value": 0.6084,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.rate"
+ },
+ "p1.d56.salad_rate_hi": {
+  "value": 0.6433,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.rate (high)"
+ },
+ "p1.d56.salad_rate_hi_log2": {
+  "value": 29.2609,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.rate (high) (log2 of x 1e9)"
+ },
+ "p1.d56.salad_rate_lo": {
+  "value": 0.5658,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.rate (low)"
+ },
+ "p1.d56.salad_rate_lo_log2": {
+  "value": 29.0757,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.rate (low) (log2 of x 1e9)"
+ },
+ "p1.d56.salad_rate_log2": {
+  "value": 29.1804,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.rate (log2 of x 1e9)"
+ },
+ "p1.d56.salad_usd2p40_in_task": {
+  "value": 0.0757234,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.usd_in_task (value) x 1.0995"
+ },
+ "p1.d56.salad_usd2p40_in_task_hi": {
+  "value": 0.0793737,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.usd_in_task (high) x 1.0995"
+ },
+ "p1.d56.salad_usd2p40_in_task_lo": {
+  "value": 0.0723699,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:card.P1-D56.salad.RTX5080.usd_in_task (low) x 1.0995"
+ },
+ "p1.d56.search_alone_corr_min": {
+  "value": 202.533,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:M7 (P1 12,152 s)"
+ },
+ "p1.d56.search_share": {
+  "value": 0.964664,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56"
+ },
+ "p1.d56.searched_over_ew": {
+  "value": 1.48935,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tries_searched_mid / E[W]"
+ },
+ "p1.d56.searching_mean": {
+  "value": 19.2698,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56"
+ },
+ "p1.d56.slices_from": {
+  "value": "23:03",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:71"
+ },
+ "p1.d56.slices_machines": {
+  "value": 4,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:71"
+ },
+ "p1.d56.solve_hi": {
+  "value": 1.012,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:H4-P1 (high)"
+ },
+ "p1.d56.solve_lo": {
+  "value": 0.895,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:H4-P1 (low)"
+ },
+ "p1.d56.solve_ratio": {
+  "value": 0.952,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:H4-P1"
+ },
+ "p1.d56.solved": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl accepted verdicts"
+ },
+ "p1.d56.spent": {
+  "value": 24.5491,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-175959-dcc264/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.d56.stale": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl verdicts"
+ },
+ "p1.d56.start": {
+  "value": "2026-12-21T18:00:08Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/manifest.json started_at"
+ },
+ "p1.d56.stats_eff_tries": {
+  "value": 1.438,
+  "unit": "x mean need",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv:P1 tries_used_over_mean_need"
+ },
+ "p1.d56.stats_expected_min": {
+  "value": 217.7,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv:P1 expected_min"
+ },
+ "p1.d56.stats_obs_over_exp": {
+  "value": 1.4358,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "observed / stats expected 217.7 min"
+ },
+ "p1.d56.stats_percentile": {
+  "value": 97.3,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv:P1 observed_percentile"
+ },
+ "p1.d56.stats_q05_min": {
+  "value": 167.2,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:L1-P1 (low)"
+ },
+ "p1.d56.stats_q95_min": {
+  "value": 290.8,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv:L1-P1 (high)"
+ },
+ "p1.d56.t1021_min": {
+  "value": 183.656,
+  "unit": "min",
+  "basis": "measured",
+  "source": "log.jsonl solution 1,021"
+ },
+ "p1.d56.t1023_min": {
+  "value": 195.122,
+  "unit": "min",
+  "basis": "measured",
+  "source": "log.jsonl solution 1,023"
+ },
+ "p1.d56.tail_salad_usd": {
+  "value": 0.3875,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tail_usd_salad"
+ },
+ "p1.d56.tail_usd": {
+  "value": 1.05256,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tail_usd"
+ },
+ "p1.d56.tasks": {
+  "value": 300,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_spec.json tasks"
+ },
+ "p1.d56.tasks_verified": {
+  "value": 186,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:P1-D56"
+ },
+ "p1.d56.time_luck_free": {
+  "value": 210.3,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/perf/claims.csv:run.P1-D56.time_luck_free"
+ },
+ "p1.d56.tries_est_share": {
+  "value": 0.040383,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tries_estimated_share"
+ },
+ "p1.d56.tries_searched": {
+  "value": 213115400000000.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tries_searched_mid"
+ },
+ "p1.d56.tries_searched_log2": {
+  "value": 47.5986,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tries_searched_mid"
+ },
+ "p1.d56.tries_verified_log2": {
+  "value": 47.5392,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:P1-D56"
+ },
+ "p1.d56.up_max": {
+  "value": 10.402,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl call at - read_at"
+ },
+ "p1.d56.up_med": {
+  "value": 2.481,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl call at - read_at"
+ },
+ "p1.d56.up_n": {
+  "value": 1026,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl call at - read_at"
+ },
+ "p1.d56.up_p10": {
+  "value": 1.369,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl call at - read_at"
+ },
+ "p1.d56.up_p90": {
+  "value": 4.2425,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/live/log.jsonl call at - read_at"
+ },
+ "p1.d56.usd2p40_accounted": {
+  "value": 0.126654,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 usd_accounted_per_1e12_searched x 1.0995"
+ },
+ "p1.d56.usd2p40_machine": {
+  "value": 0.121223,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 usd_machine_per_1e12_searched x 1.0995"
+ },
+ "p1.d56.vast_dph": {
+  "value": 0.2483,
+  "unit": "USD/h",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.dph"
+ },
+ "p1.d56.vast_rate": {
+  "value": 0.5674,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.rate"
+ },
+ "p1.d56.vast_rate_hi": {
+  "value": 0.6285,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.rate (high)"
+ },
+ "p1.d56.vast_rate_hi_log2": {
+  "value": 29.2273,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.rate (high) (log2 of x 1e9)"
+ },
+ "p1.d56.vast_rate_lo": {
+  "value": 0.5573,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.rate (low)"
+ },
+ "p1.d56.vast_rate_lo_log2": {
+  "value": 29.0539,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.rate (low) (log2 of x 1e9)"
+ },
+ "p1.d56.vast_rate_log2": {
+  "value": 29.0798,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.rate (log2 of x 1e9)"
+ },
+ "p1.d56.vast_usd2p40_in_task": {
+  "value": 0.131062,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.usd_in_task (value) x 1.0995"
+ },
+ "p1.d56.vast_usd2p40_in_task_hi": {
+  "value": 0.139528,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.usd_in_task (high) x 1.0995"
+ },
+ "p1.d56.vast_usd2p40_in_task_lo": {
+  "value": 0.122156,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:card.P1-D56.vast.RTX5080.usd_in_task (low) x 1.0995"
+ },
+ "p1.d56.verified_over_ew": {
+  "value": 1.42921,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tries_verified / E[W]"
+ },
+ "p1.d56.work_log2": {
+  "value": 40.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175959-dcc264/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.d56.x_at_1000": {
+  "value": 0.484859,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 1,000 / E[W]"
+ },
+ "p1.d56.x_at_1021": {
+  "value": 0.870668,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 1,021 / E[W]"
+ },
+ "p1.d56.x_at_512": {
+  "value": 0.0901232,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 512 / E[W]"
+ },
+ "p1.endphase.found_to_referee": {
+  "value": "3-5",
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/architecture.md:84"
+ },
+ "p1.kernel.eo_4080": {
+  "value": 42,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:26"
+ },
+ "p1.kernel.eo_5080": {
+  "value": 28,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:25"
+ },
+ "p1.kp1.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/fleet_spec.json budget_usd"
+ },
+ "p1.kp1.commit": {
+  "value": "3217fb3",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/manifest.json code.git_commit"
+ },
+ "p1.kp1.end": {
+  "value": "2026-12-21T17:10:14Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/manifest.json ended_at"
+ },
+ "p1.kp1.loop_min": {
+  "value": 9.24671,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/manifest.json started_at -> ended_at"
+ },
+ "p1.kp1.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/fleet_spec.json machines"
+ },
+ "p1.kp1.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/fleet_state.json machines"
+ },
+ "p1.kp1.spent": {
+  "value": 0.0651698,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.kp1.start": {
+  "value": "2026-12-21T17:00:59Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/manifest.json started_at"
+ },
+ "p1.kp1.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-170050-fff51b/fleet_spec.json tasks"
+ },
+ "p1.kp2.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/fleet_spec.json budget_usd"
+ },
+ "p1.kp2.commit": {
+  "value": "48a22fa",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/manifest.json code.git_commit"
+ },
+ "p1.kp2.end": {
+  "value": "2026-12-21T17:22:45Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/manifest.json ended_at"
+ },
+ "p1.kp2.loop_min": {
+  "value": 5.13117,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/manifest.json started_at -> ended_at"
+ },
+ "p1.kp2.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/fleet_spec.json machines"
+ },
+ "p1.kp2.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/fleet_state.json machines"
+ },
+ "p1.kp2.spent": {
+  "value": 0.0512247,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.kp2.start": {
+  "value": "2026-12-21T17:17:38Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/manifest.json started_at"
+ },
+ "p1.kp2.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-171729-a177e2/fleet_spec.json tasks"
+ },
+ "p1.kp3.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/fleet_spec.json budget_usd"
+ },
+ "p1.kp3.commit": {
+  "value": "48a22fa",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/manifest.json code.git_commit"
+ },
+ "p1.kp3.end": {
+  "value": "2026-12-21T17:27:19Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/manifest.json ended_at"
+ },
+ "p1.kp3.loop_min": {
+  "value": 3.12867,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/manifest.json started_at -> ended_at"
+ },
+ "p1.kp3.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/fleet_spec.json machines"
+ },
+ "p1.kp3.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/fleet_state.json machines"
+ },
+ "p1.kp3.spent": {
+  "value": 0.0513718,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.kp3.start": {
+  "value": "2026-12-21T17:24:12Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/manifest.json started_at"
+ },
+ "p1.kp3.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-172403-80e033/fleet_spec.json tasks"
+ },
+ "p1.kp4.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/fleet_spec.json budget_usd"
+ },
+ "p1.kp4.commit": {
+  "value": "019b5fe",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/manifest.json code.git_commit"
+ },
+ "p1.kp4.end": {
+  "value": "2026-12-21T17:35:25Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/manifest.json ended_at"
+ },
+ "p1.kp4.loop_min": {
+  "value": 5.22105,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/manifest.json started_at -> ended_at"
+ },
+ "p1.kp4.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/fleet_spec.json machines"
+ },
+ "p1.kp4.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/fleet_state.json machines"
+ },
+ "p1.kp4.spent": {
+  "value": 0.0513744,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.kp4.start": {
+  "value": "2026-12-21T17:30:11Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/manifest.json started_at"
+ },
+ "p1.kp4.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-173003-5ce945/fleet_spec.json tasks"
+ },
+ "p1.kpf.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/fleet_spec.json budget_usd"
+ },
+ "p1.kpf.commit": {
+  "value": "211daf6",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/manifest.json code.git_commit"
+ },
+ "p1.kpf.end": {
+  "value": "2026-12-21T17:51:24Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/manifest.json ended_at"
+ },
+ "p1.kpf.loop_min": {
+  "value": 3.1293,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/manifest.json started_at -> ended_at"
+ },
+ "p1.kpf.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/fleet_spec.json machines"
+ },
+ "p1.kpf.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/fleet_state.json machines"
+ },
+ "p1.kpf.spent": {
+  "value": 0.0397154,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.kpf.start": {
+  "value": "2026-12-21T17:48:16Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/manifest.json started_at"
+ },
+ "p1.kpf.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-kernel/runs/20261221-174807-57e87e/fleet_spec.json tasks"
+ },
+ "p1.l06": {
+  "value": "25.92 vs 1.00-1.09",
+  "unit": "text",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:L06"
+ },
+ "p1.law.cK": {
+  "value": 8330.1,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "c x K: expected matches over one E[W] of tries"
+ },
+ "p1.law.coef": {
+  "value": 0.00198581,
+  "unit": "x 2^D tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:E_tries_to_finish_over_2^D"
+ },
+ "p1.law.coef_e3": {
+  "value": 1.98581,
+  "unit": "x 2^D x 1e-3 tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:E_tries_to_finish_over_2^D (x 1e3)"
+ },
+ "p1.law.cv": {
+  "value": 0.184,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:CV_tries_to_finish"
+ },
+ "p1.law.ew_d40_tiny": {
+  "value": 81499425149.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "formula (2^D/M) H_N with N=M=64, D=40"
+ },
+ "p1.law.ew_d40_tiny_log2": {
+  "value": 36.2461,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "formula (2^D/M) H_N with N=M=64, D=40"
+ },
+ "p1.law.ew_d52": {
+  "value": 8943288672429.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:E_tries_D52 (= coef x 2^52)"
+ },
+ "p1.law.ew_d52_log2": {
+  "value": 43.0239,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:E_tries_D52"
+ },
+ "p1.law.ew_d56": {
+  "value": 143092618758864.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:E_tries_D56 (= coef x 2^56)"
+ },
+ "p1.law.ew_d56_log2": {
+  "value": 47.0239,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:E_tries_D56"
+ },
+ "p1.law.groups": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:groups"
+ },
+ "p1.law.harmonic_bias": {
+  "value": -0.0769,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:equal_size_approx_bias"
+ },
+ "p1.law.keys": {
+  "value": 4194813,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:total_keys"
+ },
+ "p1.law.keys_log2": {
+  "value": 22.0002,
+  "unit": "log2 keys",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:total_keys"
+ },
+ "p1.law.matches_per_tiny_task": {
+  "value": 256.0,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "formula tries x K / 2^D with 2^36 tries, K=4,096, D=40"
+ },
+ "p1.law.p_try_d52": {
+  "value": 9.31436e-10,
+  "unit": "per try",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:P_try_hits_any_key_D52"
+ },
+ "p1.law.p_try_d56": {
+  "value": 5.82147e-11,
+  "unit": "per try",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:P_try_hits_any_key_D56"
+ },
+ "p1.law.q05": {
+  "value": 0.7634,
+  "unit": "x mean",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:q05_over_mean"
+ },
+ "p1.law.q95": {
+  "value": 1.3443,
+  "unit": "x mean",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:q95_over_mean"
+ },
+ "p1.law.q99": {
+  "value": 1.5852,
+  "unit": "x mean",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:q99_over_mean"
+ },
+ "p1.law.size_max": {
+  "value": 5120,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:max_group_size"
+ },
+ "p1.law.size_min": {
+  "value": 3072,
+  "unit": "keys",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv:min_group_size"
+ },
+ "p1.law.x_for_1000": {
+  "value": 0.480275,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "x at which E S = 1,000"
+ },
+ "p1.law.x_for_512": {
+  "value": 0.0858246,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "x at which E S = 512"
+ },
+ "p1.ledger.offer_search_block_s": {
+  "value": 19,
+  "unit": "s",
+  "basis": "measured",
+  "source": "sdd/progress.md:98"
+ },
+ "p1.ledger.pass_capacity": {
+  "value": 40,
+  "unit": "machines",
+  "basis": "estimated",
+  "source": "sdd/progress.md:112"
+ },
+ "p1.ledger.phase2_budget": {
+  "value": 100,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "sdd/progress.md:180"
+ },
+ "p1.ledger.r1_asked_note": {
+  "value": "12 + ~15% for slow boots",
+  "unit": "text",
+  "basis": "measured",
+  "source": "sdd/progress.md:150"
+ },
+ "p1.ledger.rl10_low_price": {
+  "value": 0.163,
+  "unit": "USD/h",
+  "basis": "measured",
+  "source": "sdd/progress.md:100"
+ },
+ "p1.ledger.rl11_h": {
+  "value": 1,
+  "unit": "h",
+  "basis": "projected",
+  "source": "sdd/progress.md:115"
+ },
+ "p1.ledger.rl12_rate_ratio": {
+  "value": 1.43,
+  "unit": "ratio",
+  "basis": "measured",
+  "source": "sdd/progress.md:127"
+ },
+ "p1.ledger.rl13_min": {
+  "value": 14,
+  "unit": "min",
+  "basis": "measured",
+  "source": "sdd/progress.md:128"
+ },
+ "p1.ledger.rl13_planned_min": {
+  "value": 30,
+  "unit": "min",
+  "basis": "projected",
+  "source": "sdd/progress.md:128"
+ },
+ "p1.ledger.rl17_solved_pct": {
+  "value": 55,
+  "unit": "%",
+  "basis": "measured",
+  "source": "sdd/progress.md:136"
+ },
+ "p1.ledger.rl17_usd": {
+  "value": 3,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "sdd/progress.md:136"
+ },
+ "p1.ledger.rl20_alt_h": {
+  "value": 2.1,
+  "unit": "h",
+  "basis": "projected",
+  "source": "sdd/progress.md:172"
+ },
+ "p1.ledger.rl20_cards": {
+  "value": 22,
+  "unit": "machines",
+  "basis": "projected",
+  "source": "sdd/progress.md:172"
+ },
+ "p1.ledger.rl20_slower_h": {
+  "value": 0.5,
+  "unit": "h",
+  "basis": "projected",
+  "source": "sdd/progress.md:172"
+ },
+ "p1.ledger.rl20_wait_h": {
+  "value": 1,
+  "unit": "h",
+  "basis": "projected",
+  "source": "sdd/progress.md:172"
+ },
+ "p1.ledger.rl21_quota": {
+  "value": 46,
+  "unit": "replicas",
+  "basis": "measured",
+  "source": "sdd/progress.md:178"
+ },
+ "p1.ledger.rl21_usd": {
+  "value": "3–6",
+  "unit": "USD",
+  "basis": "projected",
+  "source": "sdd/progress.md:178"
+ },
+ "p1.ledger.rl22_h": {
+  "value": 3,
+  "unit": "h",
+  "basis": "projected",
+  "source": "sdd/progress.md:186"
+ },
+ "p1.ledger.rl5_usd": {
+  "value": 1,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "sdd/progress.md:50"
+ },
+ "p1.ledger.rl8_budget": {
+  "value": 45,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "sdd/progress.md:81"
+ },
+ "p1.ledger.rl9_usd": {
+  "value": 3,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "sdd/progress.md:97"
+ },
+ "p1.ledger.run1_offers_at_launch": {
+  "value": 5,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "sdd/progress.md:123"
+ },
+ "p1.ledger.run5_at_14min": {
+  "value": 131,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "sdd/progress.md:128"
+ },
+ "p1.ledger.salad_supply_1725": {
+  "value": 78,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "sdd/progress.md:160"
+ },
+ "p1.ledger.unattended_h": {
+  "value": 12,
+  "unit": "h",
+  "basis": "measured",
+  "source": "sdd/progress.md:185"
+ },
+ "p1.ledger.vast5080_offers": {
+  "value": 17,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "sdd/progress.md:125"
+ },
+ "p1.ledger.watcher_reserve": {
+  "value": 3,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "sdd/progress.md:36"
+ },
+ "p1.mid.R_run1_hi": {
+  "value": 5.3,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:66"
+ },
+ "p1.mid.R_run1_lo": {
+  "value": 5.0,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:66"
+ },
+ "p1.mid.R_run5_hi": {
+  "value": 6.4,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:66"
+ },
+ "p1.mid.R_run5_lo": {
+  "value": 5.9,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:66"
+ },
+ "p1.mid.clock_ok_hosts": {
+  "value": 21,
+  "unit": "hosts",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:211"
+ },
+ "p1.mid.epoch_switch_ms": {
+  "value": 16,
+  "unit": "ms",
+  "basis": "estimated",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:210"
+ },
+ "p1.mid.epoch_switch_pct": {
+  "value": 0.05,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:210"
+ },
+ "p1.mid.handoff_gap_run1": {
+  "value": 14.4,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:124"
+ },
+ "p1.mid.host_spread_hi": {
+  "value": 7,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:33"
+ },
+ "p1.mid.host_spread_lo": {
+  "value": -12,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:33"
+ },
+ "p1.mid.idle_per_task_run1": {
+  "value": 37.4,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:125"
+ },
+ "p1.mid.idle_per_task_run5": {
+  "value": 35.1,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:125"
+ },
+ "p1.mid.launch_edge_pct": {
+  "value": 0.8,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:209"
+ },
+ "p1.mid.m07_offset_s": {
+  "value": 234,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:163"
+ },
+ "p1.mid.offers_4080": {
+  "value": "2-5",
+  "unit": "offers",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:172"
+ },
+ "p1.mid.over_rent": {
+  "value": "15–20",
+  "unit": "%",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:277"
+ },
+ "p1.mid.overlap_obs_run5": {
+  "value": 9.4,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:69"
+ },
+ "p1.mid.overlap_pred_run5": {
+  "value": 6.65,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:69"
+ },
+ "p1.mid.run1_boot_hi": {
+  "value": 230,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:45"
+ },
+ "p1.mid.run1_boot_lo": {
+  "value": 80,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:45"
+ },
+ "p1.mid.run1_m09": {
+  "value": -15,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:31"
+ },
+ "p1.mid.run1_rate_vs_probe": {
+  "value": -0.3,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:27"
+ },
+ "p1.mid.run5_late_hi": {
+  "value": 764,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:46"
+ },
+ "p1.mid.run5_late_lo": {
+  "value": 584,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:46"
+ },
+ "p1.mid.run5_rate_vs_probe": {
+  "value": -9.3,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:27"
+ },
+ "p1.mid.run5_slow_worker_down": {
+  "value": 7.5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:112"
+ },
+ "p1.mid.run5_stale_per_swap": {
+  "value": 1.8,
+  "unit": "messages/swap",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:92"
+ },
+ "p1.mid.stale_eff_R_run1": {
+  "value": 5.1,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:86"
+ },
+ "p1.mid.stale_eff_R_run5": {
+  "value": 6.0,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:86"
+ },
+ "p1.mid.util_run1": {
+  "value": 0.95,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:126"
+ },
+ "p1.mid.util_run5": {
+  "value": 0.969,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:126"
+ },
+ "p1.money.cap": {
+  "value": 100,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:406"
+ },
+ "p1.money.chain_runs": {
+  "value": 8.40007,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "manifests run 1 + run 5"
+ },
+ "p1.money.d56_left": {
+  "value": 0.4509,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "budget - spent, P1-D56"
+ },
+ "p1.money.d56_tail_salad": {
+  "value": 0.3875,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tail_usd_salad"
+ },
+ "p1.money.d56_tail_vast": {
+  "value": 0.665063,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:P1-D56 tail_usd_vast"
+ },
+ "p1.money.ledger_close": {
+  "value": 42.38,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "sdd/progress.md:226"
+ },
+ "p1.money.machine_total": {
+  "value": 81.1,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/claims.csv:M07"
+ },
+ "p1.money.p1_machine": {
+  "value": 35.72,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/findings.md:281"
+ },
+ "p1.money.p1_other_tail": {
+  "value": 3.44,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:281"
+ },
+ "p1.money.p1_salad_tail": {
+  "value": 3.42,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:281"
+ },
+ "p1.money.recheck_ledger": {
+  "value": "~0.05",
+  "unit": "USD",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:B04 (report_value)"
+ },
+ "p1.money.rotate52_runs": {
+  "value": 8.53077,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "manifests R1 + run 3 + scale"
+ },
+ "p1.money.run1_over_r1": {
+  "value": 2.57052,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "accounted spend run 1 / R1"
+ },
+ "p1.money.salad_tail_all": {
+  "value": 21.59,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/build/claims.csv:M08"
+ },
+ "p1.money.small_runs": {
+  "value": 0.97942,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "sum of manifests of probes, tiny live runs, Salad checks, kernel probes"
+ },
+ "p1.money.total_ledger": {
+  "value": 42.4965,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/build/claims.csv:M01"
+ },
+ "p1.money.total_manifests": {
+  "value": 42.5794,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "sum of the phase-1 manifests' fleet.spent_usd + watcher $0.12 (re-added here)"
+ },
+ "p1.pass.small_vs_large": {
+  "value": "0.58-0.64 vs 1.21-1.51",
+  "unit": "text",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:L05"
+ },
+ "p1.probe1.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/fleet_spec.json budget_usd"
+ },
+ "p1.probe1.commit": {
+  "value": "237fe51",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/manifest.json code.git_commit"
+ },
+ "p1.probe1.end": {
+  "value": "2026-12-21T14:27:57Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/manifest.json ended_at"
+ },
+ "p1.probe1.loop_min": {
+  "value": 3.1309,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/manifest.json started_at -> ended_at"
+ },
+ "p1.probe1.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/fleet_spec.json machines"
+ },
+ "p1.probe1.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/fleet_state.json machines"
+ },
+ "p1.probe1.spent": {
+  "value": 0.0557336,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.probe1.start": {
+  "value": "2026-12-21T14:24:49Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/manifest.json started_at"
+ },
+ "p1.probe1.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-142440-e0e72a/fleet_spec.json tasks"
+ },
+ "p1.probe2r.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/fleet_spec.json budget_usd"
+ },
+ "p1.probe2r.commit": {
+  "value": "628750d",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/manifest.json code.git_commit"
+ },
+ "p1.probe2r.end": {
+  "value": "2026-12-21T14:43:33Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/manifest.json ended_at"
+ },
+ "p1.probe2r.loop_min": {
+  "value": 11.0441,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/manifest.json started_at -> ended_at"
+ },
+ "p1.probe2r.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/fleet_spec.json machines"
+ },
+ "p1.probe2r.machines_rented": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/fleet_state.json machines"
+ },
+ "p1.probe2r.spent": {
+  "value": 0.0,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.probe2r.start": {
+  "value": "2026-12-21T14:32:30Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/manifest.json started_at"
+ },
+ "p1.probe2r.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143222-f2c144/fleet_spec.json tasks"
+ },
+ "p1.probe2v.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/fleet_spec.json budget_usd"
+ },
+ "p1.probe2v.commit": {
+  "value": "628750d",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/manifest.json code.git_commit"
+ },
+ "p1.probe2v.end": {
+  "value": "2026-12-21T14:35:57Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/manifest.json ended_at"
+ },
+ "p1.probe2v.loop_min": {
+  "value": 3.62729,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/manifest.json started_at -> ended_at"
+ },
+ "p1.probe2v.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/fleet_spec.json machines"
+ },
+ "p1.probe2v.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/fleet_state.json machines"
+ },
+ "p1.probe2v.spent": {
+  "value": 0.0579276,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.probe2v.start": {
+  "value": "2026-12-21T14:32:19Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/manifest.json started_at"
+ },
+ "p1.probe2v.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-143210-d31a7e/fleet_spec.json tasks"
+ },
+ "p1.probe3.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/fleet_spec.json budget_usd"
+ },
+ "p1.probe3.commit": {
+  "value": "628750d",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/manifest.json code.git_commit"
+ },
+ "p1.probe3.end": {
+  "value": "2026-12-21T14:46:58Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/manifest.json ended_at"
+ },
+ "p1.probe3.loop_min": {
+  "value": 3.08669,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/manifest.json started_at -> ended_at"
+ },
+ "p1.probe3.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/fleet_spec.json machines"
+ },
+ "p1.probe3.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/fleet_state.json machines"
+ },
+ "p1.probe3.spent": {
+  "value": 0.0525277,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.probe3.start": {
+  "value": "2026-12-21T14:43:53Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/manifest.json started_at"
+ },
+ "p1.probe3.tasks": {
+  "value": 1,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-144345-376bc0/fleet_spec.json tasks"
+ },
+ "p1.proj.d56_rl20_h": {
+  "value": 2.9,
+  "unit": "h",
+  "basis": "projected",
+  "source": "sdd/progress.md:172"
+ },
+ "p1.proj.d56_search_corr_s": {
+  "value": 12152,
+  "unit": "s",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:M7 (note: right expectation 7.7% higher)"
+ },
+ "p1.proj.d56_search_s": {
+  "value": 11217,
+  "unit": "s",
+  "basis": "projected",
+  "source": "research/20-live-tasks/spend.md:31"
+ },
+ "p1.proj.d56_x12_h": {
+  "value": 6.85,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:248"
+ },
+ "p1.proj.d56_x12_usd": {
+  "value": 20.9,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:248"
+ },
+ "p1.proj.d56_x24_h": {
+  "value": 3.6,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:264"
+ },
+ "p1.proj.d56_x24_usd": {
+  "value": 21.5,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:264"
+ },
+ "p1.proj.r0_search_s": {
+  "value": 176,
+  "unit": "s",
+  "basis": "projected",
+  "source": "sdd/progress.md:149"
+ },
+ "p1.proj.r1_hi_h": {
+  "value": 0.68,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:245"
+ },
+ "p1.proj.r1_lo_h": {
+  "value": 0.45,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:245"
+ },
+ "p1.proj.r1_mid_h": {
+  "value": 0.51,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:245"
+ },
+ "p1.proj.r1_search_corr_s": {
+  "value": 1902,
+  "unit": "s",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv:M7 (note: right expectation 7.7% higher)"
+ },
+ "p1.proj.r1_search_s": {
+  "value": 1756,
+  "unit": "s",
+  "basis": "projected",
+  "source": "research/20-live-tasks/spend.md:23"
+ },
+ "p1.proj.r1_usd": {
+  "value": 1.71,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:245"
+ },
+ "p1.proj.r1_usd_hi": {
+  "value": 2.38,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:245"
+ },
+ "p1.proj.r1_usd_lo": {
+  "value": 1.4,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:245"
+ },
+ "p1.proj.r1_vs_obs": {
+  "value": -0.145977,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "R1 observed / projected mid - 1"
+ },
+ "p1.proj.rot_d52_h": {
+  "value": 0.6,
+  "unit": "h",
+  "basis": "projected",
+  "source": "specs/2026-12-21-powchain-rotating-v-design.md:17"
+ },
+ "p1.proj.rot_d56_gain": {
+  "value": 25,
+  "unit": "%",
+  "basis": "projected",
+  "source": "specs/2026-12-21-powchain-rotating-v-design.md:17"
+ },
+ "p1.proj.run1_additive_h": {
+  "value": 2.38,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/probe-analysis.md:221"
+ },
+ "p1.proj.run1_additive_usd": {
+  "value": 9.0,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/probe-analysis.md:221"
+ },
+ "p1.proj.run1_mid_p50_h": {
+  "value": 2.16,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:141"
+ },
+ "p1.proj.run1_mid_p5_h": {
+  "value": 2.02,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:141"
+ },
+ "p1.proj.run1_mid_p95_h": {
+  "value": 2.42,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:141"
+ },
+ "p1.proj.run1_mid_usd": {
+  "value": 5.3,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:145"
+ },
+ "p1.proj.run1_overlap_h": {
+  "value": 2.12,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/probe-analysis.md:221"
+ },
+ "p1.proj.run1_overlap_usd": {
+  "value": 8.1,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/probe-analysis.md:221"
+ },
+ "p1.proj.run1_spec_h": {
+  "value": "2.0–2.2",
+  "unit": "h",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:161"
+ },
+ "p1.proj.run1_spec_msgs": {
+  "value": 50000,
+  "unit": "messages",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:164"
+ },
+ "p1.proj.run1_spec_usd": {
+  "value": 7.2,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:162"
+ },
+ "p1.proj.run1_vs_obs": {
+  "value": 0.034563,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "run 1 observed / midpoint of 2.12-2.38 h - 1"
+ },
+ "p1.proj.run3_hi_h": {
+  "value": 0.44,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:247"
+ },
+ "p1.proj.run3_lo_h": {
+  "value": 0.23,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:247"
+ },
+ "p1.proj.run3_mid_h": {
+  "value": 0.31,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:247"
+ },
+ "p1.proj.run3_usd": {
+  "value": 3.2,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:247"
+ },
+ "p1.proj.run3_vs_obs": {
+  "value": 0.148565,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "run 3 observed / projected mid - 1"
+ },
+ "p1.proj.run5_midrun_h": {
+  "value": 8.5,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/20-live-tasks/run1-run5-midrun.md:151"
+ },
+ "p1.proj.run5_rl12_h": {
+  "value": "6.6–7.8",
+  "unit": "h",
+  "basis": "projected",
+  "source": "sdd/progress.md:127"
+ },
+ "p1.proj.run5_rl12_usd": {
+  "value": "23–29",
+  "unit": "USD",
+  "basis": "projected",
+  "source": "sdd/progress.md:127"
+ },
+ "p1.proj.run5_spec_h": {
+  "value": 7.3,
+  "unit": "h",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:391"
+ },
+ "p1.proj.run5_spec_usd": {
+  "value": 24,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:391"
+ },
+ "p1.proj.scale_h": {
+  "value": "not recorded",
+  "unit": "h",
+  "basis": "projected",
+  "source": "ledger R-L21 states a budget ($8) and the questions, no time projection"
+ },
+ "p1.proj.spec_pass12": {
+  "value": 0.6,
+  "unit": "s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:401"
+ },
+ "p1.proj.spec_pass30": {
+  "value": 1.5,
+  "unit": "s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:402"
+ },
+ "p1.proj.spec_rate": {
+  "value": 0.62,
+  "unit": "G tries/s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:155"
+ },
+ "p1.proj.spec_rate_log2": {
+  "value": 29.2077,
+  "unit": "log2 tries/s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:155 (log2 of x 1e9)"
+ },
+ "p1.proj.spec_rate_own": {
+  "value": 0.49,
+  "unit": "G tries/s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:155"
+ },
+ "p1.proj.spec_rate_own_log2": {
+  "value": 28.8682,
+  "unit": "log2 tries/s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:155 (log2 of x 1e9)"
+ },
+ "p1.proj.spec_rtt": {
+  "value": "6–7",
+  "unit": "s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:259"
+ },
+ "p1.proj.spec_rtt_worst": {
+  "value": 10,
+  "unit": "s",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:259"
+ },
+ "p1.r0.accepted": {
+  "value": 64,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl verdicts"
+ },
+ "p1.r0.already_solved": {
+  "value": 9,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl verdicts"
+ },
+ "p1.r0.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/fleet_spec.json budget_usd"
+ },
+ "p1.r0.commit": {
+  "value": "664421a",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/manifest.json code.git_commit"
+ },
+ "p1.r0.down_max": {
+  "value": 3.4,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl seen lines"
+ },
+ "p1.r0.down_med": {
+  "value": 3.211,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r0.down_n": {
+  "value": 27,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl seen lines"
+ },
+ "p1.r0.down_p10": {
+  "value": 3.0566,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r0.down_p90": {
+  "value": 3.3622,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r0.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl verdicts"
+ },
+ "p1.r0.end": {
+  "value": "2026-12-21T16:59:53Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/manifest.json ended_at"
+ },
+ "p1.r0.goal_min": {
+  "value": 4.46065,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.r0.goal_s": {
+  "value": 267.639,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.r0.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl verdicts"
+ },
+ "p1.r0.loop_min": {
+  "value": 5.11111,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/manifest.json started_at -> ended_at"
+ },
+ "p1.r0.loop_to_last_s": {
+  "value": 266,
+  "unit": "s",
+  "basis": "measured",
+  "source": "sdd/progress.md:149"
+ },
+ "p1.r0.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/fleet_spec.json machines"
+ },
+ "p1.r0.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/fleet_state.json machines"
+ },
+ "p1.r0.messages": {
+  "value": 73,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.r0.msgs_per_solution": {
+  "value": 1.14062,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl messages / accepted"
+ },
+ "p1.r0.pass_med": {
+  "value": 0.19,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/manifest.json fleet.live.pass_s"
+ },
+ "p1.r0.rate": {
+  "value": 0.462,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:30"
+ },
+ "p1.r0.rate_log2": {
+  "value": 28.7833,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:30 (log2 of x 1e9)"
+ },
+ "p1.r0.solved": {
+  "value": 64,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl accepted verdicts"
+ },
+ "p1.r0.spent": {
+  "value": 0.0456102,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-165437-d1db66/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.r0.stale": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl verdicts"
+ },
+ "p1.r0.start": {
+  "value": "2026-12-21T16:54:46Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/manifest.json started_at"
+ },
+ "p1.r0.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/fleet_spec.json tasks"
+ },
+ "p1.r0.up_max": {
+  "value": 5.296,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl call at - read_at"
+ },
+ "p1.r0.up_med": {
+  "value": 2.041,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl call at - read_at"
+ },
+ "p1.r0.up_n": {
+  "value": 73,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl call at - read_at"
+ },
+ "p1.r0.up_p10": {
+  "value": 0.939,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl call at - read_at"
+ },
+ "p1.r0.up_p90": {
+  "value": 2.703,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/live/log.jsonl call at - read_at"
+ },
+ "p1.r0.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-165437-d1db66/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.r0b.accepted": {
+  "value": 64,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl verdicts"
+ },
+ "p1.r0b.already_solved": {
+  "value": 15,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl verdicts"
+ },
+ "p1.r0b.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/fleet_spec.json budget_usd"
+ },
+ "p1.r0b.commit": {
+  "value": "4fbe914",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/manifest.json code.git_commit"
+ },
+ "p1.r0b.down_max": {
+  "value": 4.111,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl seen lines"
+ },
+ "p1.r0b.down_med": {
+  "value": 1.9775,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r0b.down_n": {
+  "value": 20,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl seen lines"
+ },
+ "p1.r0b.down_p10": {
+  "value": 1.7428,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r0b.down_p90": {
+  "value": 3.2461,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r0b.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl verdicts"
+ },
+ "p1.r0b.end": {
+  "value": "2026-12-21T17:59:15Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/manifest.json ended_at"
+ },
+ "p1.r0b.gain": {
+  "value": 0.37013,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "R0b / R0 in-task rate - 1"
+ },
+ "p1.r0b.goal_min": {
+  "value": 3.76203,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.r0b.goal_s": {
+  "value": 225.722,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.r0b.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl verdicts"
+ },
+ "p1.r0b.loop_min": {
+  "value": 4.41167,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/manifest.json started_at -> ended_at"
+ },
+ "p1.r0b.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/fleet_spec.json machines"
+ },
+ "p1.r0b.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/fleet_state.json machines"
+ },
+ "p1.r0b.messages": {
+  "value": 79,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.r0b.msgs_per_solution": {
+  "value": 1.23438,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl messages / accepted"
+ },
+ "p1.r0b.pass_med": {
+  "value": 0.207,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/manifest.json fleet.live.pass_s"
+ },
+ "p1.r0b.rate": {
+  "value": 0.633,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:30"
+ },
+ "p1.r0b.rate_log2": {
+  "value": 29.2376,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:30 (log2 of x 1e9)"
+ },
+ "p1.r0b.solved": {
+  "value": 64,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl accepted verdicts"
+ },
+ "p1.r0b.spent": {
+  "value": 0.0434943,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-175441-26824c/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.r0b.stale": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl verdicts"
+ },
+ "p1.r0b.start": {
+  "value": "2026-12-21T17:54:50Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/manifest.json started_at"
+ },
+ "p1.r0b.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/fleet_spec.json tasks"
+ },
+ "p1.r0b.up_max": {
+  "value": 3.392,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl call at - read_at"
+ },
+ "p1.r0b.up_med": {
+  "value": 2.392,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl call at - read_at"
+ },
+ "p1.r0b.up_n": {
+  "value": 79,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl call at - read_at"
+ },
+ "p1.r0b.up_p10": {
+  "value": 1.3004,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl call at - read_at"
+ },
+ "p1.r0b.up_p90": {
+  "value": 2.944,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/live/log.jsonl call at - read_at"
+ },
+ "p1.r0b.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-175441-26824c/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.r1.accepted": {
+  "value": 1024,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl verdicts"
+ },
+ "p1.r1.agg_rate_g": {
+  "value": 5.01339,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.r1.agg_rate_log2": {
+  "value": 32.2231,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.r1.alive_mean": {
+  "value": 14.0092,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1"
+ },
+ "p1.r1.alive_peak": {
+  "value": 14.5,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 max_alive_1min"
+ },
+ "p1.r1.already_solved": {
+  "value": 32,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl verdicts"
+ },
+ "p1.r1.boot_share": {
+  "value": 0.186597,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1"
+ },
+ "p1.r1.budget": {
+  "value": 5.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_spec.json budget_usd"
+ },
+ "p1.r1.card_rate_g": {
+  "value": 0.468673,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:R1 per_card_rate_G_per_s"
+ },
+ "p1.r1.card_rate_log2": {
+  "value": 28.804,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:R1 per_card_rate_G_per_s"
+ },
+ "p1.r1.commit": {
+  "value": "d54c20f",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/manifest.json code.git_commit"
+ },
+ "p1.r1.dead_launch_usd": {
+  "value": 0.0837411,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/machines.csv R1 machines ended as dead launches, machine_usd"
+ },
+ "p1.r1.dead_launches": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_state.json end_reason 'dead launch'"
+ },
+ "p1.r1.down_max": {
+  "value": 14.719,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl seen lines"
+ },
+ "p1.r1.down_med": {
+  "value": 2.06,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r1.down_n": {
+  "value": 3153,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl seen lines"
+ },
+ "p1.r1.down_p10": {
+  "value": 1.4072,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r1.down_p90": {
+  "value": 2.9756,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.r1.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl verdicts"
+ },
+ "p1.r1.end": {
+  "value": "2026-12-21T17:27:54Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/manifest.json ended_at"
+ },
+ "p1.r1.exp_at_1000": {
+  "value": 1001.52,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "expected groups solved at the tries of solution 1,000"
+ },
+ "p1.r1.exp_mean_min": {
+  "value": 30.6025,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_expected_time.csv:R1 time_to_mean_tries_min"
+ },
+ "p1.r1.exp_p05_min": {
+  "value": 23.1249,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:R1 time_to_p05_tries_min"
+ },
+ "p1.r1.exp_p95_min": {
+  "value": 40.7936,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_expected_time.csv:R1 time_to_p95_tries_min"
+ },
+ "p1.r1.goal_clock_min_perf": {
+  "value": 26.113,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:R1 goal_clock_min"
+ },
+ "p1.r1.goal_min": {
+  "value": 26.1331,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.r1.goal_s": {
+  "value": 1567.99,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.r1.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl verdicts"
+ },
+ "p1.r1.loop_min": {
+  "value": 27.4647,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/manifest.json started_at -> ended_at"
+ },
+ "p1.r1.machine_h": {
+  "value": 6.40338,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:R1"
+ },
+ "p1.r1.machine_usd": {
+  "value": 1.63497,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 machine_usd"
+ },
+ "p1.r1.machines_asked": {
+  "value": 14,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_spec.json machines"
+ },
+ "p1.r1.machines_rented": {
+  "value": 15,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_state.json machines"
+ },
+ "p1.r1.messages": {
+  "value": 1056,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.r1.msgs_per_solution": {
+  "value": 1.03125,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl messages / accepted"
+ },
+ "p1.r1.never_searched": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 dead_launches (machines that never searched)"
+ },
+ "p1.r1.pass_med": {
+  "value": 0.579,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/manifest.json fleet.live.pass_s"
+ },
+ "p1.r1.peak_rate_g": {
+  "value": 6.22553,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 peak_agg_rate_G_per_s_1min"
+ },
+ "p1.r1.pow_cdf": {
+  "value": 0.269055,
+  "unit": "quantile",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 pow_cdf_at_W"
+ },
+ "p1.r1.race_expected": {
+  "value": 23.3482,
+  "unit": "messages",
+  "basis": "derived",
+  "source": "mean fleet rate x mean group size / 2^D x w x 1,024 (w assumed)"
+ },
+ "p1.r1.rent_span_min": {
+  "value": 20.3388,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_state.json rented_at"
+ },
+ "p1.r1.rented_runpod": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_state.json machines by provider"
+ },
+ "p1.r1.rented_salad": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_state.json machines by provider"
+ },
+ "p1.r1.rented_vast": {
+  "value": 15,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_state.json machines by provider"
+ },
+ "p1.r1.search_obs_s": {
+  "value": 1567.99,
+  "unit": "s",
+  "basis": "measured",
+  "source": "R1 log.jsonl version 0 -> last solution"
+ },
+ "p1.r1.search_share": {
+  "value": 0.727039,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1"
+ },
+ "p1.r1.searched_over_ew": {
+  "value": 0.878298,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 tries_searched_mid / E[W]"
+ },
+ "p1.r1.searching_mean": {
+  "value": 10.697,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1"
+ },
+ "p1.r1.solved": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl accepted verdicts"
+ },
+ "p1.r1.spent": {
+  "value": 2.2663,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-170017-4d5868/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.r1.stale": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl verdicts"
+ },
+ "p1.r1.start": {
+  "value": "2026-12-21T17:00:26Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/manifest.json started_at"
+ },
+ "p1.r1.tail_salad_usd": {
+  "value": 0.0,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:R1 tail_usd_salad"
+ },
+ "p1.r1.tail_usd": {
+  "value": 0.631325,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:R1 tail_usd"
+ },
+ "p1.r1.tasks": {
+  "value": 50,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_spec.json tasks"
+ },
+ "p1.r1.tasks_verified": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:R1"
+ },
+ "p1.r1.tries_est_share": {
+  "value": 0.300109,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv:R1 tries_estimated_share"
+ },
+ "p1.r1.tries_searched": {
+  "value": 7854873000000.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 tries_searched_mid"
+ },
+ "p1.r1.tries_searched_log2": {
+  "value": 42.8367,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 tries_searched_mid"
+ },
+ "p1.r1.tries_verified_log2": {
+  "value": 42.3219,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:R1"
+ },
+ "p1.r1.up_max": {
+  "value": 9.774,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl call at - read_at"
+ },
+ "p1.r1.up_med": {
+  "value": 2.391,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl call at - read_at"
+ },
+ "p1.r1.up_n": {
+  "value": 1056,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl call at - read_at"
+ },
+ "p1.r1.up_p10": {
+  "value": 1.388,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl call at - read_at"
+ },
+ "p1.r1.up_p90": {
+  "value": 3.6565,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/live/log.jsonl call at - read_at"
+ },
+ "p1.r1.usd2p40_accounted": {
+  "value": 0.317232,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 usd_accounted_per_1e12_searched x 1.0995"
+ },
+ "p1.r1.usd2p40_machine": {
+  "value": 0.228861,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 usd_machine_per_1e12_searched x 1.0995"
+ },
+ "p1.r1.vast_rate": {
+  "value": 0.4474,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.R1.vast.RTX5080.rate"
+ },
+ "p1.r1.vast_rate_hi": {
+  "value": 0.5146,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.R1.vast.RTX5080.rate (high)"
+ },
+ "p1.r1.vast_rate_hi_log2": {
+  "value": 28.9389,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.R1.vast.RTX5080.rate (high) (log2 of x 1e9)"
+ },
+ "p1.r1.vast_rate_lo": {
+  "value": 0.4397,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.R1.vast.RTX5080.rate (low)"
+ },
+ "p1.r1.vast_rate_lo_log2": {
+  "value": 28.7119,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.R1.vast.RTX5080.rate (low) (log2 of x 1e9)"
+ },
+ "p1.r1.vast_rate_log2": {
+  "value": 28.737,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.R1.vast.RTX5080.rate (log2 of x 1e9)"
+ },
+ "p1.r1.verified_over_ew": {
+  "value": 0.614713,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:R1 tries_verified / E[W]"
+ },
+ "p1.r1.work_log2": {
+  "value": 39.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-170017-4d5868/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.r1.x_at_1000": {
+  "value": 0.489012,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 1,000 / E[W]"
+ },
+ "p1.r1.x_at_512": {
+  "value": 0.0894218,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 512 / E[W]"
+ },
+ "p1.race.w_s": {
+  "value": 5.0,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "feedback window: hit found -> referee -> publish -> worker -> next launch (about 5 s from the measured medians)"
+ },
+ "p1.ratio.r1_over_d56_vast": {
+  "value": 1.268,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:live.R1->P1-D56.vast.RTX5080"
+ },
+ "p1.ratio.r1_over_d56_vast_hi": {
+  "value": 1.3,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:live.R1->P1-D56.vast.RTX5080 (high)"
+ },
+ "p1.ratio.r1_over_d56_vast_lo": {
+  "value": 1.104,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "facts/perf/claims.csv:live.R1->P1-D56.vast.RTX5080 (low)"
+ },
+ "p1.recheck.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/fleet_spec.json budget_usd"
+ },
+ "p1.recheck.commit": {
+  "value": "948c191",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/manifest.json code.git_commit"
+ },
+ "p1.recheck.end": {
+  "value": "2026-12-21T16:03:43Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/manifest.json ended_at"
+ },
+ "p1.recheck.loop_min": {
+  "value": 18.6376,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/manifest.json started_at -> ended_at"
+ },
+ "p1.recheck.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/fleet_spec.json machines"
+ },
+ "p1.recheck.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/fleet_state.json machines"
+ },
+ "p1.recheck.min": {
+  "value": 18.6,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:47"
+ },
+ "p1.recheck.spent": {
+  "value": 0.134745,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.recheck.start": {
+  "value": "2026-12-21T15:45:05Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/manifest.json started_at"
+ },
+ "p1.recheck.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/fleet_spec.json tasks"
+ },
+ "p1.recheck.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-154456-b52a9e/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.report.chain_x": {
+  "value": 3.0,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase1-report.md:36"
+ },
+ "p1.report.d56_rate": {
+  "value": 11.8,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase1-report.md:60"
+ },
+ "p1.report.d56_rate_log2": {
+  "value": 33.4581,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase1-report.md:60 (log2 of x 1e9)"
+ },
+ "p1.report.d56_verified_x": {
+  "value": 1.43,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase1-report.md:62"
+ },
+ "p1.report.run3_cards": {
+  "value": "22 x RTX 5080 (17 Vast, 5 Salad; 30 asked)",
+  "unit": "text",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:33"
+ },
+ "p1.report.scale_msgs": {
+  "value": 1060,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:34"
+ },
+ "p1.report.speedup": {
+  "value": "5-8x",
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase1-report.md:45"
+ },
+ "p1.report.up_label": {
+  "value": "hit found -> referee",
+  "unit": "text",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:98"
+ },
+ "p1.run0.b1_runpod": {
+  "value": 0.42,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:32"
+ },
+ "p1.run0.b1_vast": {
+  "value": 1.1,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:32"
+ },
+ "p1.run0.b2_runpod": {
+  "value": 1.5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:33"
+ },
+ "p1.run0.b2_vast": {
+  "value": 2.4,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:33"
+ },
+ "p1.run0.blackout_max_s": {
+  "value": 35,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:87"
+ },
+ "p1.run0.blackout_min_s": {
+  "value": 17,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:87"
+ },
+ "p1.run0.blackout_runpod_pct": {
+  "value": 4.6,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:99"
+ },
+ "p1.run0.blackout_runpod_s": {
+  "value": 28,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:99"
+ },
+ "p1.run0.blackout_vast_pct": {
+  "value": 7.4,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:99"
+ },
+ "p1.run0.blackout_vast_s": {
+  "value": 54,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:99"
+ },
+ "p1.run0.down_min_runpod": {
+  "value": 1.32,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:64"
+ },
+ "p1.run0.down_min_vast": {
+  "value": 1.39,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:64"
+ },
+ "p1.run0.down_runpod": {
+  "value": 2.36,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:29"
+ },
+ "p1.run0.down_vast": {
+  "value": 2.45,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:29"
+ },
+ "p1.run0.idle_hi_pct": {
+  "value": 19,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:170"
+ },
+ "p1.run0.idle_lo_pct": {
+  "value": 11,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:170"
+ },
+ "p1.run0.interval_runpod": {
+  "value": 6.71,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:28"
+ },
+ "p1.run0.interval_vast": {
+  "value": 8.95,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:28"
+ },
+ "p1.run0.matches_per_task": {
+  "value": "254, 246, 240 (Vast); 271, 269, 241, 249 (RunPod)",
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:122"
+ },
+ "p1.run0.probe_runpod": {
+  "value": 0.561,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:151"
+ },
+ "p1.run0.probe_runpod_log2": {
+  "value": 29.0634,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:151 (log2 of x 1e9)"
+ },
+ "p1.run0.probe_vast": {
+  "value": 0.393,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:150"
+ },
+ "p1.run0.probe_vast_log2": {
+  "value": 28.55,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:150 (log2 of x 1e9)"
+ },
+ "p1.run0.rate_runpod": {
+  "value": 0.55,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:151"
+ },
+ "p1.run0.rate_runpod_log2": {
+  "value": 29.0349,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:151 (log2 of x 1e9)"
+ },
+ "p1.run0.rate_vast": {
+  "value": 0.385,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:150"
+ },
+ "p1.run0.rate_vast_log2": {
+  "value": 28.5203,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:150 (log2 of x 1e9)"
+ },
+ "p1.run0.rate_vs_spec_low": {
+  "value": 0.214286,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "1 - run 0 Vast in-task rate / design's low estimate"
+ },
+ "p1.run0.ref_runpod": {
+  "value": 0.17,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:34"
+ },
+ "p1.run0.ref_vast": {
+  "value": 0.17,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:34"
+ },
+ "p1.run0.rtt_runpod": {
+  "value": 5.0,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:45"
+ },
+ "p1.run0.rtt_runpod_p90": {
+  "value": 6.5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:45"
+ },
+ "p1.run0.rtt_vast": {
+  "value": 6.5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:44"
+ },
+ "p1.run0.rtt_vast_p90": {
+  "value": 8.0,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:44"
+ },
+ "p1.run0.search_runpod": {
+  "value": 1.53,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:31"
+ },
+ "p1.run0.search_vast": {
+  "value": 1.53,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:31"
+ },
+ "p1.run0.share_ref": {
+  "value": 2,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:58"
+ },
+ "p1.run0.share_search_runpod": {
+  "value": 32,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:56"
+ },
+ "p1.run0.share_search_vast": {
+  "value": 28,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:56"
+ },
+ "p1.run0.share_up_runpod": {
+  "value": 24,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:57"
+ },
+ "p1.run0.share_up_vast": {
+  "value": 41,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:57"
+ },
+ "p1.run0.solution_share_runpod": {
+  "value": 6,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:127"
+ },
+ "p1.run0.solution_share_vast": {
+  "value": 7,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:127"
+ },
+ "p1.run0.stale_model_runpod": {
+  "value": 10,
+  "unit": "messages/swap",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run0.md:125"
+ },
+ "p1.run0.stale_model_vast": {
+  "value": 9.3,
+  "unit": "messages/swap",
+  "basis": "derived",
+  "source": "research/20-live-tasks/run0.md:124"
+ },
+ "p1.run0.stale_obs_runpod": {
+  "value": 11.7,
+  "unit": "messages/swap",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:125"
+ },
+ "p1.run0.stale_obs_vast": {
+  "value": 9.5,
+  "unit": "messages/swap",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:124"
+ },
+ "p1.run0.switch_cost_s": {
+  "value": 0.02,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:155"
+ },
+ "p1.run0.switch_runpod": {
+  "value": 0.42,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:30"
+ },
+ "p1.run0.switch_vast": {
+  "value": 0.14,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/run0.md:30"
+ },
+ "p1.run0r.accepted": {
+  "value": 64,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl verdicts"
+ },
+ "p1.run0r.already_solved": {
+  "value": 256,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl verdicts"
+ },
+ "p1.run0r.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/fleet_spec.json budget_usd"
+ },
+ "p1.run0r.commit": {
+  "value": "0562dd8",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/manifest.json code.git_commit"
+ },
+ "p1.run0r.down_max": {
+  "value": 3.333,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl seen lines"
+ },
+ "p1.run0r.down_med": {
+  "value": 2.358,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run0r.down_n": {
+  "value": 62,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl seen lines"
+ },
+ "p1.run0r.down_p10": {
+  "value": 1.3957,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run0r.down_p90": {
+  "value": 3.1433,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run0r.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl verdicts"
+ },
+ "p1.run0r.end": {
+  "value": "2026-12-21T15:24:37Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/manifest.json ended_at"
+ },
+ "p1.run0r.goal_min": {
+  "value": 12.9348,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run0r.goal_s": {
+  "value": 776.085,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run0r.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl verdicts"
+ },
+ "p1.run0r.loop_min": {
+  "value": 13.5517,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/manifest.json started_at -> ended_at"
+ },
+ "p1.run0r.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/fleet_spec.json machines"
+ },
+ "p1.run0r.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/fleet_state.json machines"
+ },
+ "p1.run0r.messages": {
+  "value": 1071,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.run0r.msgs_per_solution": {
+  "value": 16.7344,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl messages / accepted"
+ },
+ "p1.run0r.pass_med": {
+  "value": 0.329,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/manifest.json fleet.live.pass_s"
+ },
+ "p1.run0r.solved": {
+  "value": 64,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl accepted verdicts"
+ },
+ "p1.run0r.spent": {
+  "value": 0.120326,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.run0r.stale": {
+  "value": 751,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl verdicts"
+ },
+ "p1.run0r.start": {
+  "value": "2026-12-21T15:11:04Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/manifest.json started_at"
+ },
+ "p1.run0r.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/fleet_spec.json tasks"
+ },
+ "p1.run0r.up_max": {
+  "value": 8.329,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl call at - read_at"
+ },
+ "p1.run0r.up_med": {
+  "value": 2.032,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl call at - read_at"
+ },
+ "p1.run0r.up_n": {
+  "value": 1071,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl call at - read_at"
+ },
+ "p1.run0r.up_p10": {
+  "value": 1.133,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl call at - read_at"
+ },
+ "p1.run0r.up_p90": {
+  "value": 3.525,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/live/log.jsonl call at - read_at"
+ },
+ "p1.run0r.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151055-198eb3/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.run0sb.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/fleet_spec.json budget_usd"
+ },
+ "p1.run0sb.commit": {
+  "value": "0562dd8",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/manifest.json code.git_commit"
+ },
+ "p1.run0sb.end": {
+  "value": "2026-12-21T15:17:24Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/manifest.json ended_at"
+ },
+ "p1.run0sb.loop_min": {
+  "value": 6.13878,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/manifest.json started_at -> ended_at"
+ },
+ "p1.run0sb.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/fleet_spec.json machines"
+ },
+ "p1.run0sb.machines_rented": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/fleet_state.json machines"
+ },
+ "p1.run0sb.spent": {
+  "value": 0.0,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-151107-47caae/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.run0sb.start": {
+  "value": "2026-12-21T15:11:15Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/manifest.json started_at"
+ },
+ "p1.run0sb.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/fleet_spec.json tasks"
+ },
+ "p1.run0sb.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151107-47caae/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.run0sl.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/fleet_spec.json budget_usd"
+ },
+ "p1.run0sl.commit": {
+  "value": "0562dd8",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/manifest.json code.git_commit"
+ },
+ "p1.run0sl.end": {
+  "value": "2026-12-21T15:30:45Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/manifest.json ended_at"
+ },
+ "p1.run0sl.loop_min": {
+  "value": 13.0846,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/manifest.json started_at -> ended_at"
+ },
+ "p1.run0sl.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/fleet_spec.json machines"
+ },
+ "p1.run0sl.machines_rented": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/fleet_state.json machines"
+ },
+ "p1.run0sl.spent": {
+  "value": 0.0,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-151731-93432e/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.run0sl.start": {
+  "value": "2026-12-21T15:17:40Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/manifest.json started_at"
+ },
+ "p1.run0sl.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/fleet_spec.json tasks"
+ },
+ "p1.run0sl.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151731-93432e/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.run0v.accepted": {
+  "value": 64,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl verdicts"
+ },
+ "p1.run0v.already_solved": {
+  "value": 232,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl verdicts"
+ },
+ "p1.run0v.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/fleet_spec.json budget_usd"
+ },
+ "p1.run0v.commit": {
+  "value": "0562dd8",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/manifest.json code.git_commit"
+ },
+ "p1.run0v.down_max": {
+  "value": 3.957,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl seen lines"
+ },
+ "p1.run0v.down_med": {
+  "value": 2.446,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run0v.down_n": {
+  "value": 61,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl seen lines"
+ },
+ "p1.run0v.down_p10": {
+  "value": 1.541,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run0v.down_p90": {
+  "value": 3.454,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run0v.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl verdicts"
+ },
+ "p1.run0v.end": {
+  "value": "2026-12-21T15:26:06Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/manifest.json ended_at"
+ },
+ "p1.run0v.goal_min": {
+  "value": 14.5904,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run0v.goal_s": {
+  "value": 875.424,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run0v.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl verdicts"
+ },
+ "p1.run0v.loop_min": {
+  "value": 15.2387,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/manifest.json started_at -> ended_at"
+ },
+ "p1.run0v.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/fleet_spec.json machines"
+ },
+ "p1.run0v.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/fleet_state.json machines"
+ },
+ "p1.run0v.messages": {
+  "value": 906,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.run0v.msgs_per_solution": {
+  "value": 14.1562,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl messages / accepted"
+ },
+ "p1.run0v.pass_med": {
+  "value": 0.329,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/manifest.json fleet.live.pass_s"
+ },
+ "p1.run0v.solved": {
+  "value": 64,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl accepted verdicts"
+ },
+ "p1.run0v.spent": {
+  "value": 0.0900373,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.run0v.stale": {
+  "value": 610,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl verdicts"
+ },
+ "p1.run0v.start": {
+  "value": "2026-12-21T15:10:52Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/manifest.json started_at"
+ },
+ "p1.run0v.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/fleet_spec.json tasks"
+ },
+ "p1.run0v.up_max": {
+  "value": 35.444,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl call at - read_at"
+ },
+ "p1.run0v.up_med": {
+  "value": 2.602,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl call at - read_at"
+ },
+ "p1.run0v.up_n": {
+  "value": 906,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl call at - read_at"
+ },
+ "p1.run0v.up_p10": {
+  "value": 1.532,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl call at - read_at"
+ },
+ "p1.run0v.up_p90": {
+  "value": 4.227,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/live/log.jsonl call at - read_at"
+ },
+ "p1.run0v.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-151043-bb854f/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.run1.R_all": {
+  "value": 5.57265,
+  "unit": "s",
+  "basis": "derived",
+  "source": "mean(interval - E[X]) over all swaps after 600 s (noisier: includes end-phase swaps)"
+ },
+ "p1.run1.R_fit": {
+  "value": 5.07005,
+  "unit": "s",
+  "basis": "derived",
+  "source": "run 1 log.jsonl accepted times; E[X] from facts/perf/data/fleet_per_minute.csv rate and the open key mass; mean(interval - E[X]) over swaps after 600 s with E[X] < 2 s"
+ },
+ "p1.run1.R_fit_n": {
+  "value": 774,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "swaps after 600 s with E[X] < 2 s"
+ },
+ "p1.run1.R_fit_se": {
+  "value": 0.0448369,
+  "unit": "s",
+  "basis": "derived",
+  "source": "standard error of the mean of (interval - E[X]) over the fit set"
+ },
+ "p1.run1.R_from_stale": {
+  "value": 5.15015,
+  "unit": "s",
+  "basis": "derived",
+  "source": "stale count / sum over swaps of fleet rate x K / 2^52"
+ },
+ "p1.run1.accepted": {
+  "value": 1024,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl verdicts"
+ },
+ "p1.run1.agg_rate_g": {
+  "value": 3.36198,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.run1.agg_rate_log2": {
+  "value": 31.6467,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.run1.alive_mean": {
+  "value": 9.3012,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.alive_peak": {
+  "value": 11.0,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 max_alive_1min"
+ },
+ "p1.run1.already_pred": {
+  "value": 9545.44,
+  "unit": "messages",
+  "basis": "derived",
+  "source": "matches_expected - 1,024 accepted - stale_pred"
+ },
+ "p1.run1.already_ratio": {
+  "value": 1.00614,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "already_solved / already_pred"
+ },
+ "p1.run1.already_solved": {
+  "value": 9604,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl verdicts"
+ },
+ "p1.run1.attempts_total_over_mid": {
+  "value": 1.00245,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "sum over facts/perf/data/attempts.csv run1 of rate_used x search interval / tries_searched_mid"
+ },
+ "p1.run1.bin_high_ex": {
+  "value": 89.5371,
+  "unit": "s",
+  "basis": "derived",
+  "source": "highest E[X] bin, mean E[X]"
+ },
+ "p1.run1.bin_high_iv": {
+  "value": 86.662,
+  "unit": "s",
+  "basis": "derived",
+  "source": "highest E[X] bin, mean interval"
+ },
+ "p1.run1.bin_high_n": {
+  "value": 3,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "highest E[X] bin"
+ },
+ "p1.run1.bin_low_ex": {
+  "value": 0.474091,
+  "unit": "s",
+  "basis": "derived",
+  "source": "lowest E[X] bin, mean E[X]"
+ },
+ "p1.run1.bin_low_iv": {
+  "value": 5.426,
+  "unit": "s",
+  "basis": "derived",
+  "source": "lowest E[X] bin, mean interval"
+ },
+ "p1.run1.bin_low_n": {
+  "value": 189,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "lowest E[X] bin"
+ },
+ "p1.run1.bin_low_overlap": {
+  "value": 5.07006,
+  "unit": "s",
+  "basis": "derived",
+  "source": "overlap model at the lowest bin"
+ },
+ "p1.run1.bins": {
+  "value": 9,
+  "unit": "bins",
+  "basis": "derived",
+  "source": "bins of E[X] with >= 3 swaps"
+ },
+ "p1.run1.bins_fit_n": {
+  "value": 774,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "swaps in bins with E[X] < 2 s (the ones R is fitted on)"
+ },
+ "p1.run1.bins_mid_added_gap_hi": {
+  "value": 0.874661,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: 1 - (overlap model's interval - E[X]) / (observed interval - E[X]), maximum"
+ },
+ "p1.run1.bins_mid_added_gap_lo": {
+  "value": 0.510614,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: 1 - (overlap model's interval - E[X]) / (observed interval - E[X]), minimum"
+ },
+ "p1.run1.bins_mid_excess_hi": {
+  "value": 0.208105,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: observed / additive - 1, maximum"
+ },
+ "p1.run1.bins_mid_excess_lo": {
+  "value": 0.0591726,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: observed / additive - 1, minimum"
+ },
+ "p1.run1.bins_mid_n": {
+  "value": 136,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "swaps in bins with E[X] 2-16 s"
+ },
+ "p1.run1.bins_mid_overlap_short_hi": {
+  "value": 0.398885,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: 1 - overlap / observed, maximum"
+ },
+ "p1.run1.bins_mid_overlap_short_lo": {
+  "value": 0.33779,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: 1 - overlap / observed, minimum"
+ },
+ "p1.run1.bins_mid_r_in_range": {
+  "value": 3,
+  "unit": "bins",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s whose 95% range of the mean search (1.96 E[X] / sqrt(n)) around interval - E[X] contains R_fit"
+ },
+ "p1.run1.boot_share": {
+  "value": 0.0121869,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.budget": {
+  "value": 10.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_spec.json budget_usd"
+ },
+ "p1.run1.card_rate_g": {
+  "value": 0.383723,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run1 per_card_rate_G_per_s"
+ },
+ "p1.run1.card_rate_log2": {
+  "value": 28.5155,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run1 per_card_rate_G_per_s"
+ },
+ "p1.run1.commit": {
+  "value": "948c191",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/manifest.json code.git_commit"
+ },
+ "p1.run1.crossover_open": {
+  "value": 64.497,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "2^52 / (L x R_fit x mean group size)"
+ },
+ "p1.run1.dead_launch_usd": {
+  "value": 0,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/machines.csv run1 machines ended as dead launches, machine_usd"
+ },
+ "p1.run1.dead_launches": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_state.json end_reason 'dead launch'"
+ },
+ "p1.run1.down_max": {
+  "value": 13.803,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl seen lines"
+ },
+ "p1.run1.down_med": {
+  "value": 2.036,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run1.down_n": {
+  "value": 8870,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl seen lines"
+ },
+ "p1.run1.down_p10": {
+  "value": 1.579,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run1.down_p90": {
+  "value": 2.978,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run1.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl verdicts"
+ },
+ "p1.run1.end": {
+  "value": "2026-12-21T18:12:08Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/manifest.json ended_at"
+ },
+ "p1.run1.exp_at_1000": {
+  "value": 1024.0,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "expected groups solved at the tries of solution 1,000"
+ },
+ "p1.run1.first_search_min": {
+  "value": 1.37708,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run1 first_search_utc - v0"
+ },
+ "p1.run1.first_solution_s": {
+  "value": 88.086,
+  "unit": "s",
+  "basis": "measured",
+  "source": "run 1 log.jsonl version 0 -> solution 1"
+ },
+ "p1.run1.goal_clock_min_perf": {
+  "value": 139.646,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run1 goal_clock_min"
+ },
+ "p1.run1.goal_min": {
+  "value": 139.666,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run1.goal_s": {
+  "value": 8379.98,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run1.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl verdicts"
+ },
+ "p1.run1.lambda_mean": {
+  "value": 3.02091,
+  "unit": "matches/s",
+  "basis": "derived",
+  "source": "mean over swaps of L x K / 2^52"
+ },
+ "p1.run1.latency_bound_swaps": {
+  "value": 954,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "swaps with E[X] < R_fit"
+ },
+ "p1.run1.loop_min": {
+  "value": 140.963,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/manifest.json started_at -> ended_at"
+ },
+ "p1.run1.machine_h": {
+  "value": 21.8817,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.machine_usd": {
+  "value": 5.37292,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 machine_usd"
+ },
+ "p1.run1.machines_asked": {
+  "value": 12,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_spec.json machines"
+ },
+ "p1.run1.machines_rented": {
+  "value": 11,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_state.json machines"
+ },
+ "p1.run1.matches_expected": {
+  "value": 26237.9,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "tries_searched x K / 2^52"
+ },
+ "p1.run1.matches_ratio": {
+  "value": 1.01167,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "messages / matches_expected"
+ },
+ "p1.run1.matches_ratio_hi": {
+  "value": 1.02391,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "exact (Garwood) Poisson 95% interval on the count (count only; tries are estimated in part)"
+ },
+ "p1.run1.matches_ratio_lo": {
+  "value": 0.999534,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "exact (Garwood) Poisson 95% interval on the count (count only; tries are estimated in part)"
+ },
+ "p1.run1.messages": {
+  "value": 26544,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.run1.model_min": {
+  "value": 132.205,
+  "unit": "min",
+  "basis": "derived",
+  "source": "time to solution 1 + sum over later swaps of (R_fit + E[X])"
+ },
+ "p1.run1.model_pm": {
+  "value": 15.7674,
+  "unit": "min",
+  "basis": "derived",
+  "source": "1.96 x sd of the search part"
+ },
+ "p1.run1.model_rel": {
+  "value": 0.0564351,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "observed / chain model - 1"
+ },
+ "p1.run1.model_z": {
+  "value": 0.927535,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "(observed goal clock - model) / sd of the search part"
+ },
+ "p1.run1.msgs_per_solution": {
+  "value": 25.9219,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl messages / accepted"
+ },
+ "p1.run1.never_searched": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 dead_launches (machines that never searched)"
+ },
+ "p1.run1.pass_med": {
+  "value": 0.577,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/manifest.json fleet.live.pass_s"
+ },
+ "p1.run1.peak_rate_g": {
+  "value": 4.22675,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 peak_agg_rate_G_per_s_1min"
+ },
+ "p1.run1.rent_span_min": {
+  "value": 124.572,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_state.json rented_at"
+ },
+ "p1.run1.rented_runpod": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_state.json machines by provider"
+ },
+ "p1.run1.rented_salad": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_state.json machines by provider"
+ },
+ "p1.run1.rented_vast": {
+  "value": 11,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_state.json machines by provider"
+ },
+ "p1.run1.round_trips_min": {
+  "value": 86.5289,
+  "unit": "min",
+  "basis": "derived",
+  "source": "1,024 x R_fit"
+ },
+ "p1.run1.rt_share": {
+  "value": 0.61954,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "1,024 x R_fit / goal clock"
+ },
+ "p1.run1.sd_search_min": {
+  "value": 8.04457,
+  "unit": "min",
+  "basis": "derived",
+  "source": "sd of the sum of the exponential search parts: sqrt(sum E[X]^2)"
+ },
+ "p1.run1.search_share": {
+  "value": 0.930284,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.searched_over_ew": {
+  "value": 3.14977,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 tries_searched_mid / E[W]"
+ },
+ "p1.run1.searching_mean": {
+  "value": 8.76148,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.solved": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl accepted verdicts"
+ },
+ "p1.run1.spent": {
+  "value": 5.82557,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.run1.stale": {
+  "value": 15916,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl verdicts"
+ },
+ "p1.run1.stale_per_swap": {
+  "value": 15.543,
+  "unit": "messages/swap",
+  "basis": "derived",
+  "source": "stale / 1,024"
+ },
+ "p1.run1.stale_pred": {
+  "value": 15668.5,
+  "unit": "messages",
+  "basis": "derived",
+  "source": "R_fit x sum over swaps of fleet rate x K / 2^52"
+ },
+ "p1.run1.stale_ratio": {
+  "value": 1.0158,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "stale / stale_pred"
+ },
+ "p1.run1.stale_work_over_ew": {
+  "value": 1.95169,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "L N R / E[W]"
+ },
+ "p1.run1.stale_work_share": {
+  "value": 0.619629,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "model stale work / tries searched"
+ },
+ "p1.run1.start": {
+  "value": "2026-12-21T15:51:10Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/manifest.json started_at"
+ },
+ "p1.run1.steady_n": {
+  "value": 934,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "swaps after 600 s"
+ },
+ "p1.run1.sum_ex_min": {
+  "value": 44.2922,
+  "unit": "min",
+  "basis": "derived",
+  "source": "sum over swaps of E[X] (search part, at the measured fleet rate)"
+ },
+ "p1.run1.tail_salad_usd": {
+  "value": 0.0,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:run1 tail_usd_salad"
+ },
+ "p1.run1.tail_usd": {
+  "value": 0.452648,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:run1 tail_usd"
+ },
+ "p1.run1.tasks": {
+  "value": 400,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_spec.json tasks"
+ },
+ "p1.run1.tasks_verified": {
+  "value": 97,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.top_bin.added_hi_s": {
+  "value": 13.2041,
+  "unit": "s",
+  "basis": "derived",
+  "source": "P1-F2's last bin: 95% range of a mean of exponential searches, high"
+ },
+ "p1.run1.top_bin.added_lo_s": {
+  "value": 3.44318,
+  "unit": "s",
+  "basis": "derived",
+  "source": "P1-F2's last bin: 95% range of a mean of exponential searches, low"
+ },
+ "p1.run1.top_bin.added_s": {
+  "value": 8.32362,
+  "unit": "s",
+  "basis": "derived",
+  "source": "P1-F2's last bin: mean interval - mean E[X]"
+ },
+ "p1.run1.top_bin.swaps": {
+  "value": 18,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "P1-F2's last bin (largest E[X] <= 16 s): swaps"
+ },
+ "p1.run1.tries_est_share": {
+  "value": 0.0534666,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv:run1 tries_estimated_share"
+ },
+ "p1.run1.tries_searched": {
+  "value": 28169270000000.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 tries_searched_mid"
+ },
+ "p1.run1.tries_searched_log2": {
+  "value": 44.6792,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 tries_searched_mid"
+ },
+ "p1.run1.tries_verified_log2": {
+  "value": 44.5999,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.up_max": {
+  "value": 25.581,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl call at - read_at"
+ },
+ "p1.run1.up_med": {
+  "value": 2.084,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl call at - read_at"
+ },
+ "p1.run1.up_n": {
+  "value": 26544,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl call at - read_at"
+ },
+ "p1.run1.up_p10": {
+  "value": 1.1153,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl call at - read_at"
+ },
+ "p1.run1.up_p90": {
+  "value": 3.1327,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl call at - read_at"
+ },
+ "p1.run1.usd2p40_accounted": {
+  "value": 0.227386,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 usd_accounted_per_1e12_searched x 1.0995"
+ },
+ "p1.run1.usd2p40_machine": {
+  "value": 0.209718,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 usd_machine_per_1e12_searched x 1.0995"
+ },
+ "p1.run1.useful_share": {
+  "value": 0.317484,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "E[W] / tries searched"
+ },
+ "p1.run1.verified_over_ew": {
+  "value": 2.98136,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run1 tries_verified / E[W]"
+ },
+ "p1.run1.work_log2": {
+  "value": 38.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "powchain-probe/runs/20261221-155101-46f3a2/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.run1.work_model": {
+  "value": 26397792441962.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "E[W] + L x N x R_fit (mean fleet rate over the goal clock)"
+ },
+ "p1.run1.work_model_over_ew": {
+  "value": 2.95169,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "work_model / E[W]"
+ },
+ "p1.run1.x_at_1000": {
+  "value": 2.38518,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 1,000 / E[W]"
+ },
+ "p1.run1.x_at_512": {
+  "value": 0.904699,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 512 / E[W]"
+ },
+ "p1.run3.accepted": {
+  "value": 1024,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl verdicts"
+ },
+ "p1.run3.agg_rate_g": {
+  "value": 7.94903,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.run3.agg_rate_log2": {
+  "value": 32.8881,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.run3.alive_mean": {
+  "value": 19.876,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3"
+ },
+ "p1.run3.alive_peak": {
+  "value": 20.0,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 max_alive_1min"
+ },
+ "p1.run3.already_solved": {
+  "value": 35,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl verdicts"
+ },
+ "p1.run3.boot_share": {
+  "value": 0.181831,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3"
+ },
+ "p1.run3.budget": {
+  "value": 8.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_spec.json budget_usd"
+ },
+ "p1.run3.card_rate_g": {
+  "value": 0.518063,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run3 per_card_rate_G_per_s"
+ },
+ "p1.run3.card_rate_log2": {
+  "value": 28.9486,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run3 per_card_rate_G_per_s"
+ },
+ "p1.run3.commit": {
+  "value": "7233327",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/manifest.json code.git_commit"
+ },
+ "p1.run3.dead_launch_usd": {
+  "value": 0.0769159,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/machines.csv run3 machines ended as dead launches, machine_usd"
+ },
+ "p1.run3.dead_launches": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_state.json end_reason 'dead launch'"
+ },
+ "p1.run3.down_max": {
+  "value": 14.35,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl seen lines"
+ },
+ "p1.run3.down_med": {
+  "value": 1.81,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run3.down_n": {
+  "value": 3498,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl seen lines"
+ },
+ "p1.run3.down_p10": {
+  "value": 0.971,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run3.down_p90": {
+  "value": 2.152,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run3.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl verdicts"
+ },
+ "p1.run3.end": {
+  "value": "2026-12-21T17:51:17Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/manifest.json ended_at"
+ },
+ "p1.run3.exp_at_1000": {
+  "value": 1007.17,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "expected groups solved at the tries of solution 1,000"
+ },
+ "p1.run3.exp_mean_min": {
+  "value": 18.9,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:run3 time_to_mean_tries_min"
+ },
+ "p1.run3.exp_p05_min": {
+  "value": 15.3121,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/data/run_expected_time.csv:run3 time_to_p05_tries_min"
+ },
+ "p1.run3.exp_p95_min": {
+  "value": 25.8009,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_expected_time.csv:run3 time_to_p95_tries_min"
+ },
+ "p1.run3.goal_clock_min_perf": {
+  "value": 21.3435,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run3 goal_clock_min"
+ },
+ "p1.run3.goal_min": {
+  "value": 21.3633,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run3.goal_s": {
+  "value": 1281.8,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run3.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl verdicts"
+ },
+ "p1.run3.loop_min": {
+  "value": 22.8847,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/manifest.json started_at -> ended_at"
+ },
+ "p1.run3.machine_h": {
+  "value": 7.56905,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run3"
+ },
+ "p1.run3.machine_usd": {
+  "value": 1.86289,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 machine_usd"
+ },
+ "p1.run3.machines_asked": {
+  "value": 30,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_spec.json machines"
+ },
+ "p1.run3.machines_rented": {
+  "value": 21,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_state.json machines"
+ },
+ "p1.run3.messages": {
+  "value": 1059,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.run3.msgs_per_solution": {
+  "value": 1.03418,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl messages / accepted"
+ },
+ "p1.run3.never_searched": {
+  "value": 2,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 dead_launches (machines that never searched)"
+ },
+ "p1.run3.pass_med": {
+  "value": 0.639,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/manifest.json fleet.live.pass_s"
+ },
+ "p1.run3.peak_rate_g": {
+  "value": 9.8409,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 peak_agg_rate_G_per_s_1min"
+ },
+ "p1.run3.pow_cdf": {
+  "value": 0.809432,
+  "unit": "quantile",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 pow_cdf_at_W"
+ },
+ "p1.run3.race_expected": {
+  "value": 37.02,
+  "unit": "messages",
+  "basis": "derived",
+  "source": "mean fleet rate x mean group size / 2^D x w x 1,024 (w assumed)"
+ },
+ "p1.run3.rent_span_min": {
+  "value": 20.7155,
+  "unit": "min",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_state.json rented_at"
+ },
+ "p1.run3.rented_runpod": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_state.json machines by provider"
+ },
+ "p1.run3.rented_salad": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_state.json machines by provider"
+ },
+ "p1.run3.rented_vast": {
+  "value": 16,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_state.json machines by provider"
+ },
+ "p1.run3.rents_claim": {
+  "value": "30 asked; 21 rented; <= 20 live",
+  "unit": "text",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:B06"
+ },
+ "p1.run3.salad_rate": {
+  "value": 0.521,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.salad.RTX5080.rate"
+ },
+ "p1.run3.salad_rate_hi": {
+  "value": 0.546,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.salad.RTX5080.rate (high)"
+ },
+ "p1.run3.salad_rate_hi_log2": {
+  "value": 29.0243,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.salad.RTX5080.rate (high) (log2 of x 1e9)"
+ },
+ "p1.run3.salad_rate_lo": {
+  "value": 0.496,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.salad.RTX5080.rate (low)"
+ },
+ "p1.run3.salad_rate_lo_log2": {
+  "value": 28.8858,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.salad.RTX5080.rate (low) (log2 of x 1e9)"
+ },
+ "p1.run3.salad_rate_log2": {
+  "value": 28.9567,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.salad.RTX5080.rate (log2 of x 1e9)"
+ },
+ "p1.run3.search_share": {
+  "value": 0.721116,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3"
+ },
+ "p1.run3.searched_over_ew": {
+  "value": 1.13824,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 tries_searched_mid / E[W]"
+ },
+ "p1.run3.searching_mean": {
+  "value": 15.3438,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3"
+ },
+ "p1.run3.solved": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl accepted verdicts"
+ },
+ "p1.run3.spent": {
+  "value": 2.97357,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "rotate-run/runs/20261221-172815-265d20/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.run3.stale": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl verdicts"
+ },
+ "p1.run3.start": {
+  "value": "2026-12-21T17:28:24Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/manifest.json started_at"
+ },
+ "p1.run3.tail_salad_usd": {
+  "value": 0.3875,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:run3 tail_usd_salad"
+ },
+ "p1.run3.tail_usd": {
+  "value": 1.11068,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:run3 tail_usd"
+ },
+ "p1.run3.tasks": {
+  "value": 100,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_spec.json tasks"
+ },
+ "p1.run3.tasks_verified": {
+  "value": 7,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run3"
+ },
+ "p1.run3.tries_est_share": {
+  "value": 0.621961,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv:run3 tries_estimated_share"
+ },
+ "p1.run3.tries_searched": {
+  "value": 10179610000000.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 tries_searched_mid"
+ },
+ "p1.run3.tries_searched_log2": {
+  "value": 43.2107,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 tries_searched_mid"
+ },
+ "p1.run3.tries_verified_log2": {
+  "value": 41.8074,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run3"
+ },
+ "p1.run3.up_max": {
+  "value": 11.413,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl call at - read_at"
+ },
+ "p1.run3.up_med": {
+  "value": 2.558,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl call at - read_at"
+ },
+ "p1.run3.up_n": {
+  "value": 1059,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl call at - read_at"
+ },
+ "p1.run3.up_p10": {
+  "value": 1.5542,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl call at - read_at"
+ },
+ "p1.run3.up_p90": {
+  "value": 3.5744,
+  "unit": "s",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/live/log.jsonl call at - read_at"
+ },
+ "p1.run3.usd2p40_accounted": {
+  "value": 0.321178,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 usd_accounted_per_1e12_searched x 1.0995"
+ },
+ "p1.run3.usd2p40_machine": {
+  "value": 0.201213,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 usd_machine_per_1e12_searched x 1.0995"
+ },
+ "p1.run3.vast_rate": {
+  "value": 0.5135,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.vast.RTX5080.rate"
+ },
+ "p1.run3.vast_rate_hi": {
+  "value": 0.5704,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.vast.RTX5080.rate (high)"
+ },
+ "p1.run3.vast_rate_hi_log2": {
+  "value": 29.0874,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.vast.RTX5080.rate (high) (log2 of x 1e9)"
+ },
+ "p1.run3.vast_rate_lo": {
+  "value": 0.4925,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.vast.RTX5080.rate (low)"
+ },
+ "p1.run3.vast_rate_lo_log2": {
+  "value": 28.8755,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.vast.RTX5080.rate (low) (log2 of x 1e9)"
+ },
+ "p1.run3.vast_rate_log2": {
+  "value": 28.9358,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run3.vast.RTX5080.rate (log2 of x 1e9)"
+ },
+ "p1.run3.verified_over_ew": {
+  "value": 0.430299,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run3 tries_verified / E[W]"
+ },
+ "p1.run3.work_log2": {
+  "value": 39.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "rotate-run/runs/20261221-172815-265d20/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.run3.x_at_1000": {
+  "value": 0.527688,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 1,000 / E[W]"
+ },
+ "p1.run3.x_at_512": {
+  "value": 0.0993724,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 512 / E[W]"
+ },
+ "p1.run5.accepted": {
+  "value": 226,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl verdicts"
+ },
+ "p1.run5.agg_rate_g": {
+  "value": 4.61348,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.run5.agg_rate_log2": {
+  "value": 32.1032,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 agg_rate_G_per_s_goal_clock"
+ },
+ "p1.run5.alive_mean": {
+  "value": 12.0021,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5"
+ },
+ "p1.run5.alive_peak": {
+  "value": 12.5,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 max_alive_1min"
+ },
+ "p1.run5.already_solved": {
+  "value": 26,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl verdicts"
+ },
+ "p1.run5.boot_share": {
+  "value": 0.165443,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5"
+ },
+ "p1.run5.budget": {
+  "value": 35.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_spec.json budget_usd"
+ },
+ "p1.run5.card_rate_g": {
+  "value": 0.498464,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run5 per_card_rate_G_per_s"
+ },
+ "p1.run5.card_rate_log2": {
+  "value": 28.8929,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run5 per_card_rate_G_per_s"
+ },
+ "p1.run5.commit": {
+  "value": "fe42840",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/manifest.json code.git_commit"
+ },
+ "p1.run5.dead_launch_usd": {
+  "value": 0.0770071,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/machines.csv run5 machines ended as dead launches, machine_usd"
+ },
+ "p1.run5.dead_launches": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_state.json end_reason 'dead launch'"
+ },
+ "p1.run5.down_max": {
+  "value": 17.806,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl seen lines"
+ },
+ "p1.run5.down_med": {
+  "value": 2.668,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run5.down_n": {
+  "value": 2310,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl seen lines"
+ },
+ "p1.run5.down_p10": {
+  "value": 1.8189,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run5.down_p90": {
+  "value": 4.3541,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.run5.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl verdicts"
+ },
+ "p1.run5.end": {
+  "value": "2026-12-21T16:46:00Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/manifest.json ended_at"
+ },
+ "p1.run5.goal_clock_min_perf": {
+  "value": 39.9655,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run5 goal_clock_min"
+ },
+ "p1.run5.goal_min": {
+  "value": 39.2383,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run5.goal_s": {
+  "value": 2354.3,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.run5.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl verdicts"
+ },
+ "p1.run5.loop_min": {
+  "value": 39.9859,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/manifest.json started_at -> ended_at"
+ },
+ "p1.run5.machine_h": {
+  "value": 7.99449,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run5"
+ },
+ "p1.run5.machine_usd": {
+  "value": 2.03235,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 machine_usd"
+ },
+ "p1.run5.machines_asked": {
+  "value": 12,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_spec.json machines"
+ },
+ "p1.run5.machines_rented": {
+  "value": 13,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_state.json machines"
+ },
+ "p1.run5.matches_expected": {
+  "value": 644.019,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "tries_searched x K / 2^56"
+ },
+ "p1.run5.matches_ratio": {
+  "value": 1.00773,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "messages / matches_expected"
+ },
+ "p1.run5.matches_ratio_hi": {
+  "value": 1.08834,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "exact (Garwood) Poisson 95% interval on the count (count only; tries are estimated in part)"
+ },
+ "p1.run5.matches_ratio_lo": {
+  "value": 0.931685,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "exact (Garwood) Poisson 95% interval on the count (count only; tries are estimated in part)"
+ },
+ "p1.run5.messages": {
+  "value": 649,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.run5.msgs_per_solution": {
+  "value": 2.87168,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl messages / accepted"
+ },
+ "p1.run5.never_searched": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 dead_launches (machines that never searched)"
+ },
+ "p1.run5.pass_med": {
+  "value": 0.484,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/manifest.json fleet.live.pass_s"
+ },
+ "p1.run5.peak_rate_g": {
+  "value": 5.98596,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 peak_agg_rate_G_per_s_1min"
+ },
+ "p1.run5.rent_span_min": {
+  "value": 20.2401,
+  "unit": "min",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_state.json rented_at"
+ },
+ "p1.run5.rented_runpod": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_state.json machines by provider"
+ },
+ "p1.run5.rented_salad": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_state.json machines by provider"
+ },
+ "p1.run5.rented_vast": {
+  "value": 13,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_state.json machines by provider"
+ },
+ "p1.run5.search_share": {
+  "value": 0.77115,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5"
+ },
+ "p1.run5.searched_over_ew": {
+  "value": 0.0773123,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 tries_searched_mid / E[W]"
+ },
+ "p1.run5.searching_mean": {
+  "value": 9.2554,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5"
+ },
+ "p1.run5.solved": {
+  "value": 226,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl accepted verdicts"
+ },
+ "p1.run5.spent": {
+  "value": 2.5745,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.run5.stale": {
+  "value": 397,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl verdicts"
+ },
+ "p1.run5.start": {
+  "value": "2026-12-21T16:06:01Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/manifest.json started_at"
+ },
+ "p1.run5.tail_salad_usd": {
+  "value": 0.0,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:run5 tail_usd_salad"
+ },
+ "p1.run5.tail_usd": {
+  "value": 0.542159,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:run5 tail_usd"
+ },
+ "p1.run5.tasks": {
+  "value": 700,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_spec.json tasks"
+ },
+ "p1.run5.tasks_verified": {
+  "value": 12,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run5"
+ },
+ "p1.run5.tries_est_share": {
+  "value": 0.403672,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv:run5 tries_estimated_share"
+ },
+ "p1.run5.tries_searched": {
+  "value": 11062820000000.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 tries_searched_mid"
+ },
+ "p1.run5.tries_searched_log2": {
+  "value": 43.3308,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 tries_searched_mid"
+ },
+ "p1.run5.tries_verified_log2": {
+  "value": 42.585,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:run5"
+ },
+ "p1.run5.up_max": {
+  "value": 20.515,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl call at - read_at"
+ },
+ "p1.run5.up_med": {
+  "value": 2.307,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl call at - read_at"
+ },
+ "p1.run5.up_n": {
+  "value": 649,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl call at - read_at"
+ },
+ "p1.run5.up_p10": {
+  "value": 1.2256,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl call at - read_at"
+ },
+ "p1.run5.up_p90": {
+  "value": 3.7268,
+  "unit": "s",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/live/log.jsonl call at - read_at"
+ },
+ "p1.run5.usd2p40_accounted": {
+  "value": 0.255875,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 usd_accounted_per_1e12_searched x 1.0995"
+ },
+ "p1.run5.usd2p40_machine": {
+  "value": 0.201991,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 usd_machine_per_1e12_searched x 1.0995"
+ },
+ "p1.run5.vast_rate": {
+  "value": 0.5029,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run5.vast.RTX5080.rate"
+ },
+ "p1.run5.vast_rate_hi": {
+  "value": 0.5189,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run5.vast.RTX5080.rate (high)"
+ },
+ "p1.run5.vast_rate_hi_log2": {
+  "value": 28.9509,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run5.vast.RTX5080.rate (high) (log2 of x 1e9)"
+ },
+ "p1.run5.vast_rate_lo": {
+  "value": 0.4914,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run5.vast.RTX5080.rate (low)"
+ },
+ "p1.run5.vast_rate_lo_log2": {
+  "value": 28.8723,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run5.vast.RTX5080.rate (low) (log2 of x 1e9)"
+ },
+ "p1.run5.vast_rate_log2": {
+  "value": 28.9057,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/claims.csv:card.run5.vast.RTX5080.rate (log2 of x 1e9)"
+ },
+ "p1.run5.verified_over_ew": {
+  "value": 0.0461035,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:run5 tries_verified / E[W]"
+ },
+ "p1.run5.work_log2": {
+  "value": 39.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "powchain-run5/runs/20261221-160552-eccb63/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.runpod.price_5080": {
+  "value": "0.38-0.39",
+  "unit": "USD/h",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:118"
+ },
+ "p1.salad.boot_s": {
+  "value": 15,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:115"
+ },
+ "p1.salad.offers_per_search": {
+  "value": 4,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:111"
+ },
+ "p1.salad.price": {
+  "value": 0.15,
+  "unit": "USD/h",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/phase1-report.md:113"
+ },
+ "p1.salad.ramp_min": {
+  "value": 14.5,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:50"
+ },
+ "p1.salad.search_every_min": {
+  "value": 2,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:111"
+ },
+ "p1.salad.supply_batch": {
+  "value": "46-89",
+  "unit": "offers",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:119"
+ },
+ "p1.saladfix.accepted": {
+  "value": 64,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl verdicts"
+ },
+ "p1.saladfix.already_solved": {
+  "value": 335,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl verdicts"
+ },
+ "p1.saladfix.budget": {
+  "value": 1.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/fleet_spec.json budget_usd"
+ },
+ "p1.saladfix.commit": {
+  "value": "d601fce",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/manifest.json code.git_commit"
+ },
+ "p1.saladfix.down_max": {
+  "value": 3.492,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl seen lines"
+ },
+ "p1.saladfix.down_med": {
+  "value": 2.949,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.saladfix.down_n": {
+  "value": 62,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl seen lines"
+ },
+ "p1.saladfix.down_p10": {
+  "value": 1.7796,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.saladfix.down_p90": {
+  "value": 3.2898,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.saladfix.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl verdicts"
+ },
+ "p1.saladfix.end": {
+  "value": "2026-12-21T16:34:56Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/manifest.json ended_at"
+ },
+ "p1.saladfix.goal_ledger_s": {
+  "value": 759,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:21"
+ },
+ "p1.saladfix.goal_min": {
+  "value": 12.6269,
+  "unit": "min",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.saladfix.goal_s": {
+  "value": 757.615,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.saladfix.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl verdicts"
+ },
+ "p1.saladfix.loop_min": {
+  "value": 13.2689,
+  "unit": "min",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/manifest.json started_at -> ended_at"
+ },
+ "p1.saladfix.machines_asked": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/fleet_spec.json machines"
+ },
+ "p1.saladfix.machines_rented": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/fleet_state.json machines"
+ },
+ "p1.saladfix.messages": {
+  "value": 917,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.saladfix.msgs_per_solution": {
+  "value": 14.3281,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl messages / accepted"
+ },
+ "p1.saladfix.pass_med": {
+  "value": 0.324,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/manifest.json fleet.live.pass_s"
+ },
+ "p1.saladfix.solved": {
+  "value": 64,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl accepted verdicts"
+ },
+ "p1.saladfix.spent": {
+  "value": 0.120162,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "salad-fix/runs/20261221-162131-84dc16/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.saladfix.stale": {
+  "value": 518,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl verdicts"
+ },
+ "p1.saladfix.start": {
+  "value": "2026-12-21T16:21:40Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/manifest.json started_at"
+ },
+ "p1.saladfix.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/fleet_spec.json tasks"
+ },
+ "p1.saladfix.up_max": {
+  "value": 5.568,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl call at - read_at"
+ },
+ "p1.saladfix.up_med": {
+  "value": 1.54,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl call at - read_at"
+ },
+ "p1.saladfix.up_n": {
+  "value": 917,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl call at - read_at"
+ },
+ "p1.saladfix.up_p10": {
+  "value": 0.7656,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl call at - read_at"
+ },
+ "p1.saladfix.up_p90": {
+  "value": 2.354,
+  "unit": "s",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/live/log.jsonl call at - read_at"
+ },
+ "p1.saladfix.work_log2": {
+  "value": 36.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "salad-fix/runs/20261221-162131-84dc16/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.scale.accepted": {
+  "value": 1024,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl verdicts"
+ },
+ "p1.scale.agg_rate_g": {
+  "value": 6.8915,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale agg_rate_G_per_s_goal_clock"
+ },
+ "p1.scale.agg_rate_log2": {
+  "value": 32.6822,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale agg_rate_G_per_s_goal_clock"
+ },
+ "p1.scale.alive_mean": {
+  "value": 16.2555,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale"
+ },
+ "p1.scale.alive_peak": {
+  "value": 31.0,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale max_alive_1min"
+ },
+ "p1.scale.already_solved": {
+  "value": 18,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl verdicts"
+ },
+ "p1.scale.boot_share": {
+  "value": 0.196707,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale"
+ },
+ "p1.scale.budget": {
+  "value": 8.0,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_spec.json budget_usd"
+ },
+ "p1.scale.card_rate_g": {
+  "value": 0.608446,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:scale per_card_rate_G_per_s"
+ },
+ "p1.scale.card_rate_log2": {
+  "value": 29.1806,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:scale per_card_rate_G_per_s"
+ },
+ "p1.scale.commit": {
+  "value": "58d12d2",
+  "unit": "commit",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/manifest.json code.git_commit"
+ },
+ "p1.scale.dead_launch_usd": {
+  "value": 0,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/machines.csv scale machines ended as dead launches, machine_usd"
+ },
+ "p1.scale.dead_launches": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_state.json end_reason 'dead launch'"
+ },
+ "p1.scale.down_max": {
+  "value": 5.624,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl seen lines"
+ },
+ "p1.scale.down_med": {
+  "value": 1.737,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.scale.down_n": {
+  "value": 3058,
+  "unit": "sightings",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl seen lines"
+ },
+ "p1.scale.down_p10": {
+  "value": 1.011,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.scale.down_p90": {
+  "value": 2.503,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl seen lines (publish -> LAB_LIVE_IN)"
+ },
+ "p1.scale.duplicate": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl verdicts"
+ },
+ "p1.scale.end": {
+  "value": "2026-12-21T18:27:16Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/manifest.json ended_at"
+ },
+ "p1.scale.exp_at_1000": {
+  "value": 991.981,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "expected groups solved at the tries of solution 1,000"
+ },
+ "p1.scale.exp_mean_min": {
+  "value": 21.5484,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_expected_time.csv:scale time_to_mean_tries_min"
+ },
+ "p1.scale.exp_p05_min": {
+  "value": 16.6861,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_expected_time.csv:scale time_to_p05_tries_min"
+ },
+ "p1.scale.exp_p95_min": {
+  "value": 28.6225,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_expected_time.csv:scale time_to_p95_tries_min"
+ },
+ "p1.scale.goal_clock_min_perf": {
+  "value": 15.7885,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:scale goal_clock_min"
+ },
+ "p1.scale.goal_min": {
+  "value": 15.8089,
+  "unit": "min",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.scale.goal_s": {
+  "value": 948.532,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl version-0 call -> last accepted solution"
+ },
+ "p1.scale.invalid": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl verdicts"
+ },
+ "p1.scale.loop_min": {
+  "value": 17.9991,
+  "unit": "min",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/manifest.json started_at -> ended_at"
+ },
+ "p1.scale.machine_h": {
+  "value": 5.406,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:scale"
+ },
+ "p1.scale.machine_usd": {
+  "value": 0.8109,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale machine_usd"
+ },
+ "p1.scale.machines_asked": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_spec.json machines"
+ },
+ "p1.scale.machines_rented": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_state.json machines"
+ },
+ "p1.scale.messages": {
+  "value": 1042,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl call lines (verdict count)"
+ },
+ "p1.scale.msgs_claim": {
+  "value": 1042.0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:R01"
+ },
+ "p1.scale.msgs_per_solution": {
+  "value": 1.01758,
+  "unit": "messages/solution",
+  "basis": "derived",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl messages / accepted"
+ },
+ "p1.scale.never_searched": {
+  "value": 2,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale dead_launches (machines that never searched)"
+ },
+ "p1.scale.pass_med": {
+  "value": 1.395,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/manifest.json fleet.live.pass_s"
+ },
+ "p1.scale.peak_rate_g": {
+  "value": 14.1436,
+  "unit": "G tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale peak_agg_rate_G_per_s_1min"
+ },
+ "p1.scale.pow_cdf": {
+  "value": 0.0220076,
+  "unit": "quantile",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale pow_cdf_at_W"
+ },
+ "p1.scale.race_expected": {
+  "value": 32.0949,
+  "unit": "messages",
+  "basis": "derived",
+  "source": "mean fleet rate x mean group size / 2^D x w x 1,024 (w assumed)"
+ },
+ "p1.scale.rent_span_min": {
+  "value": 14.5668,
+  "unit": "min",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_state.json rented_at"
+ },
+ "p1.scale.rented_runpod": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_state.json machines by provider"
+ },
+ "p1.scale.rented_salad": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_state.json machines by provider"
+ },
+ "p1.scale.rented_vast": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_state.json machines by provider"
+ },
+ "p1.scale.search_share": {
+  "value": 0.551323,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale"
+ },
+ "p1.scale.searched_over_ew": {
+  "value": 0.729978,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale tries_searched_mid / E[W]"
+ },
+ "p1.scale.searching_mean": {
+  "value": 11.3264,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale"
+ },
+ "p1.scale.solved": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl accepted verdicts"
+ },
+ "p1.scale.spent": {
+  "value": 3.2909,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "scale-run/runs/20261221-180908-dacfb4/manifest.json fleet.spent_usd (lab accounting)"
+ },
+ "p1.scale.stale": {
+  "value": 0,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl verdicts"
+ },
+ "p1.scale.start": {
+  "value": "2026-12-21T18:09:16Z",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/manifest.json started_at"
+ },
+ "p1.scale.tail_factor": {
+  "value": 4.05835,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "accounted / machine-time cost per try, scale"
+ },
+ "p1.scale.tail_salad_usd": {
+  "value": 2.48,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:scale tail_usd_salad"
+ },
+ "p1.scale.tail_usd": {
+  "value": 2.48,
+  "unit": "USD",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv:scale tail_usd"
+ },
+ "p1.scale.tasks": {
+  "value": 100,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_spec.json tasks"
+ },
+ "p1.scale.tasks_verified": {
+  "value": 0,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv:scale"
+ },
+ "p1.scale.tries_est_share": {
+  "value": 1.0,
+  "unit": "fraction",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv:scale tries_estimated_share"
+ },
+ "p1.scale.tries_searched": {
+  "value": 6528400000000.0,
+  "unit": "tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale tries_searched_mid"
+ },
+ "p1.scale.tries_searched_log2": {
+  "value": 42.5699,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale tries_searched_mid"
+ },
+ "p1.scale.up_max": {
+  "value": 7.579,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl call at - read_at"
+ },
+ "p1.scale.up_med": {
+  "value": 2.369,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl call at - read_at"
+ },
+ "p1.scale.up_n": {
+  "value": 1042,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl call at - read_at"
+ },
+ "p1.scale.up_p10": {
+  "value": 1.4361,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl call at - read_at"
+ },
+ "p1.scale.up_p90": {
+  "value": 3.1062,
+  "unit": "s",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/live/log.jsonl call at - read_at"
+ },
+ "p1.scale.usd2p40_accounted": {
+  "value": 0.554253,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale usd_accounted_per_1e12_searched x 1.0995"
+ },
+ "p1.scale.usd2p40_machine": {
+  "value": 0.136571,
+  "unit": "USD per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv:scale usd_machine_per_1e12_searched x 1.0995"
+ },
+ "p1.scale.work_log2": {
+  "value": 39.0,
+  "unit": "log2 tries",
+  "basis": "measured",
+  "source": "scale-run/runs/20261221-180908-dacfb4/fleet_spec.json tasks[0].overrides work"
+ },
+ "p1.scale.x_at_1000": {
+  "value": 0.442017,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 1,000 / E[W]"
+ },
+ "p1.scale.x_at_512": {
+  "value": 0.0857997,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "tries searched at solution 512 / E[W]"
+ },
+ "p1.spec.budget_factor": {
+  "value": 1.4,
+  "unit": "x",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:381"
+ },
+ "p1.spec.first_budget": {
+  "value": 10,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:41"
+ },
+ "p1.spec.run0_budget": {
+  "value": 1,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:386"
+ },
+ "p1.spec.run0_usd": {
+  "value": 1.5,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:386"
+ },
+ "p1.spec.run1_budget": {
+  "value": 10,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:387"
+ },
+ "p1.spec.run2_budget": {
+  "value": 10,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:388"
+ },
+ "p1.spec.run2_usd": {
+  "value": 7,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:388"
+ },
+ "p1.spec.run3_budget": {
+  "value": 22,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:389"
+ },
+ "p1.spec.run3_h": {
+  "value": "1.8–1.9",
+  "unit": "h",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:389"
+ },
+ "p1.spec.run3_traffic": {
+  "value": 2.5,
+  "unit": "x",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:389"
+ },
+ "p1.spec.run3_usd": {
+  "value": 16,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:389"
+ },
+ "p1.spec.run4_budget": {
+  "value": 9,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:390"
+ },
+ "p1.spec.run4_usd": {
+  "value": 6.5,
+  "unit": "USD",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:390"
+ },
+ "p1.spec.run5_budget": {
+  "value": 32,
+  "unit": "USD",
+  "basis": "measured",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:391"
+ },
+ "p1.spec.run5_hours": {
+  "value": 7,
+  "unit": "h",
+  "basis": "projected",
+  "source": "specs/2026-12-21-live-tasks-powchain-design.md:391"
+ },
+ "p1.speedup.money_r1_share": {
+  "value": 0.389026,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "R1 / run 1 accounted"
+ },
+ "p1.speedup.money_run3_share": {
+  "value": 0.510434,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "run 3 / run 1 accounted"
+ },
+ "p1.speedup.money_scale_share": {
+  "value": 0.564906,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "scale / run 1 accounted"
+ },
+ "p1.speedup.msgs_ratio": {
+  "value": 25.1364,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "messages per solution run 1 / R1"
+ },
+ "p1.speedup.run1_r1": {
+  "value": 5.34441,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "goal clocks run 1 / R1"
+ },
+ "p1.speedup.run1_run3": {
+  "value": 6.53766,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "goal clocks run 1 / run 3"
+ },
+ "p1.speedup.run1_scale": {
+  "value": 8.83464,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "goal clocks run 1 / scale"
+ },
+ "p1.tail.runpod_s": {
+  "value": 300,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:270"
+ },
+ "p1.tail.salad_s": {
+  "value": 1860,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:269"
+ },
+ "p1.tail.vast_s": {
+  "value": 600,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:270"
+ },
+ "p1.time.budget2": {
+  "value": "~18:15",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:35"
+ },
+ "p1.time.cap_fix": {
+  "value": "18:06",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:32"
+ },
+ "p1.time.close": {
+  "value": "23:18",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "sdd/progress.md:226"
+ },
+ "p1.time.decide_norepeat": {
+  "value": "~16:45",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:24"
+ },
+ "p1.time.decide_rotate": {
+  "value": "~16:30",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:23"
+ },
+ "p1.time.pass_fix": {
+  "value": "15:38",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:15"
+ },
+ "p1.time.phase2_start": {
+  "value": "18:35",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:37"
+ },
+ "p1.time.salad_fix": {
+  "value": "16:21",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:21"
+ },
+ "p1.time.spec_approved": {
+  "value": "13:57",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:4"
+ },
+ "p1.time.unattended": {
+  "value": "18:30",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/timeline.csv:36"
+ },
+ "p1.tries.run1_over_r1": {
+  "value": 3.58622,
+  "unit": "ratio",
+  "basis": "derived",
+  "source": "tries searched run 1 / R1"
+ },
+ "p1.up.d56_vast_salad": {
+  "value": "p90 4.24 s; max 10.40 s; Vast 2.44, Salad 2.58",
+  "unit": "text",
+  "basis": "measured",
+  "source": "facts/build/claims.csv:L01 (note)"
+ },
+ "p1.vast.supply_5080": {
+  "value": 18,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase1-report.md:117"
+ },
+ "p1.verify.samples": {
+  "value": 64,
+  "unit": "tries",
+  "basis": "measured",
+  "source": "facts/build/findings.md:68"
+ },
+ "p1.watcher.usd": {
+  "value": 0.12,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "research/20-live-tasks/spend.md:12"
+ }
+}

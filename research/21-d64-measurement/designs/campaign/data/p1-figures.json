@@ -1,0 +1,288 @@
+[
+ {
+  "id": "P1-F2",
+  "type": "lines",
+  "dataset": "p1_chain_excess",
+  "title": "Chain mode, run 1: time added to each search",
+  "headline": "Every chain-mode solution paid a 5.07 s round trip on top of its search",
+  "reads": "Each point is the mean time between solutions minus the search time the law expects, for solutions grouped by expected search time, with its 95% range; the dashed line is the round trip fitted on the unshaded bins, the grey line is what a model in which search and round trip overlap would give, and in the shaded bins, not used for the fit, that model gives 51–87% less added time than observed.",
+  "why": "Conclusion 9: the round trip took 62% of chain run 1's 139.7 minutes, so chain mode measures the round trip, not the search.",
+  "caption": "Run 1 (D=52, chain mode), swaps after the first 600 s, binned by expected search time E[X] = 2^52 ÷ (fleet tries per second × keys in open groups), with the overlap model E[max(R, X)] = R + E[X] exp(−R ÷ E[X]) and the 95% range of a mean of exponential searches, ±1.96 E[X] ÷ √n; the solutions in each bin are in the data table.",
+  "source": "Data: run 1's live message log (`live/log.jsonl`), its fleet's tries per minute (`fleet_per_minute.csv`) and the 1,024 group sizes.",
+  "x": {
+   "col": "expected_search_s",
+   "label": "Expected search time per solution",
+   "unit": "s",
+   "scale": "log2",
+   "ticks": "plain",
+   "min": 0.25,
+   "max": 16
+  },
+  "y": {
+   "label": "Time added beyond the expected search",
+   "unit": "s",
+   "scale": "linear",
+   "min": 0,
+   "max": 14
+  },
+  "roles": {
+   "x": "expected_search_s",
+   "y": "excess_s",
+   "series": "series",
+   "lo": "lo",
+   "hi": "hi"
+  },
+  "table_columns": [
+   "swaps"
+  ],
+  "labels": {
+   "0.25": "0.25",
+   "0.5": "0.5"
+  },
+  "colors": {
+   "observed": 4,
+   "if search and round trip overlapped (rejected)": 6
+  },
+  "highlight": {
+   "series": [
+    "observed"
+   ]
+  },
+  "column_labels": {
+   "expected_search_s": "Expected search (s)",
+   "excess_s": "Time added (s)",
+   "lo": "95% range, low (s)",
+   "hi": "95% range, high (s)",
+   "swaps": "Solutions in the bin"
+  },
+  "reference": [
+   {
+    "kind": "y",
+    "value": 5.07
+   }
+  ],
+  "zones": [
+   {
+    "axis": "x",
+    "from": 2,
+    "to": 16,
+    "label": "overlap model 51–87% too low"
+   }
+  ],
+  "callouts": [
+   {
+    "x": 0.3,
+    "y": 5.07,
+    "side": "s",
+    "dx": 4,
+    "dy": 40,
+    "width": 180,
+    "text": "round trip R = 5.07 s, fitted on 774 swaps"
+   },
+   {
+    "series": "observed",
+    "text": "18 solutions: 8.3 s (3.4–13.2), consistent with 5.07",
+    "width": 120
+   }
+  ],
+  "filter": null,
+  "facts": [
+   "p1.run1.R_fit",
+   "p1.run1.R_fit_n",
+   "p1.run1.rt_share",
+   "p1.run1.goal_min",
+   "p1.run1.bins_mid_added_gap_lo",
+   "p1.run1.bins_mid_added_gap_hi",
+   "p1.run1.bins_mid_n",
+   "p1.run1.bins_fit_n",
+   "p1.run1.top_bin.swaps",
+   "p1.run1.top_bin.added_s",
+   "p1.run1.top_bin.added_lo_s",
+   "p1.run1.top_bin.added_hi_s"
+  ]
+ },
+ {
+  "id": "P1-F4",
+  "type": "lines",
+  "dataset": "p1_solved_vs_work_long",
+  "title": "Groups solved against tries searched, phase-1 D=52 runs",
+  "headline": "Chain mode searched 3.15 times the law's mean work; rotate mode 0.73 to 1.14",
+  "reads": "Each line is one D=52 run's groups solved against the tries it searched, in units of the law's mean work: chain run 1 in colour, the three rotate runs in grey, and the law's expected count.",
+  "why": "Conclusion 9: chain mode searched 3.15 times the law's mean work for the same 1,024 groups, 1.95 of it under a value already replaced, so every later run used rotate mode.",
+  "caption": "Tries searched include an estimated share for attempts with no result (R1 30%, run 3 62%, scale 100%, run 1 5%); the law's curve is the same for every run of the 1,024 real group sizes, and the data table gives its 95% band (±1.96 sd of the solved count).",
+  "source": "Data: each run's live message log (`live/log.jsonl`), its solve times and attempts, and the 1,024 group sizes.",
+  "x": {
+   "col": "tries_over_ew",
+   "label": "Tries searched ÷ the law's mean work",
+   "scale": "linear",
+   "min": 0,
+   "max": 3.25
+  },
+  "y": {
+   "label": "Groups solved (of 1,024)",
+   "scale": "linear",
+   "min": 0,
+   "max": 1150
+  },
+  "roles": {
+   "x": "tries_over_ew",
+   "y": "solved",
+   "series": "series",
+   "lo": "lo",
+   "hi": "hi"
+  },
+  "colors": {
+   "chain run 1": 4,
+   "rotate R1": 6,
+   "rotate run 3": 7,
+   "rotate scale": 5,
+   "the law's expected count": 1
+  },
+  "highlight": {
+   "series": [
+    "chain run 1"
+   ]
+  },
+  "direct_labels": false,
+  "column_labels": {
+   "tries_over_ew": "Tries searched ÷ the law's mean work",
+   "solved": "Groups solved",
+   "lo": "Law's 95% band, low",
+   "hi": "Law's 95% band, high"
+  },
+  "reference": [
+   {
+    "kind": "x",
+    "value": 1,
+    "label": "the law's mean work"
+   }
+  ],
+  "callouts": [
+   {
+    "series": "chain run 1",
+    "text": "chain run 1: 3.15; 1.95 of it searched under a value already replaced"
+   },
+   {
+    "series": "rotate run 3",
+    "side": "n",
+    "dy": -6,
+    "text": "rotate runs: 0.73 (scale, estimated) to 1.14"
+   }
+  ],
+  "filter": null,
+  "facts": [
+   "p1.run1.searched_over_ew",
+   "p1.scale.searched_over_ew",
+   "p1.run3.searched_over_ew",
+   "p1.r1.searched_over_ew",
+   "p1.run1.stale_work_over_ew",
+   "p1.r1.tries_est_share",
+   "p1.run3.tries_est_share",
+   "p1.scale.tries_est_share",
+   "p1.run1.tries_est_share"
+  ]
+ },
+ {
+  "id": "P1-F3",
+  "type": "timeseries_band",
+  "aspect": 0.9,
+  "dataset": "p1_d56_open_t",
+  "title": "The phase-1 D=56 run: groups still open",
+  "headline": "The phase-1 D=56 run's last three groups took 128.9 min; the law expects 59.6",
+  "reads": "The step line counts the groups still unsolved minute by minute, on a log scale, against the law's expected count and its 95% band; the tinted span is the last three groups, and the dashed line is where the law's mean puts their end.",
+  "why": "Conclusion 3: no defect of the current code explains this ending (last group P = 0.028) and four later runs did not repeat it, so runs are planned at the law's mean work with a hard budget stop.",
+  "caption": "Groups not yet solved at each whole minute after the run's first published value, against the count the law expects for the tries searched by then (4% of them estimated), with ±1.96 sd of a sum of independent groups of the 1,024 real sizes; lower panel: machines searching, minute average.",
+  "source": "Data: the phase-1 D=56 run's live message log (`live/log.jsonl`) and its fleet's tries per minute (`fleet_per_minute.csv`).",
+  "x": {
+   "col": "minute",
+   "label": "Minutes since the run started",
+   "scale": "linear",
+   "min": 0,
+   "max": 320
+  },
+  "y": {
+   "label": "Groups still open",
+   "scale": "log2",
+   "ticks": [
+    1,
+    8,
+    64,
+    512
+   ],
+   "min": 0.015625,
+   "max": 1024,
+   "note": "log scale, base 2; 0 is drawn at the floor"
+  },
+  "roles": {
+   "x": "minute",
+   "observed": "open",
+   "expected": "expected_open",
+   "lo": "open_lo",
+   "hi": "open_hi",
+   "aux": "machines_searching"
+  },
+  "aux_axis": {
+   "label": "Machines searching; cap 20 (19.3 on average)",
+   "scale": "linear"
+  },
+  "observed_label": "Observed",
+  "expected_label": "The law's expected count",
+  "band_label": "The law's 95% band",
+  "observed_style": "step",
+  "column_labels": {
+   "minute": "Minute",
+   "open": "Open, observed",
+   "expected_open": "Open, law's expectation",
+   "open_lo": "Law's 95% band, low",
+   "open_hi": "Law's 95% band, high",
+   "machines_searching": "Machines searching"
+  },
+  "zones": [
+   {
+    "axis": "x",
+    "from": 183.656,
+    "to": 312.573,
+    "style": "accent",
+    "label": "last three groups: 128.9 min; law 59.6"
+   }
+  ],
+  "reference": [
+   {
+    "kind": "x",
+    "value": 243.293,
+    "label": "the law's mean end"
+   }
+  ],
+  "callouts": [
+   {
+    "x": 183.656,
+    "text": "1,021 solved; the law expected 1,022.6",
+    "side": "nw",
+    "width": 110
+   },
+   {
+    "x": 312.573,
+    "text": "last group: 117.4 min, law 32.8 (P = 0.028)",
+    "side": "n",
+    "dx": 0,
+    "dy": -210,
+    "width": 100
+   }
+  ],
+  "filter": null,
+  "facts": [
+   "p1.d56.last3_min",
+   "p1.d56.last3_exp_min",
+   "p1.d56.t1021_min",
+   "p1.d56.goal_min",
+   "p1.d56.exp_at_1021",
+   "p1.d56.last_group_min",
+   "p1.d56.last_group_exp_min",
+   "p1.d56.last_group_p",
+   "p1.d56.exp_open_end",
+   "p1.d56.cap20",
+   "p1.d56.searching_mean",
+   "p1.d56.law_end3_min"
+  ]
+ }
+]

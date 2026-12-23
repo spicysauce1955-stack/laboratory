@@ -81,3 +81,23 @@ def wait_terminal(backend, job_id: str, timeout: float = 30.0) -> JobState:
             return state
         time.sleep(0.2)
     raise AssertionError(f"job {job_id} did not reach terminal state (last={state})")
+
+
+def vast_pace_held() -> bool:
+    """Is the machine-wide Vast pace file (``$LAB_FLEET_VAST_PACE_FILE``, a tmp file per test)
+    locked right now -- by a ``PaceFile`` turn in progress? A stub Vast call checks it to prove
+    it was made inside a turn: ``flock`` locks conflict across open files, even in one process."""
+    import fcntl
+    import os
+
+    path = os.environ["LAB_FLEET_VAST_PACE_FILE"]
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)

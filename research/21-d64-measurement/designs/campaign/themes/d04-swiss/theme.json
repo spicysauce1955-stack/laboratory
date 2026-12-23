@@ -1,0 +1,37 @@
+{
+  "slug": "swiss",
+  "search": "{title}: the full campaign report set in the International Typographic Style. A strict twelve-column grid with section, figure and table numbers in the left margin column, one grotesque family flush left and ragged right, black, white and one red, one very large headline number per part, hairline rules, and charts drawn in the same black-and-red manner.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "out",
+    "tickLength": 4,
+    "grid": "value",
+    "labels": "direct",
+    "maxDirect": 5,
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Data table",
+    "xTitle": "end",
+    "yTitle": "top",
+    "fontSize": 13,
+    "aspect": 0.5,
+    "minPlotHeight": 200,
+    "maxPlotHeight": 360,
+    "pointRadius": 4,
+    "barThickness": 16,
+    "rowHeight": 24,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3,
+      "Salad and Vast": 5
+    }
+  }
+}
