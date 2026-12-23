@@ -1,0 +1,37 @@
+{
+  "slug": "bulletin",
+  "search": "{title}, laid out as an official statistics bulletin: release header, table of contents, main points first, then numbered sections whose headings state each finding under a small neutral label, notes on what you need to know about the release, and lettered appendices. Every figure has a label, a finding title, a source line, notes and its data table shown beneath. Plain Noto Sans, dark teal with orange where two series need telling apart.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "out",
+    "tickLength": 5,
+    "grid": "value",
+    "labels": "direct",
+    "maxDirect": 4,
+    "legend": "top",
+    "table": "open",
+    "tablePosition": "end",
+    "tableSummary": "Data for this chart",
+    "xTitle": "center",
+    "yTitle": "top",
+    "fontSize": 14,
+    "aspect": 0.52,
+    "minPlotHeight": 210,
+    "maxPlotHeight": 340,
+    "pointRadius": 4.5,
+    "barThickness": 18,
+    "rowHeight": 26,
+    "caps": 5,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3
+    }
+  }
+}

@@ -1,0 +1,110 @@
+<h2 id="s5"><span class="secno">5</span>Phase 2: vendors, kernels, hardware (21–22 December)</h2>
+
+<p>At about 18:15 UTC on 21 December the owner approved a second $100 budget “to get the most of the hardware and per $ candidate search we possibly can on this benchmark”,
+restricted the vendor work to the three existing providers, and at 18:30 gave twelve hours to run without further input (L1). The phase reported one number per experiment:
+tries per dollar, measured live.</p>
+
+<h3 id="s5-1"><span class="secno">5.1</span>Hardware probes</h3>
+
+<p>A desk model came first: the kernel is bound by 32-bit integer multiply-add slots, every architecture rented here issues 64 of them per clock per streaming multiprocessor (SM), so
+rate ≈ <var>k</var> × SMs × clock (HWR). Probes on rented cards then replaced the estimates. The model held to about ±15% except where a host ran at low clocks (HWP §4).
+Table §T:hwprobe§ lists the probes. A probe is a short benchmark on one host, so each row is one host, not a card model.</p>
+
+<<hwprobe_table>>
+
+<p>The audit of phase 2 found that short probes read [[11;n;d;SYN Kernel]] to [[31;n;d;SYN Kernel]]% above the rate the same box sustains inside a task, for a reason not established (SYN).
+Probe cost per try therefore understates run cost, and the in-task figures of §5.5 supersede this table for planning. The probes' lasting results are the ordering
+(Salad's batch price beats Vast's for the same card), the confirmation that no GPU result differed from the CPU reference on any card, and that data-centre cards were not worth probing
+(2 to 10 times worse per dollar by the desk model; P2R §A).</p>
+
+<h3 id="s5-2"><span class="secno">5.2</span>Kernels</h3>
+
+<p>On an RTX 5080 with <code class="k">eo</code> the multiplication was [[0.87;pct;m;P2R §C]] of a step, the hash [[0.13;pct;m;P2R §C]] and the lookup plus launch at most 2% (P2R §C).
+Two rounds of kernel work followed. Each probe timed every variant on one box, so each gain in Table §T:kernel§ is a paired ratio on the same box.</p>
+
+<<kernel_table>>
+
+<p>The lookup round began from a wrong guess (one stalled memory read) and found three separate costs of the key check under <code class="k">shoup</code>, each removed by an output-identical schedule (P2R §C):
+the compiler split the step at the pre-filter branch (<code class="k">pipe</code>: load the bitmap word before the multiply, test it after);
+on the RTX 3090's 6 MB cache the bitmap evicted the step's own data (<code class="k">csb</code>: an evict-first load);
+and the exact search took 22 dependent loads across the table (<code class="k">fence</code>: a small index, about 7 loads in one stretch).
+The 3090 needed all three. The hint that helps it costs the RTX 4090 [[0.25;pct;m;P2R §C]], so the schedule is chosen per architecture.</p>
+
+<p>Live runs confirmed the large gains and left the small one marginal (FP §3). The Salad RTX 3090 went from [[0.328;g2p;m;FP §3]] to [[0.557;g2p;m;FP §3]] tries/s between D4 and D5,
+a ratio of [[1.70;f2;d;FP §3]] ([[1.59;f2;d;FP §3]] to [[1.75;f2;d;FP §3]]; bootstrap over machines). The Salad RTX 5080 gained [[1.17;f2;d;FP §3]] ([[1.08;f2;d;FP §3]] to [[1.26;f2;d;FP §3]]) from <code class="k">eo</code> to <code class="k">shoup</code>.
+Its <code class="k">pipe</code> gain was [[1.04;f2;d;FP §3]] ([[1.00;f2;d;FP §3]] to [[1.09;f2;d;FP §3]]), only just distinguishable from none.
+Two ideas were examined and dropped: tuning the hash (13% of a step, already tight) and tensor cores (desk research put the outcome between 0.8 and 1.3 times after weeks of work; P2R §C).</p>
+
+<h3 id="s5-3"><span class="secno">5.3</span>Vendor work</h3>
+
+<p><b>Salad.</b> A search used to offer four machines per card class; it now offers half of Salad's availability estimate, up to 32. In D1, [[33;n;m;P2R §B]] Salad machines were rented within five minutes,
+where the phase-1 scale run had needed 14.5 minutes for 32. Salad answers a create with success whatever its supply, so a class whose new group is still unplaced after 180 s is held for 600 s.
+Calls are spaced 0.30 s. A booted machine gets its first task within one 5 s poll instead of the next 30 s tick. Workers report a boot timeline: the median Salad boot was
+[[32;n;m;P2R §B]] s of placement and image pull, [[13;n;m;P2R §B]] s of package fetch, [[9;n;m;P2R §B]] s for the Python tool installer and [[5;n;m;P2R §B]] s to sync the environment.</p>
+
+<p><b>Vast.</b> Bid rentals are used only where bid plus storage is at most 0.85 of the machine's on-demand price. Live, they billed exactly bid plus storage,
+[[18;n;m;P2R §B]] to [[34;n;m;P2R §B]]% under the cheapest on-demand offer; [[4;n;m;FB §3]] of [[13;n;m;FB §3]] bid creates were refused. A preempted machine is destroyed in the same check and its task handed out again.
+Dropping the verified-host filter added [[0.62;pct;m;P2R §B]] single-GPU offers (RTX 5080: 18 to 32). A cross-run memo ranks a host last for 24 h after a boot of 500 s or more, because the host itself predicts slow boots:
+after a slow boot the same host was slow again [[8;n;m;P2R §B]] times in [[18;n;m;P2R §B]], after a fast one [[1;n;m;P2R §B]] time in [[80;n;m;P2R §B]]. The memo orders offers and never refuses one.
+Review of this work found that the provider SDK's listing crashed on a stopped rental, which bid rentals produce; all listing now uses the paged listing.</p>
+
+<p><b>RunPod</b> received no functional change.</p>
+
+<h3 id="s5-4"><span class="secno">5.4</span>End-to-end runs D1 to D5</h3>
+
+<<p2_runs_table>>
+
+<p>D2 reached the <var>D</var> = 56 goal [[4.01;f1;d;FP §4]] times faster than P1 on the goal clock. The phase-2 report gave “3.9×” by mixing clocks and listed three causes without luck.
+The audit's decomposition, in which the factors multiply exactly, is Table §T:decomp§.</p>
+
+<<decomp_table>>
+
+<p>About a third of the speed-up, on the log scale, is that P1 needed more tries than D2. With luck removed, each fleet's own time to search E[<var>W</var><sub>all</sub>] was [[210;n;d;FP §4]] minutes for P1 and
+[[80;n;d;FP §4]] for D2, a factor of [[2.6;f1;d;FP §4]]; the statistics analysis, simulating each fleet with its ramp, gets [[2.8;f1;d;FS §3]] and a probability of [[0.06;f2;d;FS §3]]
+that chance alone gives 4.0 or more. The machine-count factor was mostly a choice and a defect fixed: P1 asked for 26 and was capped at 20, D2 asked for 48. The vendor work shows instead in the ramp
+(48 machines rented within 3 minutes) and in the price mix ([[0.77;pct;m;FP §4]] of D2's searching on Salad against [[0.25;pct;m;FP §4]] in P1).</p>
+
+<p>D3 tested Vast bids alone on RTX 5090s at <var>D</var> = 52: [[6;n;m;FB §3]] of [[14;n;m;FB §3]] bids were marked preempted, five within about 6.5 minutes, and the run still finished in [[11.2;f1;m;RS D3 goal_clock_min]] minutes.
+D4 was the first live use of the optimiser on mixed Salad cards. With no measured rates it opened with one machine per card and then filled the fleet with the cheapest per hour, [[34;n;m;P2R §D4]] RTX 3090s,
+which on the kernel of that hour were the worst value per try. It swapped [[14;n;m;P2R §D4]] of them for faster cards, but only as each 55-minute task ended. D5 repeated D4 on the lookup kernel, where the 3090 became the best value and was kept.</p>
+
+<<machine_time_table>>
+
+<h3 id="s5-5"><span class="secno">5.5</span>Cost per try by card, provider and kernel</h3>
+
+<<card_cost_table>>
+
+<p>The cheapest tries measured in phases 1 to 3 were Salad RTX 3090s on the lookup kernel: [[0.046;c40;a;SYN Cost per try]] dollars per 2<sup>40</sup> tries while searching
+([[0.045;c40;a;SYN Cost per try]] to [[0.047;c40;a;SYN Cost per try]]). How far ahead of the Salad RTX 5080 they are depends on the unmeasured Salad tail,
+because a 3090 ended on its own [[0.28;f2;m;FP §5]] times per machine-hour ([[33;n;m;FP §5]] ends in [[116;n;m;FP §5]] machine-hours) against [[0.06;f2;m;FP §5]] for a 5080 ([[9;n;m;FP §5]] in [[153;n;m;FP §5]]),
+and so pays boot and tail about five times as often. Over a long run the 3090's lead is [[21;n;d;SYN Cost per try]]%, [[12;n;d;SYN Cost per try]]% or [[3;n;d;SYN Cost per try]]% with a Salad tail of 0, 1,860 or 3,720 s.
+For the same card Vast was 1.3 to 1.7 times dearer than Salad; the phase-2 report's “1.5–1.9×” came from probe figures (Appendix B).</p>
+
+<h3 id="s5-6"><span class="secno">5.6</span>A defect in the live channel</h3>
+
+<p>The investigation of D5's ending (§6.1) found one defect that touched results. When Salad restarted a container mid-task, the worker re-ran its attempt from the start and numbered its
+messages from 1 again. The loop treated task, attempt and sequence number as unique and dropped the re-run's messages as already seen. Comparing each verified task's local match list with the
+delivered messages, the audit counted [[58;n;m;FS §4]] matches lost on groups still open: [[9;n;m;FS §4]] in P1, [[5;n;m;FS §4]] in D2, [[24;n;m;FS §4]] in D4 and [[20;n;m;FS §4]] in D5.
+Losses in attempts that left no result are not visible and not counted.</p>
+
+<p>The realised cost to run time was zero in all four runs: in rotate mode a run ends at its last group's first delivered match, and none of the 58 was on a run's last group.
+The expected cost, by simulation, was [[0.1;f1;e;FS §4]] to [[2.8;f1;e;FS §4]]% of run time. The phase-2 report's statement that the defect “lengthened those runs” is not supported.
+The fix identifies a message by its number plus a digest of its content, is on the loop side so deployed workers are covered, and came with seven tests that fail without it.
+One window remains: lines written after the loop's last read of an outbox are lost when a re-run overwrites it. Phase 3 measured delivery directly and found no loss (§6.3).</p>
+
+<h3 id="s5-7"><span class="secno">5.7</span>Matches found against matches expected, phases 1 and 2</h3>
+
+<p>For each verified task the audit computed the expected number of match lines from the task's own measured tries and the keys open in its view, and compared the lines the task recorded.
+Over the four <var>D</var> = 56 runs the tasks recorded [[3765;n;m;FS (Answers first)]] against [[3842;n;d;FS (Answers first)]] expected:
+a ratio of [[0.980;f3;d;FS (Answers first)]] ([[0.949;f3;d;FS (Answers first)]] to [[1.012;f3;d;FS (Answers first)]], exact Poisson). Table §T:detect12§ gives the split. No card or kernel differs from 1, and
+a shortfall of up to about 5% could not be excluded at this sample size. That bound is what phases 3 and 4 tightened.</p>
+
+<<detect12_table>>
+
+<h3 id="s5-8"><span class="secno">5.8</span>The <var>D</var> = 64 projection at the end of phase 2</h3>
+
+<p>Phase 2 closed with a projection for solving all 1,024 groups of 3,072 to 5,120 keys at <var>D</var> = 64, E[<var>W</var><sub>all</sub>] = [[3.6632e16;e2p;d;MS E_tries_D64]] tries.
+The audit rebuilt it with boot, churn and one assumed tail per rental (Table §T:d64p2§). It carried a caution: if the excess tries of §6.1 were real, every figure would be 1.44 times larger.
+Phase 3 removed that caution and phase 4 replaced the projection (§7.7).</p>
+
+<<d64_p2_table>>

@@ -1,0 +1,167 @@
+/* charts.css: base styles for charts.js and the structural classes of doc.html.
+   Every report includes this before its theme.css; themes override the custom properties
+   (palette, ink, fonts) and any rule below. Colours use light-dark(); a theme must set
+   color-scheme on :root (see themes/README.md). */
+
+:root {
+  --c-bg: light-dark(#ffffff, #171717);
+  --c-ink: light-dark(#1a1a1a, #e8e7e3);
+  --c-ink-2: light-dark(#5c5c5c, #a7a6a1);
+  --c-grid: light-dark(#e7e7e7, #2f2f2f);
+  --c-axis: light-dark(#8c8c8c, #6c6c6c);
+  --c-rule: light-dark(#1a1a1a, #d9d8d3);
+  --c-hover: light-dark(rgba(0, 0, 0, .045), rgba(255, 255, 255, .06));
+  --c-tip-bg: light-dark(#ffffff, #222222);
+  --c-tip-border: light-dark(#cfcfcf, #444444);
+  /* categorical slots in fixed order (dataviz reference palette). A theme overrides either
+     --series-N (preferred) or --c-sN. Slot N always pairs with marker shape N and dash N. */
+  --c-s1: var(--series-1, light-dark(#257de0, #338ced));
+  --c-s2: var(--series-2, light-dark(#f47230, #e76624));
+  --c-s3: var(--series-3, light-dark(#00b894, #00a888));
+  --c-s4: var(--series-4, light-dark(#f2a600, #d28e05));
+  --c-s5: var(--series-5, light-dark(#ee7fac, #e24d8b));
+  --c-s6: var(--series-6, light-dark(#008a17, #0aac23));
+  --c-s7: var(--series-7, light-dark(#6a4ce2, #9887ef));
+  --c-s8: var(--series-8, light-dark(#ec4647, #eb6263));
+  /* law figures */
+  --c-observed: var(--c-ink);
+  --c-expected: var(--c-s1);
+  --c-band: light-dark(rgba(37, 125, 224, .14), rgba(51, 140, 237, .22));
+  --c-ref: var(--c-ink-2);
+  --c-font: inherit;
+  --c-font-size: 13px;
+  --c-tick-size: 12.5px;
+  --c-line-width: 2px;
+  --c-observed-width: 1.6px;
+}
+
+/* ---------------------------------------------------------------- figure container */
+.c-figure { margin: 1.6em 0; min-width: 0; }
+.c-chart { position: relative; width: 100%; min-width: 0; }
+.c-chart-fallback { color: var(--c-ink-2); font-size: 14px; margin: 0; }
+.c-plot { position: relative; width: 100%; }
+.c-svg { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--c-font); touch-action: pan-y; }
+.c-svg:focus { outline: none; }
+.c-svg:focus-visible { outline: 1px dotted var(--c-ink-2); outline-offset: 4px; }
+.c-svg text { fill: var(--c-ink); font-size: var(--c-font-size); font-family: var(--c-font); }
+.c-svg .c-sup { font-size: max(12px, .8em); }
+.c-svg .c-tick-label { fill: var(--c-ink-2); font-size: max(12px, var(--c-tick-size)); font-variant-numeric: tabular-nums lining-nums; }
+.c-svg .c-axis-title, .c-svg .c-aux-title, .c-svg .c-facet-title { fill: var(--c-ink-2); }
+.c-svg .c-facet-title { fill: var(--c-ink); font-weight: 600; }
+.c-svg .c-group-label { font-weight: 600; fill: var(--c-ink); }
+.c-svg .c-cat-label { fill: var(--c-ink); }
+.c-svg .c-value-label, .c-svg .c-point-label { fill: var(--c-ink-2); font-size: max(12px, var(--c-tick-size)); font-variant-numeric: tabular-nums; }
+.c-svg .c-direct-label, .c-svg .c-annot, .c-svg .c-ref-label { fill: var(--c-ink-2); font-size: max(12px, var(--c-tick-size)); }
+
+/* axes: hairline, solid, recessive */
+.c-svg .c-domain, .c-svg .c-tick { stroke: var(--c-axis); stroke-width: 1; shape-rendering: crispEdges; }
+.c-svg .c-grid { stroke: var(--c-grid); stroke-width: 1; shape-rendering: crispEdges; }
+.c-svg .c-grid-major { stroke: var(--c-axis); }
+.c-svg .c-frame { fill: none; stroke: var(--c-axis); stroke-width: 1; shape-rendering: crispEdges; }
+
+/* marks */
+/* slot classes set --c on a series group, a mark, a legend key or a tooltip key. Marks read
+   var(--c, var(--c-s1)); nothing may set --c with higher specificity than these. */
+.c-s1 { --c: var(--c-s1); } .c-s2 { --c: var(--c-s2); } .c-s3 { --c: var(--c-s3); } .c-s4 { --c: var(--c-s4); }
+.c-s5 { --c: var(--c-s5); } .c-s6 { --c: var(--c-s6); } .c-s7 { --c: var(--c-s7); } .c-s8 { --c: var(--c-s8); }
+/* secondary encoding: dash per slot for lines without markers (slot 1 solid) */
+.c-svg .c-line.c-dash-2 { stroke-dasharray: 7 3; }
+.c-svg .c-line.c-dash-3 { stroke-dasharray: 2 2.5; }
+.c-svg .c-line.c-dash-4 { stroke-dasharray: 9 3 2 3; }
+.c-svg .c-line.c-dash-5 { stroke-dasharray: 4 4; }
+.c-svg .c-line.c-dash-6 { stroke-dasharray: 12 4; }
+.c-svg .c-line.c-dash-7 { stroke-dasharray: 2 5; }
+.c-svg .c-line.c-dash-8 { stroke-dasharray: 9 3 2 3 2 3; }
+.c-svg .c-line { fill: none; stroke: var(--c, var(--c-s1)); stroke-width: var(--c-line-width); stroke-linejoin: round; stroke-linecap: round; }
+.c-svg .c-line.c-observed { stroke: var(--c-observed); stroke-width: var(--c-observed-width); stroke-linejoin: miter; stroke-linecap: butt; }
+.c-svg .c-line.c-expected { stroke: var(--c-expected); stroke-width: 1.6px; }
+.c-svg .c-band { fill: var(--c-band); stroke: none; }
+.c-svg .c-area { fill: var(--c, var(--c-s1)); opacity: .12; stroke: none; }
+.c-svg .c-dot { fill: var(--c, var(--c-s1)); stroke: var(--c-bg); stroke-width: 2; }
+.c-svg .c-dot-open { fill: var(--c-bg); stroke: var(--c, var(--c-s1)); stroke-width: 1.5; }
+.c-svg .c-strip-dot { stroke-width: .8; opacity: .8; }
+.c-svg .c-errorbar, .c-svg .c-interval { stroke: var(--c, var(--c-s1)); stroke-width: 1.5; }
+.c-svg .c-clip-arrow { fill: none; stroke: var(--c, var(--c-s1)); stroke-width: 1.5; }
+.c-svg .c-bar { fill: var(--c, var(--c-s1)); }
+.c-svg .c-zero-bin { stroke: var(--c-axis); stroke-width: 2; }
+.c-svg .c-median { stroke: var(--c-ink); stroke-width: 2; }
+.c-svg .c-ref { stroke: var(--c-ref); stroke-width: 1; stroke-dasharray: 4 3; fill: none; }
+.c-svg .c-annot-dot { fill: var(--c-ink-2); }
+.c-svg .c-aux-line { stroke: var(--c-ink-2); stroke-width: 1.2px; }
+.c-svg .c-direct-key { stroke: var(--c, var(--c-s1)); stroke-width: 2; }
+
+/* hover */
+.c-svg .c-crosshair { stroke: var(--c-ink-2); stroke-width: 1; shape-rendering: crispEdges; }
+.c-svg .c-hover-dot { fill: var(--c, var(--c-s1)); stroke: var(--c-bg); stroke-width: 2; }
+.c-svg .c-hover-dot.c-observed { fill: var(--c-observed); }
+.c-svg .c-hover-dot.c-expected { fill: var(--c-expected); }
+.c-svg .c-row-highlight { fill: var(--c-hover); }
+.c-svg .c-mark-highlight { fill: none; stroke: var(--c-ink); stroke-width: 1; }
+.c-tip { position: absolute; z-index: 5; pointer-events: none; background: var(--c-tip-bg); color: var(--c-ink);
+  border: 1px solid var(--c-tip-border); padding: 6px 8px; font-size: 13px; line-height: 1.35; max-width: 260px;
+  font-family: var(--c-font); font-variant-numeric: tabular-nums; }
+.c-tip[hidden] { display: none; }
+.c-tip-title { color: var(--c-ink-2); margin-bottom: 2px; }
+.c-tip-row { display: flex; align-items: baseline; gap: 6px; }
+.c-tip-value { font-weight: 600; }
+.c-tip-label { color: var(--c-ink-2); }
+
+/* legend + keys (text never in the data colour; the key carries identity) */
+.c-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 6px; font-size: 13px; color: var(--c-ink-2); font-family: var(--c-font); }
+.c-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.c-key { display: inline-block; flex: none; width: 16px; height: 10px; position: relative; }
+.c-key-line::before, .c-key-step::before, .c-key-linedot::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; border-top: 2px solid var(--c, var(--c-s1)); }
+.c-key-linedot::after, .c-key-dot::after { content: ""; position: absolute; left: 4px; top: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--c-s1)); }
+/* marker shapes per slot (1 circle, 2 square, 3 triangle, 4 diamond, 5 triangle down, 6 cross) */
+.c-key.c-shape-2::after { border-radius: 0; width: 7px; height: 7px; top: 1.5px; left: 4.5px; }
+.c-key.c-shape-3::after { border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); width: 9px; height: 9px; top: 0; }
+.c-key.c-shape-4::after { border-radius: 0; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); width: 10px; height: 10px; top: 0; left: 3px; }
+.c-key.c-shape-5::after { border-radius: 0; clip-path: polygon(0 0, 100% 0, 50% 100%); width: 9px; height: 9px; top: 0; }
+.c-key.c-shape-6::after { border-radius: 0; clip-path: polygon(35% 0, 65% 0, 65% 35%, 100% 35%, 100% 65%, 65% 65%, 65% 100%, 35% 100%, 35% 65%, 0 65%, 0 35%, 35% 35%); width: 10px; height: 10px; top: 0; left: 3px; }
+.c-key.c-shape-7::after { border-radius: 50%; background: transparent; border: 2px solid var(--c, var(--c-s1)); width: 5px; height: 5px; }
+.c-key.c-shape-8::after { border-radius: 0; background: transparent; border: 2px solid var(--c, var(--c-s1)); width: 4px; height: 4px; top: 1.5px; }
+.c-key-line.c-dash-2::before { border-top-style: dashed; }
+.c-key-line.c-dash-3::before, .c-key-line.c-dash-7::before { border-top-style: dotted; }
+.c-key-line.c-dash-4::before, .c-key-line.c-dash-5::before, .c-key-line.c-dash-6::before, .c-key-line.c-dash-8::before { border-top-style: dashed; }
+.c-svg .c-marker-open { fill: var(--c-bg); stroke: var(--c, var(--c-s1)); stroke-width: 1.8; }
+.c-key-rect { background: var(--c, var(--c-s1)); width: 10px; border-radius: 2px; }
+.c-key-band { background: var(--c-band); }
+.c-key-median::before { content: ""; position: absolute; left: 7px; top: -1px; height: 12px; border-left: 2px solid var(--c-ink); }
+.c-key.c-observed::before { border-top-color: var(--c-observed); }
+.c-key.c-expected::before { border-top-color: var(--c-expected); }
+
+/* error box */
+.c-chart-error { border: 1px solid var(--c-axis); padding: 10px 12px; color: var(--c-ink); background: var(--c-hover); font-size: 14px; }
+
+/* data table under each figure */
+.c-data { margin: .4em 0 0; font-size: 14px; }
+.c-data > summary { cursor: pointer; color: var(--c-ink-2); }
+.c-data .c-scroll { max-height: 26em; overflow: auto; }
+
+/* ---------------------------------------------------------------- doc.html structure */
+.c-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+.c-table { border-collapse: collapse; font-variant-numeric: lining-nums tabular-nums; }
+.c-table th, .c-table td { padding: .25em .6em; vertical-align: top; text-align: left; }
+.c-table .c-num { text-align: right; white-space: nowrap; }
+.c-table .c-center { text-align: center; }
+.c-tablefig { margin: 1.5em 0; min-width: 0; }
+.c-eq { display: flex; align-items: center; gap: 1em; margin: .8em 0; min-width: 0; }
+.c-eq-body { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; text-align: center; }
+.c-eq-num { flex: none; }
+.c-math-display { display: block; }
+.c-eq .katex-display { margin: 0; }
+.c-fig-label-head { display: none; }
+.c-unresolved { outline: 2px solid #c00; }
+.c-pow { font-size: .75em; line-height: 0; }
+sup.c-pow { vertical-align: .55em; }
+.c-keyfigures { margin: 1em 0; }
+.c-keyfigures .c-kf { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 1em; }
+.c-keyfigures dt, .c-keyfigures dd { margin: 0; }
+.c-keyfigures .c-kf-basis { grid-column: 2; color: var(--c-ink-2); font-size: .85em; }
+.c-pow { font-size: max(12px, .75em); }
+/* histogram: observed counts as neutral bars, the law as the expected step line */
+:root { --c-hist: light-dark(#bdbdbd, #5a5a5a); }
+.c-svg .c-hist-bar { fill: var(--c-hist); }
+.c-key.c-hist-key { background: var(--c-hist); }
+.c-table .c-nw { white-space: nowrap; }
+.c-svg .c-cap { stroke-linecap: butt; }

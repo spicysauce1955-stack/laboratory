@@ -1,0 +1,92 @@
+{
+ "en_runs": {
+  "note": "E1-E4 of the slow-endings investigation (phase 3). start/end = manifest started_at/ended_at (loop clock); spend = the lab's accounted fleet spent_usd (assumed billing tails included); machines_peak = most machines rented at once (fleet_state.json). Source: e-run/runs/<run_id>/.",
+  "columns": [
+   "run",
+   "label",
+   "phase",
+   "start_utc",
+   "end_utc",
+   "D",
+   "mode",
+   "cards",
+   "providers",
+   "machines_peak",
+   "goal",
+   "outcome",
+   "wall_min",
+   "spend_usd",
+   "notes"
+  ],
+  "rows": [
+   [
+    "20261222-145947-e21b88",
+    "E1 (key_seed 2)",
+    3,
+    "2026-12-22T14:59:55Z",
+    "2026-12-22T16:30:26Z",
+    56,
+    "rotate",
+    "RTX 3090 (35), RTX 5090 (20), RTX 5080 (14), RTX 4090 (1)",
+    "salad",
+    48,
+    "solve all 1,024 groups",
+    "goal reached; teardown succeeded",
+    90.507955,
+    14.4991,
+    "slow-endings run E1; budget $28; optimize mode; 70 machines rented, 68 ever ready; wall = loop clock (started->ended); spend = accounted (lab fleet spent_usd, assumed billing tails included)"
+   ],
+   [
+    "20261222-145839-a37830",
+    "E2 (key_seed 3)",
+    3,
+    "2026-12-22T14:58:49Z",
+    "2026-12-22T16:10:48Z",
+    56,
+    "rotate",
+    "RTX 5080 (65)",
+    "vast",
+    48,
+    "solve all 1,024 groups",
+    "goal reached; teardown succeeded",
+    71.982707,
+    26.1567,
+    "slow-endings run E2; budget $30; fixed mode; 65 machines rented, 55 ever ready; wall = loop clock (started->ended); spend = accounted (lab fleet spent_usd, assumed billing tails included)"
+   ],
+   [
+    "20261222-163515-8c744e",
+    "E3 (key_seed 4)",
+    3,
+    "2026-12-22T16:35:27Z",
+    "2026-12-22T17:48:07Z",
+    56,
+    "rotate",
+    "RTX 3090 (27), RTX 5080 (25), RTX 5090 (10), RTX 4090 (1)",
+    "salad",
+    48,
+    "solve all 1,024 groups",
+    "goal reached; teardown succeeded",
+    72.668714,
+    11.7573,
+    "slow-endings run E3; budget $28; optimize mode; 63 machines rented, 61 ever ready; wall = loop clock (started->ended); spend = accounted (lab fleet spent_usd, assumed billing tails included)"
+   ],
+   [
+    "20261222-175056-cbb33b",
+    "E4 (key_seed 5)",
+    3,
+    "2026-12-22T17:51:08Z",
+    "2026-12-22T19:05:11Z",
+    56,
+    "rotate",
+    "RTX 3090 (29), RTX 5080 (21), RTX 5090 (12)",
+    "salad",
+    48,
+    "solve all 1,024 groups",
+    "goal reached; teardown succeeded",
+    74.049959,
+    11.6518,
+    "slow-endings run E4; budget $28; optimize mode; 62 machines rented, 59 ever ready; wall = loop clock (started->ended); spend = accounted (lab fleet spent_usd, assumed billing tails included)"
+   ]
+  ]
+ }
+}

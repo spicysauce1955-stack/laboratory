@@ -1,0 +1,126 @@
+[
+ {
+  "id": "CMP-F1",
+  "type": "timeline",
+  "dataset": "cmp_runs",
+  "title": "Every run of the campaign, 21–23 December 2026 (UTC)",
+  "headline": "117 runs in four phases over 34 hours; the two watcher droplets ran beside the Salad runs",
+  "caption": "One bar per run from its start to its end (phases 1–3: the manifest's start and end, the loop clock; phase 4: the orchestrator's launch and done events). Probes of a few minutes are drawn at a minimum width. The second droplet's end is a lower bound (deleted between 00:50 and 00:59).",
+  "source": "Data: p1-runs.json, p2-runs.json, en-runs.json, d64-runs.json (merged in cmp-runs.json by build_cmp.py)",
+  "x": {
+   "label": "UTC",
+   "scale": "time"
+  },
+  "y": {
+   "label": "Phase"
+  },
+  "roles": {
+   "label": "label",
+   "start": "start_utc",
+   "end": "end_utc",
+   "group": "group",
+   "note": "notes"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "facts": [
+   "cmp.runs.total",
+   "cmp.span.hours"
+  ]
+ },
+ {
+  "id": "CMP-F2",
+  "type": "bars",
+  "dataset": "cmp_spend",
+  "title": "Accounted spend by phase and component",
+  "headline": "Of the $274.44 the 117 runs cost, $196.31 was machine time and $78.12 assumed billing tails, $57.03 of them Salad's",
+  "caption": "USD. Machine time: billed $/h × rented time (Salad at its list price, assumed billed). Tails: the lab's assumed billing after each delete (Salad 1,860 s, Vast 600 s, RunPod 300 s per machine), not invoices. Watcher droplets: the first as booked by phase 1, the second estimated at the listed price.",
+  "source": "Data: cmp_spend (build_cmp.py from p1-facts, p2-facts, d64.json and E1–E4 fleet_state.json)",
+  "x": {
+   "label": "Phase"
+  },
+  "y": {
+   "label": "Accounted $",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "label": "phase",
+   "value": "usd",
+   "stack": "component"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "facts": [
+   "cmp.cost.runs",
+   "cmp.cost.machine",
+   "cmp.cost.tails",
+   "cmp.cost.salad_tail",
+   "cmp.runs.total"
+  ]
+ },
+ {
+  "id": "CMP-F3",
+  "type": "interval_dots",
+  "dataset": "cmp_card_rates",
+  "title": "Try rate per card through the kernel versions, phase 1 to phase 4",
+  "headline": "The RTX 5080 went from 2^28.91 tries/s on mont32 to 2^29.45 on shoup with the pipe schedule (1.46 times); the D=64 programme's Salad RTX 5080s ran at 0.99 of D5's rate",
+  "caption": "Median per-card rate over the machines of a run, with its bootstrap 95% interval over machines where one exists (R0, R0b and run 1: no interval). Phases 1–2: in-task rates of verified tasks; phase 4: sustained rates from the stat lines, a different estimator. Rates of different runs also differ by host population and vendor, so a step between two rows is not a paired kernel gain (those are in [[tab:P2-T5]] and [[tab:P2-T6]]).",
+  "source": "Data: cmp_card_rates (each row names its fact id)",
+  "x": {
+   "label": "Rate per card",
+   "unit": "tries/s",
+   "scale": "pow2"
+  },
+  "y": {
+   "label": "Run, vendor, kernel"
+  },
+  "roles": {
+   "label": "label",
+   "value": "log2_rate",
+   "lo": "lo",
+   "hi": "hi",
+   "group": "card"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "facts": [
+   "cmp.rate.5080.mont32_to_shoup_pipe"
+  ]
+ },
+ {
+  "id": "CMP-F4",
+  "type": "bars",
+  "dataset": "cmp_cost_per_try",
+  "title": "Dollars per 2^40 tries of every D=56 run and the D=64 main run",
+  "headline": "Machine time per 2^40 tries ran from $0.066 (D5, Salad only) to $0.194 (E2, Vast only); D=64 block 5, mostly Vast, sat between at $0.125",
+  "caption": "Machine time = billed $/h × rented time over tries; accounted adds the assumed billing tails. Tries: searched, partly estimated, in phases 1–2; measured stat-line tries in phases 3–4. One run per bar, no interval.",
+  "source": "Data: cmp_cost_per_try (build_cmp.py)",
+  "x": {
+   "label": "Run"
+  },
+  "y": {
+   "label": "$ per 2^40 tries",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "label": "run",
+   "value": "usd_per_2p40",
+   "series": "basis"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "facts": [
+   "cmp.cpt.d5.machine",
+   "cmp.cpt.e2.machine",
+   "cmp.cpt.block5.machine"
+  ]
+ }
+]

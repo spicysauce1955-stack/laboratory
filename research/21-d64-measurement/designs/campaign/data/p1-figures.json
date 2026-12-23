@@ -1,0 +1,246 @@
+[
+ {
+  "id": "P1-F1",
+  "type": "interval_dots",
+  "dataset": "p1_latency",
+  "title": "Live-path latency per phase-1 run",
+  "headline": "Every phase-1 run, from 1 to 32 machines, had median live-path latencies between 1.5 and 3.2 s; only run 0, before the pass-thread fix, had an up tail of 35.4 s.",
+  "caption": "Median (dot) and 10th to 90th percentile (bar) of the up latency (worker reads a message line to referee commit, one value per message) and the down latency (publish of a version to the worker writing it, one value per machine and version), per live run in time order. n per run in the dataset (up 73 to 26,544; down 20 to 13,741). Run 0 used code before the live pass moved to its own thread; its up maximum, 35.4 s, is off this scale.",
+  "source": "Data: live/log.jsonl of each of the eleven phase-1 live runs (dataset p1_latency).",
+  "x": {
+   "col": "median_s",
+   "label": "Latency",
+   "unit": "s",
+   "scale": "linear",
+   "min": 0
+  },
+  "y": {
+   "label": "Run"
+  },
+  "roles": {
+   "label": "run",
+   "value": "median_s",
+   "lo": "p10_s",
+   "hi": "p90_s",
+   "group": "direction"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "P1-F2",
+  "type": "lines",
+  "dataset": "p1_chain_swaps",
+  "title": "Chain mode, run 1: swap interval against expected search time",
+  "headline": "In chain mode every swap paid a round trip of 5.07 s on top of the search, as the additive model says; the overlap model falls 34–40% short where the expected search is 2 to 16 s.",
+  "caption": "Run 1 (D=52, chain mode). Each point is the mean over swaps in a bin of expected search time E[X] = 2^52 / (fleet tries/s × keys in open groups); bins are powers of 2, swaps after the first 600 s. The additive model is R + E[X]; the overlap model is E[max(R, X)] = R + E[X] exp(−R / E[X]); R is the mean of interval minus E[X] over the same swaps. Both axes log2.",
+  "source": "Data: powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl; facts/perf/data/fleet_per_minute.csv; facts/stats/data/group_exposure_by_run.csv (dataset p1_chain_swaps).",
+  "x": {
+   "col": "expected_search_s",
+   "label": "Expected search time E[X]",
+   "unit": "s",
+   "scale": "log2"
+  },
+  "y": {
+   "label": "Interval between accepted solutions",
+   "unit": "s",
+   "scale": "log2"
+  },
+  "roles": {
+   "x": "expected_search_s",
+   "y": "interval_s",
+   "series": "series"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "P1-F3",
+  "type": "timeseries_band",
+  "dataset": "p1_d56_solved_t",
+  "title": "P1-D56: groups solved through time against the law",
+  "headline": "P1-D56 tracked the law until 1,021 groups at 183.7 minutes; the last three groups then took 128.9 more minutes, against 59.6 expected.",
+  "caption": "Groups solved by the end of each minute after the version-0 publish (observed), and the count the law expects for the tries the fleet had searched by then, with a 95% band (1.96 sd of a sum of independent Bernoulli groups, the 1,024 real group sizes). The band is pointwise; consecutive points are not independent. Lower panel: machines searching (minute average). 4% of the tries are estimated (attempts cut off at the goal).",
+  "source": "Data: rotate-run/runs/20261221-175959-dcc264/live/log.jsonl; facts/perf/data/fleet_per_minute.csv (dataset p1_d56_solved_t).",
+  "x": {
+   "col": "minute",
+   "label": "Minutes since version 0",
+   "scale": "linear",
+   "min": 0
+  },
+  "y": {
+   "label": "Groups solved",
+   "scale": "linear",
+   "min": 0,
+   "max": 1024
+  },
+  "roles": {
+   "x": "minute",
+   "observed": "solved",
+   "expected": "expected",
+   "lo": "band_lo",
+   "hi": "band_hi",
+   "aux": "machines_searching"
+  },
+  "aux_axis": {
+   "label": "Machines searching",
+   "scale": "linear"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [
+   {
+    "x": 183.7,
+    "y": 1021,
+    "text": "1,021 solved"
+   },
+   {
+    "x": 312.57,
+    "y": 1024,
+    "text": "last group"
+   }
+  ]
+ },
+ {
+  "id": "P1-F4",
+  "type": "timeseries_band",
+  "dataset": "p1_solved_vs_work",
+  "title": "Groups solved against tries searched, in units of the expected total",
+  "headline": "The four rotate runs followed the law's curve; chain run 1 needed 3.15 times the expected tries to solve the same 1,024 groups.",
+  "caption": "Each panel is one run that reached its goal. x: cumulative tries searched divided by the law's mean total E[W] = 1.9858 × 10^−3 × 2^D (D=52 for R1, run 3, scale and run 1; D=56 for P1-D56), so one curve and one 95% band serve every panel. Tries include an estimated share for attempts with no result: R1 30%, run 3 62%, scale 100% (the goal came before any task finished; rates taken from P1-D56's Salad machines), P1-D56 4%, run 1 5%. In chain mode (run 1) tries searched under a replaced value count for nothing, which the law does not model.",
+  "source": "Data: each run's live/log.jsonl; facts/perf/data/solve_times.csv and attempts.csv; facts/stats/data/group_exposure_by_run.csv (dataset p1_solved_vs_work).",
+  "x": {
+   "col": "tries_over_ew",
+   "label": "Tries searched / E[W]",
+   "scale": "linear",
+   "min": 0
+  },
+  "y": {
+   "label": "Groups solved",
+   "scale": "linear",
+   "min": 0,
+   "max": 1024
+  },
+  "roles": {
+   "x": "tries_over_ew",
+   "observed": "solved",
+   "expected": "expected",
+   "lo": "band_lo",
+   "hi": "band_hi",
+   "facet": "run"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "P1-F5",
+  "type": "interval_dots",
+  "dataset": "p1_completion",
+  "title": "Time to the last solution: projections, the law for the fleet that ran, and observed",
+  "headline": "R1 and run 3 ended inside the law's 5–95% range for their fleets and scale below it; P1-D56 took 313 minutes against 210 expected, past its 95th percentile.",
+  "caption": "Minutes from the version-0 publish to the last solution (log2 axis). Projection before the run: run 1 from the probe analysis (bar = overlap to additive chain model, 12 × RTX 4080); R1 and run 3 from the mid-run analysis (low to high, made for 12 and 30 cards); P1-D56 from ruling R-L20 (about 2.9 h, no range); none was recorded for scale. Law for this fleet: when the fleet's own cumulative tries reached the law's mean (dot) and its 5th and 95th percentiles (bar). Chain model for this fleet: time to the first solution plus the sum over the 1,023 later swaps of R + E[X], R fitted on run 1 itself; bar = ±1.96 sd of the exponential search parts.",
+  "source": "Data: each run's live/log.jsonl; research/20-live-tasks/probe-analysis.md and run1-run5-midrun.md; ledger progress.md (R-L20); facts/perf/data/run_expected_time.csv (dataset p1_completion).",
+  "x": {
+   "col": "minutes",
+   "label": "Minutes from version 0 to the last solution",
+   "unit": "min",
+   "scale": "log2"
+  },
+  "y": {
+   "label": ""
+  },
+  "roles": {
+   "label": "kind",
+   "value": "minutes",
+   "lo": "lo",
+   "hi": "hi",
+   "group": "run"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "P1-F6",
+  "type": "bars",
+  "dataset": "p1_verdicts",
+  "title": "Referee verdicts per accepted solution",
+  "headline": "Chain run 1 sent 25.9 messages per solution, 15,916 of them stale; every rotate run sent 1.00 to 1.23.",
+  "caption": "Messages the referee judged, per accepted solution, split by verdict: accepted (one per solution), stale (found under a value already replaced; chain mode only) and already solved (a match on a group solved before it arrived). No run had an invalid or duplicate message. The tiny D=40 runs have 64 groups; the others 1,024. Run 5 was cancelled at 226 solutions.",
+  "source": "Data: call lines of each run's live/log.jsonl (dataset p1_verdicts).",
+  "x": {
+   "col": "run",
+   "label": "Run"
+  },
+  "y": {
+   "label": "Messages per accepted solution",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "label": "run",
+   "value": "per_solution",
+   "stack": "verdict"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "P1-F7",
+  "type": "bars",
+  "dataset": "p1_spend",
+  "title": "Budget, accounted spend and machine time per run",
+  "headline": "Every phase-1 run stayed inside its budget; P1-D56 came within $0.45 of its $25.",
+  "caption": "USD per run. Accounted spend is the lab's own figure: billed $/h × rented time plus an assumed billing tail per machine (Vast 600 s, Salad 1,860 s, unmeasured). Machine time is billed $/h × rented time alone. Salad's price is its list price, assumed billed (Salad has no spend API). Run 5 was cancelled at 226 of 1,024 groups.",
+  "source": "Data: each run's fleet_spec.json and manifest.json; facts/perf/data/run_summary.csv (dataset p1_spend).",
+  "x": {
+   "col": "run",
+   "label": "Run"
+  },
+  "y": {
+   "label": "USD",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "label": "run",
+   "value": "usd",
+   "series": "basis"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "P1-F8",
+  "type": "bars",
+  "dataset": "p1_usd_per_2p40",
+  "title": "Cost per 2^40 tries searched",
+  "headline": "P1-D56 bought tries at $0.121 per 2^40 in machine time, the cheapest of phase 1; assumed Salad tails quadrupled the short scale run's accounted cost.",
+  "caption": "USD per 2^40 tries searched (converted from $ per 10^12 by × 1.0995). Machine time: billed $/h × rented time over tries searched. Accounted: the lab's spend, including the assumed billing tails. Tries include the estimated share for attempts with no result (R1 30%, run 3 62%, scale 100%). Run 1 and run 5 used the mont32 kernel on RTX 4080 / RTX 5080; R1 and run 3 mont32 on RTX 5080; P1-D56 and scale the eo kernel on RTX 5080.",
+  "source": "Data: facts/perf/data/run_summary.csv (dataset p1_usd_per_2p40).",
+  "x": {
+   "col": "run",
+   "label": "Run"
+  },
+  "y": {
+   "label": "USD per 2^40 tries",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "label": "run",
+   "value": "usd_per_2p40",
+   "series": "basis"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": []
+ }
+]

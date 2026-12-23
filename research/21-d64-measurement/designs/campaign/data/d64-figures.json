@@ -1,0 +1,618 @@
+[
+ {
+  "id": "D64-F1",
+  "type": "timeseries_band",
+  "dataset": "d64_b5_matches_t",
+  "title": "Cumulative matches against time, block 5 (D=64)",
+  "headline": "Block 5 found 1,537 matches against 1,505 expected, inside the 95% band at every minute.",
+  "caption": "Observed cumulative matches (step line), expected matches (tries × K / 2^D) and the 95% Poisson band (2.5% and 97.5% quantiles of the expected count) at each of the 104 minute marks since the run started (laptop receive times). The lower panel shows the machines with a stat line in each minute.",
+  "source": "Data: `d64-run/programme/analysis/block5/matches_t.csv`",
+  "x": {
+   "col": "minute",
+   "label": "Minutes since run start",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Cumulative matches",
+   "scale": "linear"
+  },
+  "roles": {
+   "observed": "observed",
+   "expected": "expected",
+   "lo": "band_lo",
+   "hi": "band_hi",
+   "aux": "machines_reporting"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "aux_axis": {
+   "label": "Machines reporting"
+  },
+  "link": "d64-b5",
+  "band_label": "95% band",
+  "observed_style": "step",
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F2",
+  "type": "timeseries_band",
+  "dataset": "d64_b5_solved_t",
+  "title": "Solved groups against time, block 5 (D=64)",
+  "headline": "809 of 1,024 groups were solved against 789 expected; the observed curve ran above expectation and left its pointwise band, upwards, at 5.6% of the stat lines.",
+  "caption": "Groups with at least one listed match (observed), the expected count $\\sum_g \\bigl(1 - e^{-T M_g / 2^D}\\bigr)$ and its pointwise 95% band (expected ± 1.96 sd), the 20,106 stat lines step-held onto 300 evenly spaced times. Pointwise band, serially correlated points: a description, not a test.",
+  "source": "Data: `d64-run/programme/analysis/block5/solved_groups_t.csv`",
+  "x": {
+   "col": "minute",
+   "label": "Minutes since run start",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Groups solved (of 1,024)",
+   "scale": "linear"
+  },
+  "roles": {
+   "observed": "observed",
+   "expected": "expected",
+   "lo": "band_lo",
+   "hi": "band_hi"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "link": "d64-b5",
+  "band_label": "95% pointwise band",
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F3",
+  "type": "timeseries_band",
+  "dataset": "d64_b4max_matches_t",
+  "title": "Cumulative matches against time, block 4 largest rung (D=52)",
+  "headline": "At D=52 with 101 searching machines the matches curve follows the law over 29 minutes.",
+  "caption": "Block 4 largest rung (b4-rtx5080-mmax, D=52, K = 2^22, 113 rented, 101 searching): observed cumulative matches, expected and the 95% Poisson band at each minute mark. The lower panel shows the machines with a stat line in each minute (the ramp).",
+  "source": "Data: `d64-run/programme/analysis/block4/matches_t.csv`",
+  "x": {
+   "col": "minute",
+   "label": "Minutes since run start",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Cumulative matches",
+   "scale": "linear"
+  },
+  "roles": {
+   "observed": "observed",
+   "expected": "expected",
+   "lo": "band_lo",
+   "hi": "band_hi",
+   "aux": "machines_reporting"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "aux_axis": {
+   "label": "Machines reporting"
+  },
+  "link": "d64-b4max",
+  "band_label": "95% band",
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F4",
+  "type": "timeseries_band",
+  "dataset": "d64_b4max_solved_t",
+  "title": "Solved groups against time, block 4 largest rung (D=52)",
+  "headline": "At D=52 the largest fleet solved every group early, inside the band.",
+  "caption": "Block 4 largest rung: groups solved, expected and the pointwise 95% band, 4,001 stat lines step-held onto up to 300 times. At D=52 every group is solved within the run, so the curve saturates at N = 1,024 early; it shows the law at the other end of the range.",
+  "source": "Data: `d64-run/programme/analysis/block4/solved_groups_t.csv`",
+  "x": {
+   "col": "minute",
+   "label": "Minutes since run start",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Groups solved (of 1,024)",
+   "scale": "linear"
+  },
+  "roles": {
+   "observed": "observed",
+   "expected": "expected",
+   "lo": "band_lo",
+   "hi": "band_hi"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "link": "d64-b4max",
+  "band_label": "95% pointwise band",
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F5",
+  "type": "interval_dots",
+  "dataset": "d64_forest_ratio",
+  "title": "Observed/expected matches for every run, with the pooled D=52 and D=64 ratios",
+  "headline": "Every run's observed/expected matches has an interval that contains 1; pooled D=52 is within 0.6% and D=64 within 7%.",
+  "caption": "Observed/expected matches with the exact (Garwood) Poisson 95% interval, one row per run with matches, grouped by block, and the two pooled rows. The axis is cut short: the D=64 runs of block 2 had 0 to 2 matches and intervals up to 18.665, drawn to the edge (their values are in the data table). Vertical line: ratio 1.",
+  "source": "Data: `analysis/all/summary.json` via the run table",
+  "x": {
+   "label": "Observed / expected matches",
+   "scale": "linear",
+   "min": 0.7,
+   "max": 1.4
+  },
+  "y": {
+   "label": "Run"
+  },
+  "roles": {
+   "label": "name",
+   "value": "ratio",
+   "lo": "ci_lo",
+   "hi": "ci_hi",
+   "group": "group"
+  },
+  "filter": null,
+  "reference": {
+   "kind": "value",
+   "value": 1
+  },
+  "annotations": [],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F6",
+  "type": "lines",
+  "dataset": "d64_rate_vs_k",
+  "title": "Sustained rate per machine against table size K",
+  "headline": "Rate is flat in K for the RTX 5080 and 5090 and drops for the RTX 3090 at 2^26.",
+  "caption": "Median sustained tries/s per machine with the 95% bootstrap interval over machines. Block 3: three Salad machines per point, N = 1,024, D=52. Large fleets (RTX 5080): block 4 at K = 2^22 (D=52) and block 5 at K = 2^26 (D=64), confounded by hosts, hour and D.",
+  "source": "Data: facts `k.*` (`analysis/block3`, `block4`, `block5` `setups.csv`)",
+  "x": {
+   "col": "log2_K",
+   "label": "Table size K (keys)",
+   "scale": "pow2"
+  },
+  "y": {
+   "label": "Tries/s per machine",
+   "scale": "pow2"
+  },
+  "roles": {
+   "x": "log2_K",
+   "y": "log2_rate",
+   "series": "series",
+   "lo": "ci_lo",
+   "hi": "ci_hi"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "unconnected": [
+   "RTX 5080 Salad, large fleets",
+   "RTX 5080 Vast, large fleets"
+  ],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F7",
+  "type": "interval_dots",
+  "dataset": "d64_split_k22",
+  "title": "Rate of three splits of K = 2^22 into N groups of M keys, RTX 5080",
+  "headline": "At fixed K = 2^22, the split of K into N and M changes the 5080 rate by at most 14%.",
+  "caption": "Median sustained tries/s per machine with the 95% bootstrap interval, three Salad machines per split (block 3, D=52).",
+  "source": "Data: facts `split.*` (`analysis/block3/setups.csv`)",
+  "x": {
+   "label": "Tries/s per machine",
+   "scale": "pow2"
+  },
+  "y": {
+   "label": "Split"
+  },
+  "roles": {
+   "label": "split",
+   "value": "log2_rate",
+   "lo": "ci_lo",
+   "hi": "ci_hi"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F8",
+  "type": "interval_dots",
+  "dataset": "d64_cost_card_provider",
+  "title": "In-task cost per 2^40 tries by card and provider",
+  "headline": "Per 2^40 tries in-task, Salad cost between half and two thirds of Vast for every card both carry.",
+  "caption": "In-task $ per 2^40 tries (billed $/h over sustained tries/s, median over machines) for each block-2 run with its 95% bootstrap over three machines, the mean of the D=52 and D=64 runs with the two runs' values as its range (not an interval), and block 5 per provider for the RTX 5080. RTX 4090 on Salad had no supply. Salad $/h is an assumed list price.",
+  "source": "Data: facts `hw.*`, `b5.*` (`analysis/block2`, `block5` `setups.csv`)",
+  "x": {
+   "label": "In-task $ per 2^40 tries",
+   "scale": "linear",
+   "min": 0
+  },
+  "y": {
+   "label": "Card, provider and run"
+  },
+  "roles": {
+   "label": "row_label",
+   "value": "in_task",
+   "lo": "in_task_lo",
+   "hi": "in_task_hi",
+   "group": "card",
+   "series": "provider_name"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F9",
+  "type": "strip",
+  "dataset": "d64_machine_rates",
+  "title": "Sustained rate of every machine, by card and provider",
+  "headline": "Machines of one card and provider spread by about 9% (one sd); the RTX 5080, the one card with many machines on both providers, ran at nearly the same rate on each.",
+  "caption": "One dot per machine with a sustained rate (403 machines in 34 runs): the median of the machine's own stat lines after the first two of each attempt. Machines inside one run share hosts and hours, so they are not independent draws.",
+  "source": "Data: `d64-run/programme/analysis/all/machines.csv`",
+  "x": {
+   "label": "Card and provider"
+  },
+  "y": {
+   "label": "Tries/s per machine",
+   "scale": "pow2"
+  },
+  "roles": {
+   "category": "card_provider",
+   "value": "log2_rate",
+   "series": "provider_name"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F10",
+  "type": "lines",
+  "dataset": "d64_scaling",
+  "title": "Aggregate rate against machines alive",
+  "headline": "Aggregate tries/s grows almost linearly with machine count (log-log slope 0.98).",
+  "caption": "Aggregate tries/s (median over steady minutes) against machines alive, block 4's five rungs and block 5, labelled with the efficiency against one machine. Line: perfect scaling through the one-machine point. Log-log slope 0.979 (95% 0.948 to 1.01, n = 6, 1 = linear).",
+  "source": "Data: facts `scale.*` (`analysis/block4`, `block5` `scaling.csv`)",
+  "x": {
+   "col": "machines_alive",
+   "label": "Machines alive",
+   "scale": "log2",
+   "ticks": "plain"
+  },
+  "y": {
+   "label": "Aggregate tries/s",
+   "scale": "pow2"
+  },
+  "roles": {
+   "x": "machines_alive",
+   "y": "log2_aggregate",
+   "point_label": "efficiency"
+  },
+  "filter": null,
+  "reference": {
+   "kind": "slope",
+   "slope": 1,
+   "through": [
+    1,
+    29.453
+   ],
+   "label": "perfect scaling"
+  },
+  "annotations": [],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F11",
+  "type": "lines",
+  "dataset": "d64_tick_vs_machines",
+  "title": "Laptop loop scheduled tick against machines alive",
+  "headline": "The laptop loop's tick grows 0.57 s per machine and reaches 73 s at 115 machines.",
+  "caption": "Median and 95th percentile of the loop's scheduled ticks at each rung; line: the straight-line fit of the median, 7.2 s + 0.567 s per machine (OLS, n = 6 rungs), extended to the straight-line projection at 135 machines (untested).",
+  "source": "Data: facts `scale.*.tick_s_*` (`fleet_loop.log` `[tick]` lines)",
+  "x": {
+   "col": "machines_alive",
+   "label": "Machines alive",
+   "scale": "linear",
+   "max": 140
+  },
+  "y": {
+   "label": "Scheduled tick (s)",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "x": "machines_alive",
+   "y": [
+    "tick_p50_s",
+    "tick_p95_s"
+   ]
+  },
+  "filter": null,
+  "reference": {
+   "kind": "slope",
+   "slope": 0.5673,
+   "through": [
+    0,
+    7.179
+   ],
+   "label": "fit"
+  },
+  "annotations": [
+   {
+    "x": 135,
+    "y": 83.8,
+    "text": "projection at 135: 84 s",
+    "anchor": "end",
+    "dy": -10
+   }
+  ],
+  "series_labels": {
+   "tick_p50_s": "median",
+   "tick_p95_s": "95th percentile"
+  },
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F12",
+  "type": "lines",
+  "dataset": "d64_latency_vs_machines",
+  "title": "Live latency against machines alive",
+  "headline": "Down latency stays near 2 to 3 s while up latency grows from 1.9 to 5.0 s over 115 machines.",
+  "caption": "Up = the referee's call time minus the worker's read of the line (each message once); down = publish-to-worker time of the referee's public value; pass = the lab's median live pass. Seconds, at each rung.",
+  "source": "Data: facts `scale.*.up_s_*`, `down_s_*`, `pass_s_p50`",
+  "x": {
+   "col": "machines_alive",
+   "label": "Machines alive",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Latency (s)",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "x": "machines_alive",
+   "y": [
+    "up_p50",
+    "up_p95",
+    "down_p50",
+    "down_p95",
+    "pass_p50"
+   ]
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "series_labels": {
+   "up_p50": "up, median",
+   "up_p95": "up, 95th percentile",
+   "down_p50": "down, median",
+   "down_p95": "down, 95th percentile",
+   "pass_p50": "lab pass, median"
+  },
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F13",
+  "type": "bars",
+  "dataset": "d64_cost_by_block",
+  "title": "Spend by invocation, split by provider into rented time and assumed tail",
+  "headline": "Block 5 is 57% of the $100.58 spent; blocks 2 to 4 are 43%.",
+  "caption": "Ledger spend by programme invocation in run order (smoke, block 3, block 2, block 4, block 5), split at the machine level into rented time and assumed billing tail per provider (Salad at its assumed list price). The machine-level split reproduces each block's ledger figure to the cent.",
+  "source": "Data: `d64-run/programme/analysis/all/machines.csv`; ledger `d64-run/programme.jsonl`",
+  "x": {
+   "col": "block",
+   "label": "Invocation"
+  },
+  "y": {
+   "label": "Spend",
+   "unit": "$",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "label": "block",
+   "stack": [
+    "salad_rented_usd",
+    "salad_tail_usd",
+    "vast_rented_usd",
+    "vast_tail_usd"
+   ]
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "series_labels": {
+   "salad_rented_usd": "Salad rented",
+   "salad_tail_usd": "Salad tail",
+   "vast_rented_usd": "Vast rented",
+   "vast_tail_usd": "Vast tail"
+  },
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F14",
+  "type": "bars",
+  "dataset": "d64_b5_provider_cost",
+  "title": "Block 5 cost per 2^40 tries by provider and cost basis",
+  "headline": "On the same card in the same hours Vast cost 1.9 times Salad in-task and 1.3 times with dead launches and tails.",
+  "caption": "Block 5 (RTX 5080, D=64, K = 2^26) $ per 2^40 tries on three bases: in-task, all rented time (dead launches included) and all rented plus one assumed tail per machine (with its 95% interval). Launch yield: 61% of Salad rentals and 92% of Vast rentals returned a counted line. Salad price and all tails assumed.",
+  "source": "Data: `d64-run/programme/analysis/block5/setups.csv`",
+  "x": {
+   "col": "basis",
+   "label": "Cost basis"
+  },
+  "y": {
+   "label": "$ per 2^40 tries",
+   "scale": "linear",
+   "min": 0
+  },
+  "roles": {
+   "label": "basis",
+   "value": "usd_per_2p40",
+   "series": "provider",
+   "lo": "lo",
+   "hi": "hi"
+  },
+  "filter": null,
+  "reference": null,
+  "annotations": [],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F15",
+  "type": "lines",
+  "dataset": "d64_projection_curves",
+  "title": "Expected fraction of the 1,024 groups solved against tries, D=64",
+  "headline": "Solving the groups at M = 2^16 needs 16 times fewer tries than at M = 2^12; 90% costs 31% of all.",
+  "caption": "Expected fraction of N = 1,024 equal groups solved, $1 - e^{-T M / 2^D}$, for M = 2^12 (K = 2^22) and M = 2^16 (K = 2^26); closed form, projection. Vertical lines: where block 5 stopped (2^48.56 tries) and the all-solved expectations $(2^D / M)\\,H_N$ at 2^50.91 (M = 2^16) and 2^54.91 (M = 2^12).",
+  "source": "Data: facts `proj.*`, `b5.log2_tries`",
+  "x": {
+   "col": "log2_tries",
+   "label": "Tries",
+   "scale": "pow2"
+  },
+  "y": {
+   "label": "Fraction of groups solved",
+   "scale": "linear",
+   "min": 0,
+   "max": 1
+  },
+  "roles": {
+   "x": "log2_tries",
+   "y": [
+    "frac_solved_M2p12",
+    "frac_solved_M2p16"
+   ]
+  },
+  "filter": null,
+  "reference": [
+   {
+    "kind": "x",
+    "value": 48.556,
+    "label": "block 5 stop"
+   },
+   {
+    "kind": "x",
+    "value": 50.909,
+    "label": "all, M = 2^16"
+   },
+   {
+    "kind": "x",
+    "value": 54.909,
+    "label": "all, M = 2^12"
+   }
+  ],
+  "annotations": [],
+  "series_labels": {
+   "frac_solved_M2p12": "M = 2^12",
+   "frac_solved_M2p16": "M = 2^16"
+  },
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ },
+ {
+  "id": "D64-F16",
+  "type": "interval_dots",
+  "dataset": "d64_projection_cost",
+  "title": "Projected cost to solve every group at D=64, N = 1,024",
+  "headline": "All groups at M = 2^16 cost $192 to $295; at M = 2^12 $3,069 to $4,718.",
+  "caption": "Projected cost in-task and with all rented time plus one tail, at block 5's per-card rate and prices (135 searching cards); bars show the 2.5% to 97.5% spread of the random completion time with the price at its point value. Logarithmic axis. Projection; Salad price and tails assumed.",
+  "source": "Data: facts `proj.*`",
+  "x": {
+   "label": "Cost",
+   "scale": "log10",
+   "unit": "$"
+  },
+  "y": {
+   "label": "Setup and basis"
+  },
+  "roles": {
+   "label": "basis",
+   "value": "usd",
+   "lo": "lo",
+   "hi": "hi",
+   "group": "setup",
+   "series": "basis"
+  },
+  "filter": null,
+  "reference": {
+   "kind": "value",
+   "value": 500,
+   "label": "$500 cap"
+  },
+  "annotations": [],
+  "labels": {
+   "salad": "Salad",
+   "vast": "Vast",
+   "salad+vast": "Salad+Vast"
+  }
+ }
+]

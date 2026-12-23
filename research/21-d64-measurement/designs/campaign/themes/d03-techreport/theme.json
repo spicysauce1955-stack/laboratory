@@ -1,0 +1,36 @@
+{
+  "slug": "techreport",
+  "search": "{title}, set as technical report LAB-TR-2026-21: the full campaign report. A title page with a document-control table, summary and key figures, a full contents page with lists of figures and tables, numbered sections to three levels, numbered equations, ruled tables captioned above, gridded figures captioned below, lettered appendices and a running header with the report number and current section. IBM Plex Sans, greyscale with one dark blue.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "out",
+    "tickLength": 4,
+    "grid": "both",
+    "labels": "direct",
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Data table",
+    "xTitle": "center",
+    "yTitle": "side",
+    "fontSize": 13,
+    "aspect": 0.6,
+    "minPlotHeight": 200,
+    "maxPlotHeight": 340,
+    "pointRadius": 3.6,
+    "barThickness": 20,
+    "rowHeight": 22,
+    "colorMap": {
+      "Vast": 1,
+      "Salad": 2,
+      "Salad+Vast": 3,
+      "RunPod": 4
+    }
+  }
+}

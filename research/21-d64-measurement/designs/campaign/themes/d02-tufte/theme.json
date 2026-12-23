@@ -1,0 +1,32 @@
+{
+  "slug": "tufte",
+  "search": "{title}: the full campaign report set as an Edward Tufte handout. A book-serif main column with a wide right margin that carries the figure and table captions, sidenotes and small figures; large figures run the full width with range-frame axes and direct labels; italic section heads, quiet hairline tables and no boxes. The dark theme is the same page at night.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "range",
+    "ticks": "out",
+    "tickLength": 4,
+    "grid": "none",
+    "labels": "direct",
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "after-chart",
+    "tableSummary": "data",
+    "xTitle": "center",
+    "yTitle": "top",
+    "fontSize": 13,
+    "pointRadius": 3.3,
+    "barThickness": 12,
+    "shapes": true,
+    "dashes": true,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2
+    }
+  }
+}

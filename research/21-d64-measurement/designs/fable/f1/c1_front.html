@@ -1,0 +1,183 @@
+<header class="titlepage">
+<p class="series">Laboratory fleet runner · Technical report</p>
+<h1>Throughput, cost and match statistics of a 2048-bit modular-multiplication benchmark on rented GPUs</h1>
+<p class="subtitle">Report of the live-tasks campaign, 21 to 23 December 2026 (UTC)</p>
+<dl class="meta">
+<div><dt>Scope</dt><dd>Four phases: proof of concept; vendors, kernels and hardware; the slow D&nbsp;=&nbsp;56 endings; the D&nbsp;=&nbsp;64 measurement programme</dd></div>
+<div><dt>Providers</dt><dd>Vast, SaladCloud, RunPod</dd></div>
+<div><dt>Accounted spend</dt><dd>[[my.spend.total|u2]] of [[my.cap.total|u0]] approved (lab accounting; Salad prices and all billing tails are assumed)</dd></div>
+<div><dt>Units</dt><dd>Tries as 2<sup><i>x</i></sup>, rates as 2<sup><i>x</i></sup> tries/s, cost as $ per 2<sup>40</sup> tries</dd></div>
+<div><dt>Status</dt><dd>Final. Compiled on 23 December 2026 from the run directories, the audited fact base and the ledgers listed in Appendix C</dd></div>
+</dl>
+</header>
+
+<section id="abstract">
+<h2 class="unnumbered">Abstract</h2>
+<p>Over three days the laboratory's fleet runner gained a channel to running tasks (a referee on the laptop that judges messages from rented machines and publishes a shared state back to them) and was exercised with a benchmark in which one try is a 2048-bit modular multiplication, a SHA-1 hash and a lookup in a table of <i>K</i> = <i>N</i> × <i>M</i> keys. A try matches a given key with probability 2<sup>−<i>D</i></sup>. This report covers every run of the campaign, the laws that predict matches, solved groups and work, and each result against its prediction.</p>
+<p>The channel worked: every run that was allowed to finish reached its goal, and no claim was judged invalid in any run. Replacing a value that changed on every accepted match (chain mode) by one that rotates every 30&nbsp;s on each machine's own clock removed the round trip from the critical path: messages per solution fell from [[my.run1.mps|1]] to [[rp.rot.mps.lo|2]]–[[rp.rot.mps.hi|2]] and the work needed fell by a factor of [[rp.chain.waste.lo|1]] to [[rp.chain.waste.hi|1]]. Three kernel revisions raised the in-task rate of an RTX&nbsp;5080 from about [[cv.R1.vast.RTX5080.rate_G_median_over_machines|g]] to [[cv.D5.salad.RTX5080.rate_G_median_over_machines|g]] tries/s and of an RTX&nbsp;3090 by a factor of [[pf.live.D4->D5.salad.RTX3090|2]] in the last step alone. At D&nbsp;=&nbsp;56 the time to solve 1,024 groups fell from [[st.L1-P1|1]] to [[st.L1-D2|1]]&nbsp;min; the two fleets explain a factor of [[pf.attr.P1->D2.luck_free|1]] to [[my.speedup.stats|1]] and chance the rest.</p>
+<p>Three of the first four D&nbsp;=&nbsp;56 runs needed [[st.q.P1.ratio|2]] to [[st.q.D4.ratio|2]] times the mean work, each at the 97th to 99th percentile of the model. A pre-registered investigation with every try measured (four more runs, [[it2.total_usd|u2]]) found detection, the solved-group mask and delivery clean, and the four new runs at [[it2.E3.W_over_EW|2]] to [[it2.E1.W_over_EW|2]] times the mean. The verdict by the rules fixed in advance is chance plus selection.</p>
+<p>The D&nbsp;=&nbsp;64 programme (36 runs, [[d64.cost.total_ledger|u2]] of a [[d64.cost.cap|u0]] cap) measured the match law directly. At D&nbsp;=&nbsp;64 a fleet of [[d64.b5.all.machines_searching|i]] RTX&nbsp;5080s searched [[d64.b5.log2_tries|e]] tries and found [[d64.b5.matches_observed|i]] matches against [[d64.b5.matches_expected|i]] expected: ratio [[d64.b5.match_ratio|3]] (95% interval [[d64.b5.match_ratio|ci:3]]). Over 26 runs at D&nbsp;=&nbsp;52 the ratio is [[d64.all.D52.match_ratio|3]] ([[d64.all.D52.match_ratio|ci:3]]; <i>n</i> = [[d64.all.D52.matches_observed|i]]). Throughput is linear in fleet size to 115 machines (log-log slope [[d64.scale.loglog_slope|3]], [[d64.scale.loglog_slope|ci:3]]), does not depend on how <i>K</i> is split into <i>N</i> and <i>M</i>, and on the RTX&nbsp;5080 falls by a few percent at most between <i>K</i> = 2<sup>22</sup> and 2<sup>26</sup>. Per try performed, Vast cost [[d64.b5.vast_over_salad.intask|2]] times Salad's assumed list price on the same card; counting dead launches and billing tails the factor is [[d64.b5.vast_over_salad.tail|2]]. Solving all 2<sup>10</sup> groups at D&nbsp;=&nbsp;64 is projected at [[d64.proj.M2p16.tries_all_solved|e]] tries and [[d64.proj.M2p16.usd_in_task|u0]] to [[d64.proj.M2p16.usd_rented_tail|u0]] with groups of 2<sup>16</sup> keys, and 16 times that with groups of 2<sup>12</sup>.</p>
+</section>
+
+<nav id="contents" aria-label="Contents">
+<h2 class="unnumbered">Contents</h2>
+{{TOC}}
+</nav>
+
+<section id="s1">
+<h2><span class="secno">1</span> Introduction</h2>
+
+<h3><span class="secno">1.1</span> Purpose and scope</h3>
+<p>The campaign had two purposes. The first was to build and prove a feature of the laboratory's fleet runner: tasks whose inputs change while they run ("live tasks"). The second, in the owner's words, was to use "2048 modmult as a benchmark for general experiments": a workload whose statistics are known in closed form, so that what the fleet delivers can be checked against what it should deliver. The benchmark has no ledger, coin, pool or reward. Its name in the code is <code>powchain</code>.</p>
+<p>The work ran in four phases ({{ref:t-phases}}). Each phase had its own budget, approved by the owner before it started, and each ended with a written report. This document replaces those reports. Where it differs from one of them, Appendix B gives both values and the reason for the one used here.</p>
+
+{{TABLE t-phases | The four phases of the campaign. Spend is the lab's accounted figure (kind A, see Section 1.3).
+<thead><tr><th class="l">Phase</th><th class="l">Period (UTC)</th><th class="l">Question</th><th class="l">Runs</th><th>Spent, $</th><th>Cap, $</th><th class="l">Outcome</th></tr></thead>
+<tbody>
+<tr><td class="l">1. Proof of concept</td><td class="l">21 Dec, 14:24 to 23:14</td><td class="l">Does the live channel work on rented machines, and what does a value that changes mid-run cost?</td><td class="l">6 end-to-end runs at D = 52 and 56; [[my.small.p1|i]] probes and tiny runs</td><td class="n">[[rp.p1.spend|2]]</td><td class="n">[[rp.cap.p1|i]]</td><td class="l">Channel proven; chain mode replaced by rotate mode; D = 56 solved in [[st.L1-P1|1]] min</td></tr>
+<tr><td class="l">2. Vendors, kernels, hardware</td><td class="l">21 Dec, 18:32 to 22 Dec, 04:24</td><td class="l">How many tries per dollar can the three providers and the cards deliver?</td><td class="l">5 end-to-end runs (D1 to D5); [[my.small.p2|i]] probes and validation runs</td><td class="n">[[rp.p2.spend|2]]</td><td class="n">[[rp.cap.p2|i]]</td><td class="l">D = 56 in [[st.L1-D2|1]] min; cheapest tries on Salad; a delivery defect found and fixed</td></tr>
+<tr><td class="l">3. Slow D = 56 endings</td><td class="l">22 Dec, 14:58 to 19:07</td><td class="l">Why did three of four D = 56 runs need about 1.5 times the mean work?</td><td class="l">4 runs (E1 to E4), pre-registered analysis</td><td class="n">[[it2.total_usd|2]]</td><td class="n">[[it2.cap_usd|i]]</td><td class="l">No defect: chance plus selection</td></tr>
+<tr><td class="l">4. D = 64 measurement</td><td class="l">22 Dec, 19:40 to 23 Dec, 00:32</td><td class="l">Do matches follow the law at D = 64, and how does the rate depend on hardware, <i>N</i>, <i>M</i> and fleet size?</td><td class="l">36 runs in five blocks (2 cancelled at $0)</td><td class="n">[[d64.cost.total_ledger|2]]</td><td class="n">[[d64.cost.cap|i]]</td><td class="l">Law confirmed to ±[[d64.b5.match_ratio_half_width|pct0]] at D = 64 and ±[[my.d52.halfwidth|pct1]] at D = 52</td></tr>
+<tr class="tot"><td class="l">Campaign</td><td class="l"></td><td class="l"></td><td class="l"></td><td class="n">[[my.spend.total|2]]</td><td class="n">[[my.cap.total|i]]</td><td class="l">[[my.spend.share|pct0]] of the approved money</td></tr>
+</tbody>
+}}
+
+<h3><span class="secno">1.2</span> Structure of the report</h3>
+<p>Section 2 states the laws that predict matches, solved groups and work, and the statistics used to test them. Section 3 describes the system, the instruments, the cost accounting and the rules the work ran under. Sections 4 to 7 report the four phases in order, each with its runs, parameters and results against prediction. Section 8 collects the costs, Section 9 the decisions and who took them, and Section 10 what is not known. Appendix A is the register of every run.</p>
+
+<h3><span class="secno">1.3</span> Conventions</h3>
+<p><span class="runin">Units.</span> Following the owner's rule, work is given in tries as a power of 2, rates in 2<sup><i>x</i></sup> tries per second, and cost in dollars per 2<sup>40</sup> tries (2<sup>40</sup> tries is one task in most runs). The earlier reports used 10<sup>9</sup> tries/s and $ per 10<sup>12</sup> tries; those values are converted here (1&nbsp;G&nbsp;tries/s = 2<sup>29.90</sup> tries/s; $1 per 10<sup>12</sup> tries = $[[my.unit.c40|4]] per 2<sup>40</sup> tries). Times are UTC.</p>
+<p><span class="runin">Kinds of quantity.</span> Every number carries one of five kinds, abbreviated in table heads where a column is of one kind:</p>
+<ul class="defs">
+<li><span class="k">M</span> measured: read from a log, a manifest or a provider listing;</li>
+<li><span class="k">D</span> derived: computed from measured values by a stated formula;</li>
+<li><span class="k">E</span> estimated: extrapolated where a measurement is missing (for example the tries of an attempt that returned no result);</li>
+<li><span class="k">A</span> assumed: rests on an unverified input, in this report always Salad's list price or a billing tail;</li>
+<li><span class="k">P</span> projected: a prediction for a run that was not made.</li>
+</ul>
+<p><span class="runin">Intervals.</span> Intervals are 95% unless stated, and the method is named at first use (Section 2.8). A range given as "two runs" or "lowest to highest probe" is a range of observations, not an interval.</p>
+<p><span class="runin">Clocks.</span> Three clocks appear in the sources and are not interchangeable. The <em>goal clock</em> runs from the referee's first publication (version 0, before any machine is rented) to the acceptance of the last solution. The <em>loop clock</em> runs from the manifest's start to its end and is 1.4 to 3 minutes longer. The <em>run clock</em> of phases 3 and 4 is the lab's own elapsed time for a run. Comparisons in this report use one clock at a time; phases 1 and 2 are on the goal clock.</p>
+<p><span class="runin">Traceability.</span> Each number printed here is an entry of the facts file kept beside this report (<code>facts.json</code>: value, unit, kind and source), and the page is generated from that file by the scripts in the same folder. Appendix C lists the sources.</p>
+</section>
+
+<section id="s2">
+<h2><span class="secno">2</span> The benchmark and its laws</h2>
+
+<h3><span class="secno">2.1</span> One try</h3>
+<p>A run fixes a 2048-bit prime <i>p</i>, a difficulty <i>D</i>, and a table of <i>K</i> random 160-bit keys arranged in <i>N</i> groups. Group <i>g</i> holds <i>m<sub>g</sub></i> keys; when all groups are equal, <i>m<sub>g</sub></i> = <i>M</i> and <i>K</i> = <i>N</i> × <i>M</i>. A try takes the next exponent <i>b</i> of its task's range, computes <i>h</i> = SHA-1(<i>v<sup>b</sup></i> mod <i>p</i>) by one modular multiplication from the previous value, and checks the low <i>D</i> bits of <i>h</i> against every key in the table. A <em>match</em> is a try whose hash agrees with some key in those <i>D</i> bits. The first match in a group <em>solves</em> the group. Tasks own disjoint exponent ranges, so no try is repeated.</p>
+<p>Phases 1 to 3 used 1,024 groups of 3,072 to 5,120 keys ([[st.M1|i]] keys for key seed 1, mean [[rp.model.mean_all|1]] per group). Phase 4 varied <i>N</i> and <i>M</i> with equal groups, from <i>K</i> = 2<sup>18</sup> to 2<sup>26</sup>.</p>
+
+<h3><span class="secno">2.2</span> The match law</h3>
+<p>The low <i>D</i> bits of a hash are uniform, and the keys' low <i>D</i> bits are distinct, so one try matches with probability</p>
+{{EQ eq-p | <i>q</i> = {fr:<i>K</i>|2<sup><i>D</i></sup>} .}}
+<p>Tries are independent and <i>q</i> is of order 2<sup>−30</sup> or smaller, so the number of matches <i>X</i> in <i>T</i> tries is Poisson:</p>
+{{EQ eq-match | E[<i>X</i>(<i>T</i>)] = Var[<i>X</i>(<i>T</i>)] = {fr:<i>T</i> <i>K</i>|2<sup><i>D</i></sup>} .}}
+<p>This holds whatever the state of the groups: the kernel checks every key on every try. It is the quantity phase 4 measures. With <i>K</i> = 2<sup>22</sup> one RTX&nbsp;5080 at 2<sup>29.45</sup> tries/s finds a match every [[my.wait.d52.k22.s|1]]&nbsp;s at D&nbsp;=&nbsp;52 and every [[my.wait.d64.k22.min|0]]&nbsp;min at D&nbsp;=&nbsp;64 (D).</p>
+
+<h3><span class="secno">2.3</span> Solved groups</h3>
+<p>Group <i>g</i> receives matches at rate <i>m<sub>g</sub></i>/2<sup><i>D</i></sup> per try, so the work to its first match is exponential and</p>
+{{EQ eq-solved1 | P(group <i>g</i> solved within <i>T</i> tries) = 1 − exp(−<i>m<sub>g</sub></i> <i>T</i> / 2<sup><i>D</i></sup>) .}}
+<p>Groups are independent. The number solved after <i>T</i> tries, <i>S</i>(<i>T</i>), is a sum of independent indicators with</p>
+{{EQ eq-solved | E[<i>S</i>(<i>T</i>)] = {sum:<i>g</i>} <i>π<sub>g</sub></i> ,&emsp; Var[<i>S</i>(<i>T</i>)] = {sum:<i>g</i>} <i>π<sub>g</sub></i>(1 − <i>π<sub>g</sub></i>) ,&emsp; <i>π<sub>g</sub></i> = 1 − exp(−<i>m<sub>g</sub></i> <i>T</i> / 2<sup><i>D</i></sup>) .}}
+<p>The bands drawn around expected solved groups in this report are E[<i>S</i>] ± 1.96 standard deviations from {{ref:eq-solved}}. They are pointwise: successive points of one run are strongly dependent, so a curve that leaves the band is not by itself a test.</p>
+
+<h3><span class="secno">2.4</span> Work to solve every group</h3>
+<p>A run that goes to the end needs <i>W</i> tries, the largest of the <i>N</i> exponential waits. Its distribution and mean are</p>
+{{EQ eq-cdf | P(<i>W</i> ≤ <i>w</i>) = {prod:<i>g</i>} [1 − exp(−<i>m<sub>g</sub></i> <i>w</i> / 2<sup><i>D</i></sup>)] ,&emsp; E[<i>W</i>] = {int} [1 − P(<i>W</i> ≤ <i>w</i>)] d<i>w</i> .}}
+<p>For equal groups the integral has a closed form in the harmonic number <i>H<sub>N</sub></i> = 1 + 1/2 + … + 1/<i>N</i>:</p>
+{{EQ eq-ew | E[<i>W</i>] = {fr:2<sup><i>D</i></sup>|<i>M</i>} <i>H<sub>N</sub></i> ,&emsp; sd[<i>W</i>] = {fr:2<sup><i>D</i></sup>|<i>M</i>} ({sum:<i>k</i> ≤ <i>N</i>} <i>k</i><sup>−2</sup>)<sup>1/2</sup> .}}
+<p>With <i>N</i> = 1,024, <i>H<sub>N</sub></i> = [[my.H1024|3]] and sd/mean = [[my.cv_equal|pct1]] (D). For the unequal groups of phases 1 to 3 the exact mean from {{ref:eq-cdf}} is [[rp.model.c|sci]] × 2<sup><i>D</i></sup> tries with a coefficient of variation of [[st.M5|pct1]]; the 5th, 50th, 95th and 99th percentiles of <i>W</i> are [[rp.model.p05|3]], [[rp.model.p50|3]], [[rp.model.p95|3]] and [[st.M6|3]] times the mean (D). Small groups finish last: the last group left has [[rp.model.mean_last|i]] keys on average, against [[rp.model.mean_all|1]] for all groups, so a formula that assumes equal groups of the mean size understates E[<i>W</i>] by [[st.M7|apct1]]. The earlier reports' "search-alone prediction" made that error (Appendix B).</p>
+<p>The end of a run dominates its length. In expectation [[rp.model.last24|i]]% of the tries are spent on the last 24 groups, [[rp.model.last2|i]]% on the last two and [[rp.model.last1|i]]% on the last one. A run-to-run spread of about 18% and long final waits are therefore properties of the process, not signs of a fault. {{ref:t-ref}} gives the reference values.</p>
+
+{{TABLE t-ref | Reference values of the laws (kind D). The first three rows use the table of phases 1 to 3; the last two use equal groups, as in phase 4.
+<thead><tr><th class="l">Table</th><th>D</th><th>Matches per try, 2<sup><i>x</i></sup></th><th>E[<i>W</i>], 2<sup><i>x</i></sup> tries</th><th>sd / mean</th></tr></thead>
+<tbody>
+<tr><td class="l">1,024 groups of 3,072 to 5,120 keys</td><td class="n">52</td><td class="n">−30.00</td><td class="n">[[my.EW52.log2|2]]</td><td class="n">[[st.M5|pct1]]</td></tr>
+<tr><td class="l">the same</td><td class="n">56</td><td class="n">−34.00</td><td class="n">[[my.EW56.log2|2]]</td><td class="n">[[st.M5|pct1]]</td></tr>
+<tr><td class="l">the same</td><td class="n">64</td><td class="n">−42.00</td><td class="n">[[my.EW64.log2|2]]</td><td class="n">[[st.M5|pct1]]</td></tr>
+<tr><td class="l"><i>N</i> = 2<sup>10</sup>, <i>M</i> = 2<sup>12</sup></td><td class="n">64</td><td class="n">−42.00</td><td class="n">[[d64.proj.M2p12.tries_expected_formula|2]]</td><td class="n">[[my.cv_equal|pct1]]</td></tr>
+<tr><td class="l"><i>N</i> = 2<sup>10</sup>, <i>M</i> = 2<sup>16</sup></td><td class="n">64</td><td class="n">−38.00</td><td class="n">[[d64.proj.M2p16.tries_expected_formula|2]]</td><td class="n">[[my.cv_equal|pct1]]</td></tr>
+</tbody>
+}}
+
+<h3><span class="secno">2.5</span> Stopping before the end</h3>
+<p>From {{ref:eq-solved1}}, solving a fraction <i>f</i> of equal groups takes</p>
+{{EQ eq-frac | <i>T<sub>f</sub></i> = −ln(1 − <i>f</i>) {fr:2<sup><i>D</i></sup>|<i>M</i>} &ensp;tries, that is a share −ln(1 − <i>f</i>) / <i>H<sub>N</sub></i> of E[<i>W</i>] .}}
+<p>For <i>N</i> = 1,024, half the groups cost [[my.frac.50|pct0]] of the work of all of them, 90% cost [[my.frac.90|pct0]] and 99% cost [[my.frac.99|pct0]] (D).</p>
+
+<h3><span class="secno">2.6</span> The shared value <i>v</i>: chain mode and rotate mode</h3>
+<p>The value <i>v</i> is what makes the benchmark a test of live tasks: it changes during the run and machines must follow it.</p>
+<p>In <em>chain mode</em>, the original design, each accepted match replaces <i>v</i> for every machine. The match travels to the referee and the new <i>v</i> travels back; until it arrives a machine searches under a <i>v</i> that no longer counts. Only tries under the current <i>v</i> advance the run, so the work needed exceeds E[<i>W</i>] by the share of time spent in round trips.</p>
+<p>In <em>rotate mode</em>, chosen by the owner on 21 December, <i>v</i> changes on every machine's own clock once per 30&nbsp;s epoch <i>e</i> = ⌊unix time / 30⌋:</p>
+{{EQ eq-rot | <i>v<sub>e</sub></i> = 2 + SHAKE-256("powchain-v:⟨key seed⟩:⟨<i>e</i>⟩") mod (<i>p</i> − 3) .}}
+<p>No <i>v</i> repeats, and a claim is valid for its own epoch whenever it arrives. The referee only records which claim solved each group first and publishes the solved set, so that machines stop reporting those groups. Nothing the referee decides changes what any machine computes, which is why Sections 2.2 to 2.5 apply to rotate mode exactly.</p>
+
+<h3><span class="secno">2.7</span> Run time and cost identities</h3>
+<p>On the goal clock a run's duration and its machine cost factor as</p>
+{{EQ eq-time | <i>t</i> = {fr:<i>W</i>|<i>n̄</i> <i>φ</i> <i>r</i>} ,&emsp; machine $ = {fr:<i>W</i> <i>d</i>|<i>r</i> <i>ε</i>} ,}}
+<p>where <i>n̄</i> is the time-averaged number of rented machines, <i>φ</i> the share of rented time spent searching, <i>r</i> the per-card rate weighted by searching time, <i>d</i> the mean billed $/h and <i>ε</i> the searched share of billed time. Section 5.5 uses the logarithm of {{ref:eq-time}} to split a difference between two runs into its factors. The factor <i>W</i> is chance (and any lost work); the others belong to the fleet.</p>
+
+<h3><span class="secno">2.8</span> Statistical methods</h3>
+<ul class="defs">
+<li><span class="runin">Ratio of observed to expected matches.</span> The count <i>n</i> is Poisson, so the interval is the exact (Garwood) one: [½ χ²<sub>0.025; 2<i>n</i></sub>, ½ χ²<sub>0.975; 2<i>n</i>+2</sub>] divided by the expected count from {{ref:eq-match}}.</li>
+<li><span class="runin">Precision target.</span> A 95% half-width of 5% needs (1.96 / 0.05)² = [[my.n_for_5pct|0]] matches. Runs that stop on a match count have a ratio biased by about 1/<i>n</i>, [[d64.b5.stopping_bias|pct2]] here.</li>
+<li><span class="runin">Shape of the count through time.</span> A time-rescaling test: the run's stat lines are placed in rescaled time (cumulative expected matches), cut into 20 equal bins and compared with a χ² on 19 degrees of freedom. A dispersion index (variance over mean of per-line counts, 1 for Poisson) is reported with it.</li>
+<li><span class="runin">End-phase rate.</span> The exposure between consecutive solutions (tries × open keys / 2<sup><i>D</i></sup>) is exponential with mean 1 whatever groups remain, so a phase with a fixed number of solutions has Gamma-distributed exposure. Each run's exposure is scaled by one constant fitted on its first 974 solutions; the rate of the last 50 relative to that bulk is tested against Gamma(50, 1).</li>
+<li><span class="runin">Run-level percentile.</span> The observed <i>W</i> is placed on the distribution of {{ref:eq-cdf}} for the run's own group sizes. Independent runs are combined by Fisher's method.</li>
+<li><span class="runin">Rates and costs.</span> A card's rate in a run is the median over machines of each machine's sustained rate, with a bootstrap interval over machines. Machines in one run share hosts and hours, so these intervals are optimistic. Kernel gains are paired ratios on the same box.</li>
+<li><span class="runin">Scaling.</span> Ordinary least squares of log aggregate rate on log machine count; a slope of 1 is linear.</li>
+</ul>
+</section>
+
+<section id="s3">
+<h2><span class="secno">3</span> Method</h2>
+
+<h3><span class="secno">3.1</span> The system</h3>
+<p>A run is one process on the owner's laptop, the <em>loop</em>, which rents machines directly from the providers, hands them tasks through an object store (Cloudflare R2), and ends the run. A <em>worker</em> on each machine runs one task at a time. The loop wakes on a scheduled tick every 30&nbsp;s and polls for results every 5&nbsp;s. All money decisions go through one ledger in the loop's state, under a hard budget per run.</p>
+<p>Live tasks add two paths, both by polling through R2:</p>
+<ol>
+<li><span class="runin">Up.</span> A task appends JSON lines to an outbox file. The worker uploads the outbox each second when it has changed. A separate thread in the loop reads every outbox in flight every 2&nbsp;s and passes new messages to the <em>referee</em>, a pure function supplied with the run.</li>
+<li><span class="runin">Down.</span> When the referee changes its public value, the loop publishes it as a versioned object; each worker polls it every 2&nbsp;s and hands it to the task.</li>
+</ol>
+<p>Each message is judged exactly once, including across restarts of the loop: the published state is the commit point and carries the last judged line, the log is repaired on reopen, and a restarted loop refuses to continue if the two disagree or the referee's code changed. A run without a referee is byte-identical to the runner before the feature, pinned by a test. Since the fix of Section 5.7 a message is identified by task, attempt, sequence number and the SHA-256 of its payload.</p>
+<p>A referee's "done" ends the run as succeeded and destroys every machine. A separate always-on <em>watcher</em> (a small DigitalOcean droplet) ends the machines of a run whose loop has been silent for 15 minutes; Salad machines cannot end themselves, so no Salad run starts without a fresh watcher heartbeat.</p>
+
+<h3><span class="secno">3.2</span> Run parameters</h3>
+<p>Every run is described by the following parameters; Appendix A gives them per run.</p>
+<ul class="defs">
+<li><span class="runin">Problem.</span> <i>D</i>; <i>N</i> and the group size range; the key seed and prime seed (which fix the table and <i>p</i>).</li>
+<li><span class="runin">Mode.</span> Chain or rotate (epoch 30&nbsp;s); in phase 4 also <em>measure</em> mode, in which every match counts, nothing is masked, and the referee ends the run on a stop rule (a match count, a time or a try cap).</li>
+<li><span class="runin">Tasks.</span> Tries per task (2<sup>38</sup> to 2<sup>41</sup>) and the number of tasks; 4,096 chains per task.</li>
+<li><span class="runin">Fleet.</span> Card model, providers, machines asked, fixed fleet or optimise mode (which chooses cards by measured tries per dollar), Salad priority (batch in all runs after the first Salad check), Vast bids and unverified hosts where stated.</li>
+<li><span class="runin">Code.</span> The kernel (multiplication and key-check schedule), the container image (<code>nvidia/cuda:12.8.1-base-ubuntu24.04</code>) and the commit.</li>
+<li><span class="runin">Money.</span> The run's budget.</li>
+</ul>
+
+<h3><span class="secno">3.3</span> What is recorded</h3>
+<p>In phases 1 and 2 a task's tries were known exactly only if the task finished and was verified; the tries of attempts cut off at the goal, lost or restarted were estimated from the machine's own rate ([[rp.old.est.P1|i]]% of all tries in the phase-1 D&nbsp;=&nbsp;56 run, [[rp.old.est.D4|i]] to [[rp.old.est.D2|i]]% in D2, D4 and D5). Phase 3 removed that gap. From then on every task writes one <em>stat line</em> per 30&nbsp;s epoch with its exact tries, the matches it found whatever the state of their group, the matches it withheld as already solved, and its clock; the loop logs each message's payload. Phase 4 added GPU clock, power and temperature to the stat line and a timing line per loop tick.</p>
+<p>Worker clocks agree with the store's clock to a median of 0.35 to 0.51&nbsp;s (M, 3,707 lines); in phase 3 single machines ran up to [[it2.clock_ahead_max|1]]&nbsp;s ahead, which does not affect validity because a claim is judged for its own epoch.</p>
+
+<h3><span class="secno">3.4</span> Cost accounting</h3>
+<p><em>Machine $</em> is the hourly price the loop recorded for each machine times the time it held the rental. For Vast the price is the listed <code>dph_total</code> (storage included; offers charging more than $0.02/GB for bandwidth are not rented). For Salad it is the batch list price. Salad has no spend API and no invoice was compared, so every Salad dollar in this report is of kind A. <em>Accounted $</em> adds a billing tail per machine for time billed after the delete: 1,860&nbsp;s on Salad, 600&nbsp;s on Vast, 300&nbsp;s on RunPod. All three are the lab's rules, not measurements. Accounted $ is what the budgets and caps were held against.</p>
+<p>Cost per try is reported on three bases, each per 2<sup>40</sup> tries:</p>
+<ul class="defs">
+<li><span class="runin">In-task.</span> Billed $/h over the sustained in-task rate: the cost of a machine while it searches.</li>
+<li><span class="runin">All rented time.</span> Machine $ over tries searched; includes boot, idle time, dead launches and work cut off at the goal.</li>
+<li><span class="runin">All rented time plus tail.</span> The same plus one assumed billing tail per machine.</li>
+</ul>
+<p>The first is a property of the card and its price. The other two also depend on how long machines lived in the run at hand, which is why they move between runs of different length.</p>
+
+<h3><span class="secno">3.5</span> Correctness checks</h3>
+<p>Four checks are independent of the GPU kernel:</p>
+<ol>
+<li>The referee recomputes every claim (one modular exponentiation and one SHA-1) before accepting it.</li>
+<li>The verifier checks each finished task by commit-then-sample: the task commits to every hash it computed, 64 tries drawn from that commitment are recomputed on the CPU together with every reported match, and the task's parameters must be the ones assigned.</li>
+<li><code>check_chain</code> re-derives every accepted solution after the run and checks every <i>v</i> in every task's switch log against its epoch.</li>
+<li>A GPU probe compares GPU and CPU match lists on each new card and kernel.</li>
+</ol>
+<p>The audit of phases 1 and 2 re-ran them: <code>check_chain</code> passed on all [[st.C1|i]] live runs on disk, the verifier passed [[st.C2|i]] of [[st.C2|i]] D&nbsp;=&nbsp;56 tasks, no claim was judged invalid or duplicate, and [[st.C4|i]] GPU-against-CPU comparisons on 10 card models were equal. A host replica of the GPU lookup finds all [[st.C7|i]] keys of the D&nbsp;=&nbsp;56 table.</p>
+<p>None of these can see a match the GPU failed to report. That is bounded only statistically, by the ratio of observed to expected matches: [[st.H1|3]] ([[st.H1|ci:3]]) on verified tasks in phases 1 and 2, and to within [[d64.b5.match_ratio_half_width|pct0]] at D&nbsp;=&nbsp;64 and [[my.d52.halfwidth|pct1]] at D&nbsp;=&nbsp;52 in phase 4 (Section 7.2). The GPU-against-CPU comparison itself ran only on a small table (8 groups of 16 keys at D&nbsp;=&nbsp;16).</p>
+
+<h3><span class="secno">3.6</span> Rules the work ran under</h3>
+<p>The owner set a hard money cap per phase and a set of standing rules: no secrets read or printed; at most five concurrent agents; calls to Vast at least 2&nbsp;s apart; nobody else's machines or experiments touched; no destructive reconcile; nothing pushed, merged or released without asking; GPU code run only on rented machines. Spend was checked before every launch against what was left. Every code change went through a review by a separate agent before it was relied on ([[bd.V01|i]] review packages in phases 1 and 2). In phases 3 and 4 the analysis and the decision rules were written down before any data existed (Sections 6.2 and 7.1).</p>
+</section>

@@ -1,0 +1,75 @@
+<h2 id="s6"><span class="secno">6</span>Phase 3: slow <var>D</var> = 56 endings (22 December)</h2>
+
+<h3 id="s6-1"><span class="secno">6.1</span>The observation</h3>
+
+<p>After phase 2 an audit re-derived every number of phases 1 and 2 from the raw run files. It confirmed the law in the bulk of each run and found one thing the reports had not:
+three of the four <var>D</var> = 56 runs had needed far more tries than (5) makes likely (Table §T:endings§).</p>
+
+<<endings_table>>
+
+<p>The excess sat in the end phase. With 50 or fewer groups open, the four runs produced solutions at [[0.854;f3;d;FS §2]] of their own bulk rate
+([[0.74;f2;d;FS §2]] to [[0.98;f2;d;FS §2]]; one-sided <var>P</var> = [[0.010;f3;d;FS §2]]; 200 solutions, Gamma test of §2.6), and still [[0.828;f3;d;FS §2]] without D5.
+D5 also held the single worst interval: verified tasks alone did [[8.43;f2;m;FS (Answers first)]] expected matches' worth of tries on its two open groups and found none
+(<var>P</var> = [[2.2e-4;raw;d;FS (Answers first)]] for that interval; between [[0.002;f3;d;FS §2 (family table)]] and [[0.023;f3;d;FS §2 (family table)]] after allowing for the choice of interval, depending on the family counted).</p>
+
+<p>The audit ruled out four causes. The same groups did not end late across runs, which all used the same keys (cross-run rank correlations between [[−0.043;raw;d;FS §2]] and [[0.029;f3;d;FS §2]]).
+Delivering the visible lost matches of §5.6 moved the end-phase rate only from 0.854 to 0.855. The fleets did not shrink at the end. Try rates in verified tasks are measured, not assumed.
+Two explanations remained: a shortfall in detection or delivery late in a run, which verified tasks cannot see, or chance compounded by selection, since these runs were studied because they ended slowly.
+Two weaknesses of the evidence were recorded at the time. Between [[4;n;e;FS (Clocks)]]% and [[26;n;e;FS (Clocks)]]% of each run's tries were estimated, not measured, and the estimated share rose
+at the very end ([[93;n;e;FS (Clocks)]]% of D2's exposure on its last two groups). And the bins were chosen after seeing an earlier table.</p>
+
+<p>An earlier end-phase report, written during phase 2, had pooled nine rotate runs and concluded that endings were “not systematically slow”. The audit did not support that for <var>D</var> = 56,
+because five of the nine were <var>D</var> = 52 runs whose tries cannot be reconstructed. The coordinator's synthesis therefore recommended that no <var>D</var> = 64 run start until the question was settled, and that every <var>D</var> = 64 cost be read as possibly 1.44 times larger.</p>
+
+<h3 id="s6-2"><span class="secno">6.2</span>Plan, fixed before any data</h3>
+
+<p>The owner approved the investigation on 22 December (“do 1 and 2”) with a spend of $43 to $91 and a hard cap of $91 accounted (I2P). The worker was first changed to
+send a stat line per 30 s epoch from every task: tries, all matches including those on solved groups, the matches written, and the task's view of the solved set. With these, tries are
+measured for every attempt, including those cut off at the goal. Four runs were planned (Table §T:eplan§), each with a fresh key seed so that one run's solutions are never valid in another.
+E2 ran on Vast only, as a control that shares nothing with Salad.</p>
+
+<<e_plan_table>>
+
+<p>Four measures and their decision rules were written down before the first run (Table §T:rules§), and their exact computation was fixed in a second file whose hash was recorded before launch (I2O).
+“Unremarkable” was made numeric: Fisher's combined one-sided <var>P</var> over the new runs' upper-tail probabilities at least 0.05, and fewer than half the runs above the 90th percentile.</p>
+
+<<rules_table>>
+
+<h3 id="s6-3"><span class="secno">6.3</span>Results</h3>
+
+<p>All four runs reached the goal. Table §T:eresults§ gives the run-level result and Figure §F:wew§ sets all eight <var>D</var> = 56 runs against the law.</p>
+
+<<e_results_table>>
+
+<figure class="fig" id="fig2">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot h" cx="7" cy="7" r="4.5"/></svg>P1, D2, D4, D5 (tries partly estimated)</span>
+<span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg>E1 to E4 (tries measured)</span>
+<span><svg width="22" height="14"><rect class="band" x="0" y="3" width="22" height="8"/></svg>2.5th to 97.5th percentile of eq. (5)</span>
+<span><svg width="22" height="14"><line class="exp" x1="0" y1="7" x2="22" y2="7"/></svg>mean need</span></div>
+<div class="chart" id="c-wew"></div>
+<figcaption><!--F:wew--><b>Figure §F:wew§.</b> Tries used to solve all 1,024 groups at <var>D</var> = 56, as a multiple of the mean need E[<var>W</var><sub>all</sub>] = 2<sup>47.0</sup>, for the eight rotate-mode runs.
+Values derived; the first four use calibrated effective tries (FS §2), the last four measured tries (I2A §4). Band from the model's 95% range for these group sizes (I2A §4).</figcaption>
+</figure>
+
+<p><b>Measure 1, detection.</b> Pooled over the four runs, matches found over matches expected from measured tries was [[1.016;f3;d;I2V]] ([[1.000;f3;d;I2V]] to [[1.032;f3;d;I2V]]) with 50 or fewer groups open,
+on [[15327;n;m;I2A §1]] matches. No bin of open groups shows a shortfall (Figure §F:detect§). <b>Measure 2, mask.</b> Of [[24442;n;m;I2V]] matches filtered as “already solved”, none was on a group
+still open; all were listed, none truncated. <b>Measure 3, delivery.</b> Of [[4147;n;m;I2V]] match lines written over [[598;n;m;I2V]] attempt incarnations, none was lost.
+<b>Measure 4, run level.</b> No run was above the 90th percentile and Fisher's combined <var>P</var> was [[0.93;f2;d;I2V]].</p>
+
+<figure class="fig" id="fig3">
+<div class="legend"><span><svg width="14" height="14"><circle class="dot" cx="7" cy="7" r="5"/></svg>E1 to E4 pooled, with 95% interval (exact Poisson)</span>
+<span><svg width="14" height="14"><circle class="dot h" cx="7" cy="7" r="4.5"/></svg>P1, D2, D4, D5 pooled, verified tasks only</span></div>
+<div class="chart" id="c-detect"></div>
+<figcaption><!--F:detect--><b>Figure §F:detect§.</b> Matches found over matches expected by number of groups still open. E runs: every stat line of every attempt, <var>n</var> = 7,009, 6,253, 5,175, 6,686 and 3,466 matches from left to right (I2A §1).
+Earlier runs: verified tasks only, no interval published per bin; the 1–2 bin cannot be measured that way (FS §1). Derived.</figcaption>
+</figure>
+
+<h3 id="s6-4"><span class="secno">6.4</span>Verdict</h3>
+
+<p>The matched rule row was the first: measures 1 to 3 clean and the new runs' percentiles unremarkable, hence “chance plus selection: no defect. Plan <var>D</var> = 64 at 1.0 × E[<var>W</var>] with the model's spread” (I2V).
+No change to worker or loop was required. The investigation cost [[64.07;usd;a;I2L]] of its $91 cap.</p>
+
+<p>The most likely reading of §6.1 is that the earlier excess came from runs whose late-phase tries were partly estimated, and from the selection of slow runs for study.
+With every try measured, none of the four new runs was slow. One exploratory result lies outside the rules: in the new runs the last 50 groups were solved <em>faster</em> than each run's bulk rate, pooled
+[[1.26;f2;d;I2V]] ([[1.09;f2;d;I2V]] to [[1.45;f2;d;I2V]]), E4 alone [[1.79;f2;d;I2V]]. That is the opposite of the earlier 0.85 and cannot come from lost work. Its cause was not examined.
+This report draws nothing from it.</p>

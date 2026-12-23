@@ -1,0 +1,35 @@
+{
+  "slug": "datasheet",
+  "search": "{title}, laid out as datasheet DS-2026-21: the full campaign report. A green header band, a two-column front with the summary list beside the decisions, the front-matter data and the key figures, a compact index and section tabs, gridded specification tables, numbered sections, and typical-characteristics graphs two to a row with centred figure titles. Barlow and Barlow Semi Condensed in black with one green.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "box",
+    "ticks": "none",
+    "grid": "both",
+    "labels": "direct",
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Data table",
+    "xTitle": "center",
+    "yTitle": "side",
+    "fontSize": 13,
+    "aspect": 0.66,
+    "minPlotHeight": 220,
+    "maxPlotHeight": 330,
+    "pointRadius": 3.6,
+    "barThickness": 18,
+    "rowHeight": 22,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "Salad+Vast": 3,
+      "RunPod": 4
+    }
+  }
+}

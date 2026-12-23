@@ -1,0 +1,99 @@
+<h2 id="s8"><span class="secno">8</span>Cost of the campaign</h2>
+
+<p>All money in this report is the lab's own accounting: the recorded $/h of each machine times the time it was held, plus a billing tail per machine. No provider invoice was compared with it in any phase.
+Vast prices are billed prices read from the account listing. Salad prices are the batch list price and Salad tails are an unmeasured 1,860 s, so the Salad share of every figure is assumed.</p>
+
+<<cost_table>>
+
+<p>In phases 1 and 2 together, machine time was [[81.10;usd;a;SYN Money]] and assumed tails [[28.82;usd;a;SYN Money]], of which Salad's were [[21.59;usd;a;SYN Money]].
+Tails were [[25;n;a;FP §1]] to [[28;n;a;FP §1]]% of the accounted cost of the long Salad-heavy runs and [[50;n;a;FP §1]] to [[75;n;a;FP §1]]% of the short ones.
+In phase 4, block 5 was [[@cost.block5.share_of_total;pct]] of the spend; of its [[@cost.block5.ledger_delta;usd]], Salad was [[@cost.block5.salad;usd]] and Vast [[@cost.block5.vast;usd]],
+and [[@cost.block5.tail;usd]] was assumed tails. Block 5 used [[@cost.block5.share_of_budget;pct]] of its [[@cost.block5_budget;usd0]] budget and the programme [[@cost.share_of_cap;pct]] of its cap,
+because the stopping rule was reached in [[@b5.elapsed_min;f0]] minutes at <var>K</var> = 2<sup>26</sup> where the plan had allowed up to 11 hours at 2<sup>22</sup>.</p>
+
+<p>One independent check was available and not made. The Vast balance read [[963;usd0;m;L1 Phase B prep]] before phase 1 and [[909.65;usd;m;L4 WINDOW OPENED]] before phase 4, a fall of [[53.35;usd;d;OWN 963 − 909.65]].
+The sources do not split the accounted spend of phases 1 to 3 by provider for that interval, so the two cannot be compared here.</p>
+
+<h2 id="s9"><span class="secno">9</span>Decisions</h2>
+
+<p>Table §T:decisions§ lists the decisions that shaped the campaign, who took each and where it is recorded. “Coordinator” is the lead agent session of the phase, acting under the owner's standing mandate;
+its rulings are numbered in the ledgers with a reason and a cost if wrong.</p>
+
+<<decisions_table>>
+
+<h2 id="s10"><span class="secno">10</span>Limitations and open questions</h2>
+
+<ol>
+<li>Salad's bill is assumed. Neither the price Salad charges nor when it stops charging after a delete was measured; Salad has no spend API. This decides the ranking of the RTX 3090 against the RTX 5080
+on Salad and moves every Salad-heavy cost by 10 to 50% in short runs. The owner's Billing &amp; Usage page for two named runs would settle it (SYN, decision 3).</li>
+<li>No invoice was reconciled for any provider (§8).</li>
+<li>Misses are bounded only statistically. A match the GPU never reports is invisible to the referee, the verifier and the post-run checker. The bounds are the ratios of §6.3 and §7.2:
+within about ±0.4% at <var>D</var> = 52, ±1.6% in the end phase at <var>D</var> = 56 and ±5% at <var>D</var> = 64.</li>
+<li>Listed matches were not recomputed exhaustively offline in phase 4. They were checked live (two per stat line) and at task verification; only [[@b5.tasks_verified;n]] of [[@b5.tasks_total;n]] block-5 tasks had been verified when the run stopped.</li>
+<li>Solved groups at <var>D</var> = 64 ran above the law by +1.5 standard deviations at the end of one run (§7.3). One run cannot separate a fluctuation from a bias of a few percent.</li>
+<li>The phase-3 end-phase rate came out above 1 (1.26, 1.09 to 1.45), outside the pre-registered rules and unexplained (§6.4).</li>
+<li>Single hosts and single runs. Each block-2 and block-3 setup is one run of three machines; several kernel gains rest on one box; machines within a run share hosts and hours, so machine-level intervals are optimistic.
+The replicate scheme of §7.4 assumes <var>D</var> does not change speed.</li>
+<li>The RTX 3090 at 2<sup>26</sup> loses 10 to 20% for an untested reason; the RTX 5090 was not taken past 2<sup>24</sup>; <var>M</var> = 2<sup>8</sup> may be faster than larger <var>M</var> (2.1 standard deviations, one run).</li>
+<li>In-task rates sit 10 to 25% below a box's own short benchmark (0.77 to 0.90 of it), with no cause established (FP §3). If the cause is per-launch overhead in the live loop, removing it would be a gain the size of the <code class="k">shoup</code> kernel's.</li>
+<li>The loop above about 150 machines is untested and its tick grows by 0.57 s per machine (§7.6). Salad's replica quota was 50 throughout (L1, L4), which bounds the Salad share of any fleet.</li>
+<li>Supply moved within hours: no Salad RTX 4090 at all in block 2, a 61% Salad launch yield in block 5, 113 of 165 machines obtained in block 4.</li>
+<li>Machine lifetimes for a multi-day run are extrapolated from runs of at most 2.5 hours (FP §5).</li>
+<li>Epoch freshness. The referee accepts a claim for any epoch and the early <var>D</var> = 56 runs shared one key seed, so the benchmark as built does not prevent precomputation or replay across runs (FS §5).
+Nothing suggests it happened, and phases 3 and 4 used a fresh seed per run.</li>
+<li>Short <var>D</var> = 52 runs of phases 1 and 2 (scale, D1, D3) ended before any task finished, so their tries are estimates and the verifier checked nothing in them.</li>
+<li>Watcher droplets of phases 3 and 4 are not in the spend ledgers read here; phase 1's cost $0.12 for 13.3 hours (SPEND).</li>
+</ol>
+
+<h2 id="s11"><span class="secno">11</span>Conclusions</h2>
+
+<ol>
+<li>Live tasks work. Every run allowed to finish reached its goal, no claim was ever judged invalid, and delivery was measured loss-free once the re-run defect was fixed (0 of 4,147 lines in phase 3).</li>
+<li>The match law holds with no fitted constant: [[@all.D52.match_ratio;f3]] ([[@all.D52.match_ratio.lo;f3]] to [[@all.D52.match_ratio.hi;f3]]) over [[@all.D52.matches_observed;n]] matches at <var>D</var> = 52,
+[[@b5.match_ratio;f3]] ([[@b5.match_ratio.lo;f3]] to [[@b5.match_ratio.hi;f3]]) at <var>D</var> = 64, with Poisson shape. It is tight enough to plan with.</li>
+<li>Slow endings are the shape of the process. Half the expected tries go to the last 24 of 1,024 groups. The apparent excess in four early runs did not recur under measurement.</li>
+<li>Rotate mode replaced chain mode for a factor of about 3.6 in tries at <var>D</var> = 52, by removing the round trip from every match.</li>
+<li>Price per try is set mainly by the provider. Salad was 1.5 to 2.0 times cheaper than Vast in-task for the same card, and 1.3 times cheaper in a long concurrent run after dead launches and assumed tails.
+All of that rests on Salad's assumed bill.</li>
+<li>Kernel work raised per-card speed by 30 to 43% (<code class="k">eo</code>), a further 13 to 23% on newer cards (<code class="k">shoup</code>), and 48% on the RTX 3090 through the lookup schedules.</li>
+<li>Table size and split barely matter on the RTX 5080 up to <var>K</var> = 2<sup>26</sup>; the RTX 3090 loses 10 to 20% there.</li>
+<li>Throughput is linear in machines to 115 (slope [[@scale.loglog_slope;f2]], [[@scale.loglog_slope.lo;f2]] to [[@scale.loglog_slope.hi;f2]]). The loop's tick, not the machines, is the next limit.</li>
+<li>A full solve at <var>D</var> = 64 with <var>N</var> = 2<sup>10</sup> and <var>M</var> = 2<sup>16</sup> is projected at [[@proj.M2p16.usd_in_task;usd0]] to [[@proj.M2p16.usd_rented_tail;usd0]] and about [[@proj.M2p16.wall_hours_135;f0]] hours on 135 cards;
+90% of the groups cost [[@proj.M2p16.cost_frac_90pct_vs_all;pct]] of that. With <var>M</var> = 2<sup>12</sup> the same <var>N</var> costs about [[@proj.M2p12.usd_in_task;usd0]] to [[@proj.M2p12.usd_rented_tail;usd0]].</li>
+<li>The campaign cost <<total_spend>> of accounted money against caps of <<total_caps>>.</li>
+</ol>
+
+<h2 id="sA"><span class="secno">A</span>Run registers</h2>
+
+<p>Phase 3's four runs are in Tables §T:eplan§ and §T:eresults§. Run ids are the lab's own (date, time, six characters); the tables give the part after the date where the date is in the heading.</p>
+
+<h3 id="sA-1"><span class="secno">A.1</span>Live runs of phases 1 and 2</h3>
+<<regA1_table>>
+
+<h3 id="sA-2"><span class="secno">A.2</span>Probe and validation runs of phases 1 and 2</h3>
+<<regA2_table>>
+
+<h3 id="sA-3"><span class="secno">A.3</span>Phase 4: all 36 runs</h3>
+<<regA4_table>>
+
+<h2 id="sB"><span class="secno">B</span>Disagreements between sources</h2>
+
+<p>Where two sources gave different values for one quantity, Table §T:disagree§ states which this report used and why. The first group was found while writing this report;
+the second is the audit's own list of errors in the phase reports, which this report follows.</p>
+
+<<disagree_table>>
+
+<h2 id="sC"><span class="secno">C</span>Sources and traceability</h2>
+
+<p>This report was written from results files only: the phase reports, the audited fact base, the pre-registered plan and verdict of phase 3, the programme's analysis outputs and facts file, and the two decision ledgers.
+No source code, script or raw run directory was opened. Short keys in the text (for example FS §2) point to the files in Table §T:sources§.</p>
+
+<p>Every number typeset in the text and tables is recorded in <span class="nw">facts.json</span> beside this page, with the value as read from its source, the form shown here, its kind and its source.
+The page is generated by <span class="nw">build.py</span> from that record, so a number cannot appear without one. Phase-4 numbers are taken by key from the programme's own facts file, which names the analysis file and filter behind each.
+Conversions made by this report (10<sup>9</sup> tries/s to 2<sup><var>x</var></sup>, dollars per 10<sup>12</sup> to dollars per 2<sup>40</sup> tries, sums of ledger totals) are marked derived and computed in the build.
+Chart data are embedded in this page and drawn by the script at its end.</p>
+
+<<sources_table>>
+
+<p class="endnote">Laboratory project, research note 21. Generated 2026-12-23 from the sources in Table §T:sources§.
+Counts of typeset numbers by kind: <<kind_counts>>.</p>

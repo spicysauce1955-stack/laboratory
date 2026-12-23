@@ -1,0 +1,36 @@
+{
+  "slug": "datadesk",
+  "search": "{title}: the full campaign report set as a newspaper data-desk long read. Each section leads with its finding as the headline under a small section label, a standfirst opens the piece, text runs in a narrow serif column, and wide annotated charts in red and slate carry the figure's finding as a bold title with a source line beneath.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "out",
+    "tickLength": 5,
+    "grid": "value",
+    "labels": "direct",
+    "maxDirect": 5,
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Show the data",
+    "xTitle": "center",
+    "yTitle": "top",
+    "fontSize": 13,
+    "aspect": 0.45,
+    "minPlotHeight": 220,
+    "maxPlotHeight": 420,
+    "pointRadius": 4,
+    "barThickness": 16,
+    "rowHeight": 24,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3
+    }
+  }
+}

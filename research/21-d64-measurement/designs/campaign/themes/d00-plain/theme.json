@@ -1,0 +1,23 @@
+{
+  "slug": "plain",
+  "search": "{title}: the full campaign report as a plain reference document. One readable serif column with numbered sections, findings under each results heading, numbered figures, tables and equations, and a data table under every chart.",
+  "labels": {
+    "figure": "Figure",
+    "table": "Table",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "out",
+    "grid": "value",
+    "table": "details",
+    "yTitle": "top",
+    "labels": "direct",
+    "fontSize": 13,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2
+    }
+  }
+}

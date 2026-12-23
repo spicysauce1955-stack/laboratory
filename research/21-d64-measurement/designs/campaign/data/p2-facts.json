@@ -1,0 +1,5570 @@
+{
+ "p2.agents_max": {
+  "value": 5,
+  "unit": "agents",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/phase2-plan.md:71"
+ },
+ "p2.bits32": {
+  "value": 32,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/hardware-research.md:33"
+ },
+ "p2.boot.allowance_s": {
+  "value": 1200,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "fleet_spec.json boot_allowance_s (D1-D5)"
+ },
+ "p2.boot.d1_salad_med": {
+  "value": 105.772,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D1 provider=salad, ready machines"
+ },
+ "p2.boot.d1_salad_n": {
+  "value": 30,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D1 provider=salad, ready machines"
+ },
+ "p2.boot.d1_vast_max": {
+  "value": 297.68,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D1 provider=vast, ready machines"
+ },
+ "p2.boot.d1_vast_med": {
+  "value": 164.812,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D1 provider=vast, ready machines"
+ },
+ "p2.boot.d1_vast_n": {
+  "value": 6,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D1 provider=vast, ready machines"
+ },
+ "p2.boot.d2_salad_max": {
+  "value": 1116.63,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D2 provider=salad, ready machines"
+ },
+ "p2.boot.d2_salad_med": {
+  "value": 131.661,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D2 provider=salad, ready machines"
+ },
+ "p2.boot.d2_salad_n": {
+  "value": 38,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D2 provider=salad, ready machines"
+ },
+ "p2.boot.d2_vast_med": {
+  "value": 167.803,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D2 provider=vast, ready machines"
+ },
+ "p2.boot.d2_vast_n": {
+  "value": 14,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D2 provider=vast, ready machines"
+ },
+ "p2.boot.d3_vast_max": {
+  "value": 230.897,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D3 provider=vast, ready machines"
+ },
+ "p2.boot.d3_vast_med": {
+  "value": 88.7923,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D3 provider=vast, ready machines"
+ },
+ "p2.boot.d3_vast_n": {
+  "value": 13,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D3 provider=vast, ready machines"
+ },
+ "p2.boot.d4_salad_max": {
+  "value": 998.878,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D4 provider=salad, ready machines"
+ },
+ "p2.boot.d4_salad_med": {
+  "value": 105.525,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D4 provider=salad, ready machines"
+ },
+ "p2.boot.d4_salad_n": {
+  "value": 82,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D4 provider=salad, ready machines"
+ },
+ "p2.boot.d5_salad_max": {
+  "value": 1658.81,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D5 provider=salad, ready machines"
+ },
+ "p2.boot.d5_salad_med": {
+  "value": 108.509,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D5 provider=salad, ready machines"
+ },
+ "p2.boot.d5_salad_n": {
+  "value": 77,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/machines.csv run=D5 provider=salad, ready machines"
+ },
+ "p2.cap": {
+  "value": 100,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/phase2-plan.md:3"
+ },
+ "p2.churn.3090_h": {
+  "value": 115.821,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.churn.3090_hi": {
+  "value": 0.400137,
+  "unit": "ends per machine-hour",
+  "basis": "estimated",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.churn.3090_lo": {
+  "value": 0.196127,
+  "unit": "ends per machine-hour",
+  "basis": "estimated",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.churn.3090_n": {
+  "value": 33,
+  "unit": "ends",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.churn.3090_rate": {
+  "value": 0.284922,
+  "unit": "ends per machine-hour",
+  "basis": "estimated",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.churn.5080_h": {
+  "value": 152.87,
+  "unit": "machine-h",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.churn.5080_hi": {
+  "value": 0.11176,
+  "unit": "ends per machine-hour",
+  "basis": "estimated",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.churn.5080_lo": {
+  "value": 0.0269207,
+  "unit": "ends per machine-hour",
+  "basis": "estimated",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.churn.5080_n": {
+  "value": 9,
+  "unit": "ends",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.churn.5080_rate": {
+  "value": 0.0588736,
+  "unit": "ends per machine-hour",
+  "basis": "estimated",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.churn.ratio": {
+  "value": 4.83955,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 3090, shoup+pipe_csb_fence (D5); facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.clock_gap_hi": {
+  "value": 2.9,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:21"
+ },
+ "p2.clock_gap_lo": {
+  "value": 1.4,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:21"
+ },
+ "p2.cp.d2_5080_salad.intask": {
+  "value": 0.06484,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+plain (D2) (in-task) x 1.0995"
+ },
+ "p2.cp.d2_5080_salad.tail1": {
+  "value": 0.10365,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+plain (D2) (rented + 1 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d2_5080_vast.dph": {
+  "value": 0.22278,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv 5080 Vast, shoup+plain (D2) (in-task) x 1.0995"
+ },
+ "p2.cp.d2_5080_vast.intask": {
+  "value": 0.093251,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Vast, shoup+plain (D2) (in-task) x 1.0995"
+ },
+ "p2.cp.d2_5080_vast.rented": {
+  "value": 0.11787,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Vast, shoup+plain (D2) (all rented time) x 1.0995"
+ },
+ "p2.cp.d2_5080_vast.tail1": {
+  "value": 0.13919,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Vast, shoup+plain (D2) (rented + 1 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d2_5080_vast.tail2": {
+  "value": 0.16052,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Vast, shoup+plain (D2) (rented + 2 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d4_3090_salad.intask": {
+  "value": 0.083029,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, eo+plain (D4) (in-task) x 1.0995"
+ },
+ "p2.cp.d4_3090_salad.tail1": {
+  "value": 0.11556,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, eo+plain (D4) (rented + 1 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d4_5080_salad.intask": {
+  "value": 0.063845,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+plain (D4) (in-task) x 1.0995"
+ },
+ "p2.cp.d4_5080_salad.tail1": {
+  "value": 0.095979,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+plain (D4) (rented + 1 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d4_5090_salad.intask": {
+  "value": 0.062504,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5090 Salad, shoup+plain (D4) (in-task) x 1.0995"
+ },
+ "p2.cp.d4_5090_salad.rented": {
+  "value": 0.079059,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5090 Salad, shoup+plain (D4) (all rented time) x 1.0995"
+ },
+ "p2.cp.d4_5090_salad.tail1": {
+  "value": 0.11935,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5090 Salad, shoup+plain (D4) (rented + 1 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d4_5090_salad.tail2": {
+  "value": 0.15965,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5090 Salad, shoup+plain (D4) (rented + 2 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.dph": {
+  "value": 0.09,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (in-task) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.intask": {
+  "value": 0.050114,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (in-task) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.intask_hi": {
+  "value": 0.051293,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (in-task) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.intask_lo": {
+  "value": 0.049085,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (in-task) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.machines": {
+  "value": 31,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (in-task) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.machines_rate": {
+  "value": 28,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (in-task) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.rented": {
+  "value": 0.056542,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (all rented time) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.rented_hi": {
+  "value": 0.058994,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (all rented time) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.rented_lo": {
+  "value": 0.054541,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (all rented time) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.tail1": {
+  "value": 0.072807,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (rented + 1 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d5_3090_salad.tail2": {
+  "value": 0.089072,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 3090 Salad, shoup+pipe_csb_fence (D5) (rented + 2 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d5_5080_salad.intask": {
+  "value": 0.062564,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+pipe (D5) (in-task) x 1.0995"
+ },
+ "p2.cp.d5_5080_salad.rented": {
+  "value": 0.072073,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+pipe (D5) (all rented time) x 1.0995"
+ },
+ "p2.cp.d5_5080_salad.tail1": {
+  "value": 0.099761,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+pipe (D5) (rented + 1 x assumed tail) x 1.0995"
+ },
+ "p2.cp.d5_5080_salad.tail2": {
+  "value": 0.12745,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv 5080 Salad, shoup+pipe (D5) (rented + 2 x assumed tail) x 1.0995"
+ },
+ "p2.d1.D": {
+  "value": 52,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "worktrees/d-run/runs/20261221-195857-f9f1d7/fleet_spec.json"
+ },
+ "p2.d1.accounted": {
+  "value": 3.97664,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D1 accounted_usd (= manifest spent_usd)"
+ },
+ "p2.d1.asked": {
+  "value": 40,
+  "unit": "machines",
+  "basis": "assumed",
+  "source": "fleet_spec.json machines / max_machines (20261221-195857-f9f1d7)"
+ },
+ "p2.d1.bids": {
+  "value": 3,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.budget": {
+  "value": 10.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "worktrees/d-run/runs/20261221-195857-f9f1d7/fleet_spec.json budget_usd"
+ },
+ "p2.d1.cut_short": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.cut_short_usd": {
+  "value": 0.424,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.dead_launch": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.dead_usd": {
+  "value": 0.0,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.end_utc": {
+  "value": "20:11",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d-run/runs/20261221-195857-f9f1d7/manifest.json ended_at"
+ },
+ "p2.d1.est_share_pct": {
+  "value": 100.0,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv row run=D1 tries_estimated_share (x 100)"
+ },
+ "p2.d1.goal_min": {
+  "value": 9.15015,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D1 goal_clock_min"
+ },
+ "p2.d1.log2_tries_searched": {
+  "value": 42.7081,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D1 log2(tries_searched_mid)"
+ },
+ "p2.d1.loop_min": {
+  "value": 11.8962,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D1 loop_clock_min"
+ },
+ "p2.d1.machine": {
+  "value": 1.16673,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D1 machine_usd"
+ },
+ "p2.d1.model_at_128": {
+  "value": 0.65,
+  "unit": "x model",
+  "basis": "estimated",
+  "source": "facts/perf/findings.md:82"
+ },
+ "p2.d1.model_cdf": {
+  "value": 0.105938,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D1 pow_cdf_at_W"
+ },
+ "p2.d1.msgs_per_solution": {
+  "value": 1.09,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "facts/build/scripts/live_metrics.out row label=D1 D52"
+ },
+ "p2.d1.never_ready": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.peak": {
+  "value": 40,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json rented_at/ended_at (20261221-195857-f9f1d7)"
+ },
+ "p2.d1.preempted": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.refused": {
+  "value": 3,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.rent_decisions": {
+  "value": 44,
+  "unit": "decisions",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.rented": {
+  "value": 41,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines (20261221-195857-f9f1d7)"
+ },
+ "p2.d1.rented_salad": {
+  "value": 33,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines by provider (20261221-195857-f9f1d7)"
+ },
+ "p2.d1.rented_vast": {
+  "value": 8,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines by provider (20261221-195857-f9f1d7)"
+ },
+ "p2.d1.salad_ramp_min": {
+  "value": 5,
+  "unit": "min",
+  "basis": "measured",
+  "source": "ledger/progress.md:209"
+ },
+ "p2.d1.spend_over_budget_pct": {
+  "value": 39.7664,
+  "unit": "%",
+  "basis": "derived",
+  "source": "accounted / budget (x 100)"
+ },
+ "p2.d1.start_utc": {
+  "value": "19:59",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d-run/runs/20261221-195857-f9f1d7/manifest.json started_at"
+ },
+ "p2.d1.tail": {
+  "value": 2.80992,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv row run=D1 tail_usd"
+ },
+ "p2.d1.tail_salad": {
+  "value": 2.5575,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-195857-f9f1d7"
+ },
+ "p2.d1.tail_share_pct": {
+  "value": 70.6607,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D1 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d1.tasks": {
+  "value": 150,
+  "unit": "tasks",
+  "basis": "assumed",
+  "source": "fleet_spec.json tasks (20261221-195857-f9f1d7)"
+ },
+ "p2.d1.tries_over_EW": {
+  "value": 0.803372,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv row run=D1 tries_over_EW"
+ },
+ "p2.d2.D": {
+  "value": 56,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "worktrees/d2-run/runs/20261221-203415-f5e513/fleet_spec.json"
+ },
+ "p2.d2.EW_fleet_min": {
+  "value": 80,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:196"
+ },
+ "p2.d2.accounted": {
+  "value": 14.3111,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2 accounted_usd (= manifest spent_usd)"
+ },
+ "p2.d2.asked": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "assumed",
+  "source": "fleet_spec.json machines / max_machines (20261221-203415-f5e513)"
+ },
+ "p2.d2.bids": {
+  "value": 4,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203415-f5e513"
+ },
+ "p2.d2.budget": {
+  "value": 25.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "worktrees/d2-run/runs/20261221-203415-f5e513/fleet_spec.json budget_usd"
+ },
+ "p2.d2.dead_launch": {
+  "value": 4,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203415-f5e513"
+ },
+ "p2.d2.dead_slot_min": {
+  "value": 21,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:53"
+ },
+ "p2.d2.dead_usd": {
+  "value": 0.458,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203415-f5e513"
+ },
+ "p2.d2.eff_over_need": {
+  "value": 1.005,
+  "unit": "x mean need",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D2"
+ },
+ "p2.d2.end_utc": {
+  "value": "21:55",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d2-run/runs/20261221-203415-f5e513/manifest.json ended_at"
+ },
+ "p2.d2.est_share_pct": {
+  "value": 26.5057,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv row run=D2 tries_estimated_share (x 100)"
+ },
+ "p2.d2.goal_min": {
+  "value": 78.028,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D2 goal_clock_min"
+ },
+ "p2.d2.log2_agg_rate": {
+  "value": 34.8061,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2"
+ },
+ "p2.d2.log2_rate_after_ramp": {
+  "value": 34.8746,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:57"
+ },
+ "p2.d2.log2_tries_searched": {
+  "value": 46.9989,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2 log2(tries_searched_mid)"
+ },
+ "p2.d2.loop_min": {
+  "value": 80.9529,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D2 loop_clock_min"
+ },
+ "p2.d2.machine": {
+  "value": 10.7338,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2 machine_usd"
+ },
+ "p2.d2.minute10": {
+  "value": 10,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:53"
+ },
+ "p2.d2.model_cdf": {
+  "value": 0.534534,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2 pow_cdf_at_W"
+ },
+ "p2.d2.never_ready": {
+  "value": 4,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203415-f5e513"
+ },
+ "p2.d2.peak": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json rented_at/ended_at (20261221-203415-f5e513)"
+ },
+ "p2.d2.preempted": {
+  "value": 2,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203415-f5e513"
+ },
+ "p2.d2.refused": {
+  "value": 2,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203415-f5e513"
+ },
+ "p2.d2.rent48_min": {
+  "value": 3,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:53"
+ },
+ "p2.d2.rent_decisions": {
+  "value": 58,
+  "unit": "decisions",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203415-f5e513"
+ },
+ "p2.d2.rented": {
+  "value": 56,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines (20261221-203415-f5e513)"
+ },
+ "p2.d2.rented_salad": {
+  "value": 38,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines by provider (20261221-203415-f5e513)"
+ },
+ "p2.d2.rented_vast": {
+  "value": 18,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines by provider (20261221-203415-f5e513)"
+ },
+ "p2.d2.salad_tail_share_pct": {
+  "value": 20.5784,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-203415-f5e513 / accounted (x 100)"
+ },
+ "p2.d2.searching_min10": {
+  "value": 44,
+  "unit": "machines",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:53"
+ },
+ "p2.d2.sim_min": {
+  "value": 77.8,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D2"
+ },
+ "p2.d2.sim_pct": {
+  "value": 58.82,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D2"
+ },
+ "p2.d2.sim_q05": {
+  "value": 60.9,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D2"
+ },
+ "p2.d2.sim_q95": {
+  "value": 102.6,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D2"
+ },
+ "p2.d2.start_utc": {
+  "value": "20:34",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d2-run/runs/20261221-203415-f5e513/manifest.json started_at"
+ },
+ "p2.d2.tail": {
+  "value": 3.57729,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/perf/data/run_summary.csv row run=D2 tail_usd"
+ },
+ "p2.d2.tail_share_pct": {
+  "value": 24.9966,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d2.tasks": {
+  "value": 400,
+  "unit": "tasks",
+  "basis": "assumed",
+  "source": "fleet_spec.json tasks (20261221-203415-f5e513)"
+ },
+ "p2.d2.timeout_h": {
+  "value": 4,
+  "unit": "h",
+  "basis": "assumed",
+  "source": "ledger/progress.md:217"
+ },
+ "p2.d2.tries_over_EW": {
+  "value": 0.982789,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2 tries_over_EW"
+ },
+ "p2.d2.usd40_machine": {
+  "value": 0.0839225,
+  "unit": "$ per 2^40",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D2 x 1.0995"
+ },
+ "p2.d3.D": {
+  "value": 52,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "worktrees/d2-run/runs/20261221-203500-3967d2/fleet_spec.json"
+ },
+ "p2.d3.accounted": {
+  "value": 2.54822,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D3 accounted_usd (= manifest spent_usd)"
+ },
+ "p2.d3.asked": {
+  "value": 16,
+  "unit": "machines",
+  "basis": "assumed",
+  "source": "fleet_spec.json machines / max_machines (20261221-203500-3967d2)"
+ },
+ "p2.d3.bids": {
+  "value": 14,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.budget": {
+  "value": 5.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "worktrees/d2-run/runs/20261221-203500-3967d2/fleet_spec.json budget_usd"
+ },
+ "p2.d3.cut_short": {
+  "value": 8,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.cut_short_usd": {
+  "value": 0.895,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.dead_launch": {
+  "value": 0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.dead_usd": {
+  "value": 0.0,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.end_utc": {
+  "value": "20:47",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d2-run/runs/20261221-203500-3967d2/manifest.json ended_at"
+ },
+ "p2.d3.est_share_pct": {
+  "value": 100.0,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv row run=D3 tries_estimated_share (x 100)"
+ },
+ "p2.d3.goal_min": {
+  "value": 11.1889,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D3 goal_clock_min"
+ },
+ "p2.d3.log2_tries_searched": {
+  "value": 42.6734,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D3 log2(tries_searched_mid)"
+ },
+ "p2.d3.loop_min": {
+  "value": 12.7631,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D3 loop_clock_min"
+ },
+ "p2.d3.model_cdf": {
+  "value": 0.0761408,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D3 pow_cdf_at_W"
+ },
+ "p2.d3.never_ready": {
+  "value": 8,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.peak": {
+  "value": 17,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json rented_at/ended_at (20261221-203500-3967d2)"
+ },
+ "p2.d3.preempted": {
+  "value": 6,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.refused": {
+  "value": 7,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.rent_decisions": {
+  "value": 28,
+  "unit": "decisions",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-203500-3967d2"
+ },
+ "p2.d3.rented": {
+  "value": 21,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines (20261221-203500-3967d2)"
+ },
+ "p2.d3.start_utc": {
+  "value": "20:35",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d2-run/runs/20261221-203500-3967d2/manifest.json started_at"
+ },
+ "p2.d3.tail_share_pct": {
+  "value": 49.9855,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D3 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d3.tasks": {
+  "value": 100,
+  "unit": "tasks",
+  "basis": "assumed",
+  "source": "fleet_spec.json tasks (20261221-203500-3967d2)"
+ },
+ "p2.d3.tries_over_EW": {
+  "value": 0.784318,
+  "unit": "x E[W]",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv row run=D3 tries_over_EW"
+ },
+ "p2.d4.D": {
+  "value": 56,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "worktrees/d4-run/runs/20261221-231839-20e3bf/fleet_spec.json"
+ },
+ "p2.d4.EW_fleet_min": {
+  "value": 106,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:204"
+ },
+ "p2.d4.accounted": {
+  "value": 22.736,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4 accounted_usd (= manifest spent_usd)"
+ },
+ "p2.d4.asked": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "assumed",
+  "source": "fleet_spec.json machines / max_machines (20261221-231839-20e3bf)"
+ },
+ "p2.d4.budget": {
+  "value": 35.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "worktrees/d4-run/runs/20261221-231839-20e3bf/fleet_spec.json budget_usd"
+ },
+ "p2.d4.dead_launch": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-231839-20e3bf"
+ },
+ "p2.d4.dead_usd": {
+  "value": 0.206,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-231839-20e3bf"
+ },
+ "p2.d4.eff_over_need": {
+  "value": 1.559,
+  "unit": "x mean need",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D4"
+ },
+ "p2.d4.end_utc": {
+  "value": "01:52",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d4-run/runs/20261221-231839-20e3bf/manifest.json ended_at"
+ },
+ "p2.d4.est_share_pct": {
+  "value": 17.4424,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv row run=D4 tries_estimated_share (x 100)"
+ },
+ "p2.d4.goal_min": {
+  "value": 150.705,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D4 goal_clock_min"
+ },
+ "p2.d4.last_group_exp_min": {
+  "value": 12.2,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv row E10-D4"
+ },
+ "p2.d4.last_group_obs_min": {
+  "value": 33.9,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv row E10-D4"
+ },
+ "p2.d4.last_group_p": {
+  "value": 0.0623,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv row E10-D4"
+ },
+ "p2.d4.last_group_s": {
+  "value": 2034,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:81"
+ },
+ "p2.d4.log2_rate_after_ramp": {
+  "value": 34.3169,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:57"
+ },
+ "p2.d4.log2_rate_last30": {
+  "value": 34.9461,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:57"
+ },
+ "p2.d4.log2_tries_searched": {
+  "value": 47.7028,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4 log2(tries_searched_mid)"
+ },
+ "p2.d4.loop_min": {
+  "value": 153.296,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D4 loop_clock_min"
+ },
+ "p2.d4.machine": {
+  "value": 16.4223,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4 machine_usd"
+ },
+ "p2.d4.machine_h": {
+  "value": 121.323,
+  "unit": "h",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4"
+ },
+ "p2.d4.min_to_1022": {
+  "value": 109.6,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:242"
+ },
+ "p2.d4.model_cdf": {
+  "value": 0.990995,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4 pow_cdf_at_W"
+ },
+ "p2.d4.never_ready": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261221-231839-20e3bf"
+ },
+ "p2.d4.opening_3090": {
+  "value": 24,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/progress.md:227"
+ },
+ "p2.d4.opening_3090_max": {
+  "value": 34,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:203"
+ },
+ "p2.d4.optimiser_pred_hi": {
+  "value": 2.6,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:206"
+ },
+ "p2.d4.optimiser_pred_lo": {
+  "value": 1.8,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:206"
+ },
+ "p2.d4.optimiser_swapped": {
+  "value": 14,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:205"
+ },
+ "p2.d4.peak": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json rented_at/ended_at (20261221-231839-20e3bf)"
+ },
+ "p2.d4.refused": {
+  "value": 3,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-231839-20e3bf"
+ },
+ "p2.d4.rent_decisions": {
+  "value": 86,
+  "unit": "decisions",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261221-231839-20e3bf"
+ },
+ "p2.d4.rented": {
+  "value": 83,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines (20261221-231839-20e3bf)"
+ },
+ "p2.d4.rented_5090": {
+  "value": 18,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json gpu_name (20261221-231839-20e3bf)"
+ },
+ "p2.d4.salad_tail_share_pct": {
+  "value": 27.7696,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-231839-20e3bf / accounted (x 100)"
+ },
+ "p2.d4.share_3090_search_pct": {
+  "value": 51.0,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:200 (x 100)"
+ },
+ "p2.d4.sim_min": {
+  "value": 107.5,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D4"
+ },
+ "p2.d4.sim_pct": {
+  "value": 98.84,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D4"
+ },
+ "p2.d4.sim_q05": {
+  "value": 87.6,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D4"
+ },
+ "p2.d4.sim_q95": {
+  "value": 135.5,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D4"
+ },
+ "p2.d4.spend_over_budget_pct": {
+  "value": 64.96,
+  "unit": "%",
+  "basis": "derived",
+  "source": "accounted / budget (x 100)"
+ },
+ "p2.d4.start_utc": {
+  "value": "23:18",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d4-run/runs/20261221-231839-20e3bf/manifest.json started_at"
+ },
+ "p2.d4.tail_salad": {
+  "value": 6.3137,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-231839-20e3bf"
+ },
+ "p2.d4.tail_share_pct": {
+  "value": 27.7695,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d4.task_min_3090": {
+  "value": 55,
+  "unit": "min",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:207"
+ },
+ "p2.d4.tasks": {
+  "value": 280,
+  "unit": "tasks",
+  "basis": "assumed",
+  "source": "fleet_spec.json tasks (20261221-231839-20e3bf)"
+ },
+ "p2.d4.tries_over_EW": {
+  "value": 1.60087,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4 tries_over_EW"
+ },
+ "p2.d4.usd40_machine": {
+  "value": 0.0788249,
+  "unit": "$ per 2^40",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D4 x 1.0995"
+ },
+ "p2.d4.window_hi": {
+  "value": 60,
+  "unit": "min",
+  "basis": "assumed",
+  "source": "facts/perf/findings.md:57"
+ },
+ "p2.d4.window_last": {
+  "value": 30,
+  "unit": "min",
+  "basis": "assumed",
+  "source": "facts/perf/findings.md:57"
+ },
+ "p2.d4.window_lo": {
+  "value": 10,
+  "unit": "min",
+  "basis": "assumed",
+  "source": "facts/perf/findings.md:57"
+ },
+ "p2.d4d5.luckfree_pct": {
+  "value": 13,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:204"
+ },
+ "p2.d5.3090_rented": {
+  "value": 31,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:253"
+ },
+ "p2.d5.3090_self_ended": {
+  "value": 20,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:253"
+ },
+ "p2.d5.D": {
+  "value": 56,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "worktrees/d5-run/runs/20261222-015309-78a1a8/fleet_spec.json"
+ },
+ "p2.d5.EW_fleet_min": {
+  "value": 94,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:204"
+ },
+ "p2.d5.accounted": {
+  "value": 19.5768,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 accounted_usd (= manifest spent_usd)"
+ },
+ "p2.d5.budget": {
+  "value": 30.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "worktrees/d5-run/runs/20261222-015309-78a1a8/fleet_spec.json budget_usd"
+ },
+ "p2.d5.dead_launch": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261222-015309-78a1a8"
+ },
+ "p2.d5.dead_usd": {
+  "value": 0.192,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261222-015309-78a1a8"
+ },
+ "p2.d5.eff_over_need": {
+  "value": 1.53,
+  "unit": "x mean need",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D5"
+ },
+ "p2.d5.end_utc": {
+  "value": "04:24",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d5-run/runs/20261222-015309-78a1a8/manifest.json ended_at"
+ },
+ "p2.d5.est_share_pct": {
+  "value": 20.5204,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/perf/data/run_summary.csv row run=D5 tries_estimated_share (x 100)"
+ },
+ "p2.d5.gap_expected_hits": {
+  "value": 8.43,
+  "unit": "expected hits",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:40"
+ },
+ "p2.d5.gap_hits_live": {
+  "value": 7.0,
+  "unit": "expected hits",
+  "basis": "estimated",
+  "source": "ledger/progress.md:246"
+ },
+ "p2.d5.gap_min": {
+  "value": 50,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:15"
+ },
+ "p2.d5.gap_p": {
+  "value": 0.00022,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:40"
+ },
+ "p2.d5.gap_p_family": {
+  "value": 0.01,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:42"
+ },
+ "p2.d5.goal_min": {
+  "value": 148.272,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D5 goal_clock_min"
+ },
+ "p2.d5.last_two_min": {
+  "value": 75,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:249"
+ },
+ "p2.d5.log2_rate_after_ramp": {
+  "value": 34.6469,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:57"
+ },
+ "p2.d5.log2_tries_searched": {
+  "value": 47.7826,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 log2(tries_searched_mid)"
+ },
+ "p2.d5.loop_min": {
+  "value": 151.182,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/data/run_summary.csv row run=D5 loop_clock_min"
+ },
+ "p2.d5.machine": {
+  "value": 14.4928,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 machine_usd"
+ },
+ "p2.d5.min_to_1022": {
+  "value": 72.8,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:159"
+ },
+ "p2.d5.model_cdf": {
+  "value": 0.995093,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 pow_cdf_at_W"
+ },
+ "p2.d5.msgs_per_solution": {
+  "value": 1.01,
+  "unit": "messages",
+  "basis": "measured",
+  "source": "facts/build/scripts/live_metrics.out row label=D5 D56"
+ },
+ "p2.d5.never_ready": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/scripts/never_ready_cost.out row run_id=20261222-015309-78a1a8"
+ },
+ "p2.d5.peak": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json rented_at/ended_at (20261222-015309-78a1a8)"
+ },
+ "p2.d5.refused": {
+  "value": 5,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261222-015309-78a1a8"
+ },
+ "p2.d5.rent_decisions": {
+  "value": 83,
+  "unit": "decisions",
+  "basis": "measured",
+  "source": "facts/build/scripts/rent_counts.out row run_id=20261222-015309-78a1a8"
+ },
+ "p2.d5.rented": {
+  "value": 78,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json machines (20261222-015309-78a1a8)"
+ },
+ "p2.d5.rented_3090": {
+  "value": 31,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json gpu_name (20261222-015309-78a1a8)"
+ },
+ "p2.d5.rented_5080": {
+  "value": 47,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "fleet_state.json gpu_name (20261222-015309-78a1a8)"
+ },
+ "p2.d5.report_faster_pct": {
+  "value": 33,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:248"
+ },
+ "p2.d5.salad_tail_share_pct": {
+  "value": 25.9695,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261222-015309-78a1a8 / accounted (x 100)"
+ },
+ "p2.d5.sim_min": {
+  "value": 101.4,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D5"
+ },
+ "p2.d5.sim_pct": {
+  "value": 98.61,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D5"
+ },
+ "p2.d5.sim_q05": {
+  "value": 80.0,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D5"
+ },
+ "p2.d5.sim_q95": {
+  "value": 132.9,
+  "unit": "min",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=D5"
+ },
+ "p2.d5.start_utc": {
+  "value": "01:53",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/d5-run/runs/20261222-015309-78a1a8/manifest.json started_at"
+ },
+ "p2.d5.swapped": {
+  "value": 3,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:232"
+ },
+ "p2.d5.tail_salad": {
+  "value": 5.084,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261222-015309-78a1a8"
+ },
+ "p2.d5.tail_share_pct": {
+  "value": 25.9695,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d5.tasks": {
+  "value": 280,
+  "unit": "tasks",
+  "basis": "assumed",
+  "source": "fleet_spec.json tasks (20261222-015309-78a1a8)"
+ },
+ "p2.d5.tries_over_EW": {
+  "value": 1.69188,
+  "unit": "x E[W]",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 tries_over_EW"
+ },
+ "p2.d5.usd40_accounted": {
+  "value": 0.0889117,
+  "unit": "$ per 2^40",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 x 1.0995"
+ },
+ "p2.d5.usd40_machine": {
+  "value": 0.0658217,
+  "unit": "$ per 2^40",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D5 x 1.0995"
+ },
+ "p2.d64.cap_tail_x": {
+  "value": 1.25,
+  "unit": "x",
+  "basis": "projected",
+  "source": "facts/perf/findings.md:257"
+ },
+ "p2.d64.followup_hi": {
+  "value": 91,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/SYNTHESIS.md:39"
+ },
+ "p2.d64.followup_lo": {
+  "value": 43,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/SYNTHESIS.md:39"
+ },
+ "p2.d64.intask_3090_check": {
+  "value": 1645,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/findings.md:257"
+ },
+ "p2.d64.intask_5080_check": {
+  "value": 2077,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/findings.md:257"
+ },
+ "p2.d64.life_3090_h": {
+  "value": 3.5,
+  "unit": "h",
+  "basis": "estimated",
+  "source": "facts/perf/findings.md:244"
+ },
+ "p2.d64.life_5080_h": {
+  "value": 17,
+  "unit": "h",
+  "basis": "estimated",
+  "source": "facts/perf/findings.md:244"
+ },
+ "p2.d64.life_runs_h": {
+  "value": 2.5,
+  "unit": "h",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:244"
+ },
+ "p2.d64.live_pass_m_hi": {
+  "value": 83,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/findings.md:317"
+ },
+ "p2.d64.live_pass_m_lo": {
+  "value": 40,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/build/findings.md:317"
+ },
+ "p2.d64.live_pass_machines": {
+  "value": 40,
+  "unit": "machines",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:68"
+ },
+ "p2.d64.live_pass_med_hi": {
+  "value": 1.5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/findings.md:317"
+ },
+ "p2.d64.live_pass_med_lo": {
+  "value": 1.2,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/build/findings.md:317"
+ },
+ "p2.d64.live_pass_poll_s": {
+  "value": 2,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/SYNTHESIS.md:68"
+ },
+ "p2.d64.mix.days": {
+  "value": 2.525,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.days_p05": {
+  "value": 1.927,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.days_p95": {
+  "value": 3.394,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.slots": {
+  "value": 250,
+  "unit": "machines",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.tail0": {
+  "value": 0.06265,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.tail1": {
+  "value": 0.065508,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.tail2": {
+  "value": 0.068365,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.usd": {
+  "value": 2182.46,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix.usd_p99": {
+  "value": 3459.61,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv option=Salad mix 50 x 3090 + 200 x 5080 (needs a quota raise)"
+ },
+ "p2.d64.mix_3090": {
+  "value": 50,
+  "unit": "machines",
+  "basis": "assumed",
+  "source": "facts/perf/data/d64_mix.csv"
+ },
+ "p2.d64.mix_5080": {
+  "value": 200,
+  "unit": "machines",
+  "basis": "assumed",
+  "source": "facts/perf/data/d64_mix.csv"
+ },
+ "p2.d64.mix_log2_rate": {
+  "value": 37.2892,
+  "unit": "log2 tries/s",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_mix.csv agg_rate_G"
+ },
+ "p2.d64.quota_left_hi": {
+  "value": 50,
+  "unit": "replicas",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:386"
+ },
+ "p2.d64.quota_left_lo": {
+  "value": 45,
+  "unit": "replicas",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:386"
+ },
+ "p2.d64.raw_hit_runs_hi": {
+  "value": 4,
+  "unit": "runs",
+  "basis": "projected",
+  "source": "facts/SYNTHESIS.md:39"
+ },
+ "p2.d64.raw_hit_runs_lo": {
+  "value": 3,
+  "unit": "runs",
+  "basis": "projected",
+  "source": "facts/SYNTHESIS.md:39"
+ },
+ "p2.d64.s3090.days": {
+  "value": 16.62,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.days_p05": {
+  "value": 12.69,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.days_p95": {
+  "value": 22.34,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.days_x144": {
+  "value": 23.9318,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv row option=Salad RTX 3090, shoup+pipe_csb_fence (D5), tail_multiplier=1 x 1.44"
+ },
+ "p2.d64.s3090.intask": {
+  "value": 0.04938,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.slots": {
+  "value": 48,
+  "unit": "machines",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.tail0": {
+  "value": 0.051477,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.tail1": {
+  "value": 0.058992,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.tail2": {
+  "value": 0.066507,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.usd": {
+  "value": 1965.39,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.usd_hi": {
+  "value": 2090.46,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.usd_lo": {
+  "value": 1879.59,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.usd_p99": {
+  "value": 3115.52,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5)"
+ },
+ "p2.d64.s3090.usd_x144": {
+  "value": 2830.16,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 3090, shoup+pipe_csb_fence (D5) x 1.44"
+ },
+ "p2.d64.s5080.days": {
+  "value": 12.5,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.days_p05": {
+  "value": 9.539,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.days_p95": {
+  "value": 16.8,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.intask": {
+  "value": 0.062367,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.tail0": {
+  "value": 0.06475,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.tail1": {
+  "value": 0.066732,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.tail2": {
+  "value": 0.068715,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.usd": {
+  "value": 2223.26,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.usd_hi": {
+  "value": 2299.98,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.usd_lo": {
+  "value": 2149.29,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5080.usd_p99": {
+  "value": 3524.3,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.d64.s5090.days": {
+  "value": 7.94,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.days_p05": {
+  "value": 6.061,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.days_p95": {
+  "value": 10.67,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.intask": {
+  "value": 0.063516,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.tail0": {
+  "value": 0.068387,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.tail1": {
+  "value": 0.076064,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.tail2": {
+  "value": 0.083741,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.usd": {
+  "value": 2534.15,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.usd_hi": {
+  "value": 2970.66,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.usd_lo": {
+  "value": 2280.03,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.s5090.usd_p99": {
+  "value": 4017.11,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Salad RTX 5090, shoup+plain (D4)"
+ },
+ "p2.d64.v5080.days": {
+  "value": 13.5,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.days_p05": {
+  "value": 10.31,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.days_p95": {
+  "value": 18.15,
+  "unit": "days",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.intask": {
+  "value": 0.096293,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.tail0": {
+  "value": 0.10356,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.tail1": {
+  "value": 0.10788,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.tail2": {
+  "value": 0.11221,
+  "unit": "$ per 2^40",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.usd": {
+  "value": 3594.3,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.usd_hi": {
+  "value": 4073.47,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.usd_lo": {
+  "value": 3409.17,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64.v5080.usd_p99": {
+  "value": 5697.66,
+  "unit": "$",
+  "basis": "projected",
+  "source": "facts/perf/data/d64_estimate.csv option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.d64r.3090.card_h": {
+  "value": 18500,
+  "unit": "card-hours",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:279"
+ },
+ "p2.d64r.3090.usd": {
+  "value": 1670,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:279"
+ },
+ "p2.d64r.5080.card_h": {
+  "value": 14000,
+  "unit": "card-hours",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:280"
+ },
+ "p2.d64r.5080.usd": {
+  "value": 2110,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:280"
+ },
+ "p2.d64r.5090.card_h": {
+  "value": 8600,
+  "unit": "card-hours",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:281"
+ },
+ "p2.d64r.5090.usd": {
+  "value": 2160,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:281"
+ },
+ "p2.d64r.cap": {
+  "value": 3500,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:290"
+ },
+ "p2.d64r.d56_ratio": {
+  "value": 256,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:266"
+ },
+ "p2.d64r.quota": {
+  "value": 50,
+  "unit": "machines",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/phase2-report.md:287"
+ },
+ "p2.d64r.v5080.card_h": {
+  "value": 14500,
+  "unit": "card-hours",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:282"
+ },
+ "p2.d64r.v5080.usd": {
+  "value": 3050,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:282"
+ },
+ "p2.d64r.vast_bids_log2": {
+  "value": 34.4209,
+  "unit": "log2 tries/s",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:292"
+ },
+ "p2.d64r.vast_bids_offers": {
+  "value": 32,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:292"
+ },
+ "p2.d64r.vast_bids_x": {
+  "value": 1.4,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:292"
+ },
+ "p2.desk.dc_worse_hi": {
+  "value": 10,
+  "unit": "x",
+  "basis": "estimated",
+  "source": "research/20-live-tasks/phase2-report.md:41"
+ },
+ "p2.desk.dc_worse_lo": {
+  "value": 2,
+  "unit": "x",
+  "basis": "estimated",
+  "source": "research/20-live-tasks/phase2-report.md:41"
+ },
+ "p2.desk.imad_per_clk": {
+  "value": 64,
+  "unit": "results per clock per SM",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/hardware-research.md:33"
+ },
+ "p2.desk_err.3080": {
+  "value": -10,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.3090_hi": {
+  "value": 1,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.3090_lo": {
+  "value": -2,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.4070ti": {
+  "value": -1,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.4070tisuper": {
+  "value": -16,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.4090": {
+  "value": 1,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.5060ti": {
+  "value": -10,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.5070ti": {
+  "value": -47,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.5090_salad": {
+  "value": -22,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.5090_vast": {
+  "value": 8,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:224"
+ },
+ "p2.desk_err.band": {
+  "value": 15,
+  "unit": "%",
+  "basis": "derived",
+  "source": "research/20-live-tasks/hardware-probes.md:226"
+ },
+ "p2.detect.d2_5080": {
+  "value": 1.0338,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D2-5080"
+ },
+ "p2.detect.d2_5080_exp": {
+  "value": 919.9,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:65"
+ },
+ "p2.detect.d2_5080_hi": {
+  "value": 1.1016,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D2-5080"
+ },
+ "p2.detect.d2_5080_lo": {
+  "value": 0.9691,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D2-5080"
+ },
+ "p2.detect.d2_5080_n": {
+  "value": 951,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv row H2-D2-5080"
+ },
+ "p2.detect.d4_3090": {
+  "value": 0.9683,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D4-3090"
+ },
+ "p2.detect.d4_3090_exp": {
+  "value": 456.5,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:66"
+ },
+ "p2.detect.d4_3090_hi": {
+  "value": 1.0629,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D4-3090"
+ },
+ "p2.detect.d4_3090_lo": {
+  "value": 0.8801,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D4-3090"
+ },
+ "p2.detect.d4_3090_n": {
+  "value": 442,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv row H2-D4-3090"
+ },
+ "p2.detect.d4_5080": {
+  "value": 0.994,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:67"
+ },
+ "p2.detect.d4_5080_exp": {
+  "value": 347.2,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:67"
+ },
+ "p2.detect.d4_5080_hi": {
+  "value": 1.104,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:67"
+ },
+ "p2.detect.d4_5080_lo": {
+  "value": 0.892,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:67"
+ },
+ "p2.detect.d4_5080_n": {
+  "value": 345,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:67"
+ },
+ "p2.detect.d4_5090": {
+  "value": 0.973,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:68"
+ },
+ "p2.detect.d4_5090_exp": {
+  "value": 135.6,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:68"
+ },
+ "p2.detect.d4_5090_hi": {
+  "value": 1.154,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:68"
+ },
+ "p2.detect.d4_5090_lo": {
+  "value": 0.814,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:68"
+ },
+ "p2.detect.d4_5090_n": {
+  "value": 132,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:68"
+ },
+ "p2.detect.d5_3090": {
+  "value": 0.9813,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D5-3090"
+ },
+ "p2.detect.d5_3090_exp": {
+  "value": 468.8,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:69"
+ },
+ "p2.detect.d5_3090_hi": {
+  "value": 1.0752,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D5-3090"
+ },
+ "p2.detect.d5_3090_lo": {
+  "value": 0.8937,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D5-3090"
+ },
+ "p2.detect.d5_3090_n": {
+  "value": 460,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv row H2-D5-3090"
+ },
+ "p2.detect.d5_5080": {
+  "value": 0.9239,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D5-5080"
+ },
+ "p2.detect.d5_5080_exp": {
+  "value": 443.8,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "facts/stats/findings.md:70"
+ },
+ "p2.detect.d5_5080_hi": {
+  "value": 1.0178,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D5-5080"
+ },
+ "p2.detect.d5_5080_lo": {
+  "value": 0.8367,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H2-D5-5080"
+ },
+ "p2.detect.d5_5080_n": {
+  "value": 410,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv row H2-D5-5080"
+ },
+ "p2.detect.miss_bound": {
+  "value": 5,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:46"
+ },
+ "p2.detect.pooled": {
+  "value": 0.9798,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H1"
+ },
+ "p2.detect.pooled_exp": {
+  "value": 3842,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:45"
+ },
+ "p2.detect.pooled_hi": {
+  "value": 1.0117,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H1"
+ },
+ "p2.detect.pooled_lo": {
+  "value": 0.9488,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row H1"
+ },
+ "p2.detect.pooled_obs": {
+  "value": 3765,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "facts/SYNTHESIS.md:45"
+ },
+ "p2.endphase.hi": {
+  "value": 0.977,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv row E1-D56_all"
+ },
+ "p2.endphase.lo": {
+  "value": 0.74,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv row E1-D56_all"
+ },
+ "p2.endphase.open": {
+  "value": 50,
+  "unit": "groups",
+  "basis": "assumed",
+  "source": "facts/stats/claims.csv row E1-D56_all"
+ },
+ "p2.endphase.p": {
+  "value": 0.01,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/stats/findings.md:102"
+ },
+ "p2.endphase.ratio": {
+  "value": 0.854,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv row E1-D56_all"
+ },
+ "p2.endphase.ratio_delivered": {
+  "value": 0.855,
+  "unit": "ratio",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:34"
+ },
+ "p2.excess_factor": {
+  "value": 1.44,
+  "unit": "x",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:16"
+ },
+ "p2.hours_unattended": {
+  "value": 12,
+  "unit": "h",
+  "basis": "assumed",
+  "source": "ledger/progress.md:185"
+ },
+ "p2.http.bad_request": {
+  "value": 400,
+  "unit": "HTTP status",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:222"
+ },
+ "p2.http.created": {
+  "value": 201,
+  "unit": "HTTP status",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:50"
+ },
+ "p2.http.gone": {
+  "value": 410,
+  "unit": "HTTP status",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:222"
+ },
+ "p2.hw.5090_gap": {
+  "value": 28,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:267"
+ },
+ "p2.hw.5090_salad_mhz": {
+  "value": 2017,
+  "unit": "MHz",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:226"
+ },
+ "p2.hw.5090_self_ended": {
+  "value": 4,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:106"
+ },
+ "p2.hw.5090_vast_mhz": {
+  "value": 2542,
+  "unit": "MHz",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:226"
+ },
+ "p2.hw.pairs": {
+  "value": 11,
+  "unit": "card x vendor pairs",
+  "basis": "measured",
+  "source": "data/p2.json p2_probe_price rows"
+ },
+ "p2.k.eo_mads": {
+  "value": 8128,
+  "unit": "wide multiply-adds",
+  "basis": "derived",
+  "source": "ledger/kernel-report.md:185"
+ },
+ "p2.k.hang_usd": {
+  "value": 0.23,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/findings.md:164"
+ },
+ "p2.k.lookup_share_hi": {
+  "value": 2,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/kernel-report.md:176"
+ },
+ "p2.k.mul_share": {
+  "value": 87,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/kernel-report.md:175"
+ },
+ "p2.k.phase1_estimate": {
+  "value": 0,
+  "unit": "%",
+  "basis": "projected",
+  "source": "research/20-live-tasks/probe-analysis.md:75"
+ },
+ "p2.k.plan_saving": {
+  "value": 25,
+  "unit": "%",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:42"
+ },
+ "p2.k.sha_share": {
+  "value": 13,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/kernel-report.md:175"
+ },
+ "p2.k.shoup_mads": {
+  "value": 6240,
+  "unit": "wide multiply-adds",
+  "basis": "derived",
+  "source": "ledger/kernel-report.md:185"
+ },
+ "p2.k.shoup_mads_cut_pct": {
+  "value": 23.2283,
+  "unit": "%",
+  "basis": "derived",
+  "source": "1 - 6,240/8,128 (ledger/kernel-report.md:185) (x 100)"
+ },
+ "p2.k.shoup_spill_5080_log2": {
+  "value": 25.4551,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:63"
+ },
+ "p2.k.vote_rare": {
+  "value": 25,
+  "unit": "log2 (1 in 2^25)",
+  "basis": "derived",
+  "source": "ledger/kernel-report.md:185"
+ },
+ "p2.kg.any_pair_hi_log2": {
+  "value": 28.8385,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:122"
+ },
+ "p2.kg.any_pair_lo_log2": {
+  "value": 28.7771,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:122"
+ },
+ "p2.kg.auto_3090": {
+  "value": 48.267,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe_csb_fence vs eo+plain (3090 old->new auto), card=RTX 3090 gain_pct_median"
+ },
+ "p2.kg.auto_3090_ratio": {
+  "value": 1.48267,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe_csb_fence vs eo+plain (3090 old->new auto), card=RTX 3090"
+ },
+ "p2.kg.bitmap_guess_mb": {
+  "value": 16,
+  "unit": "MB",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/phase2-report.md:104"
+ },
+ "p2.kg.bitmap_mb": {
+  "value": 32,
+  "unit": "MB",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:104"
+ },
+ "p2.kg.box_cv": {
+  "value": 2.7,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:124"
+ },
+ "p2.kg.box_cv_4090": {
+  "value": 6,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:124"
+ },
+ "p2.kg.box_cv_5090": {
+  "value": 15,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:124"
+ },
+ "p2.kg.check1_D": {
+  "value": 16,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "facts/stats/findings.md:180"
+ },
+ "p2.kg.check1_keys": {
+  "value": 128,
+  "unit": "keys",
+  "basis": "assumed",
+  "source": "facts/SYNTHESIS.md:75"
+ },
+ "p2.kg.check1_sm_limit": {
+  "value": 96,
+  "unit": "SMs",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:29"
+ },
+ "p2.kg.csb_cost_4090": {
+  "value": 25,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:123"
+ },
+ "p2.kg.drift_box": {
+  "value": 17,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:125"
+ },
+ "p2.kg.eo_mont32_3090": {
+  "value": 42.804,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 3090 gain_pct_median"
+ },
+ "p2.kg.eo_mont32_3090_boxes": {
+  "value": 6,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 3090"
+ },
+ "p2.kg.eo_mont32_3090_hi": {
+  "value": 44.495,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 3090 ratio_max"
+ },
+ "p2.kg.eo_mont32_3090_lo": {
+  "value": 42.446,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 3090 ratio_min"
+ },
+ "p2.kg.eo_mont32_4080": {
+  "value": 42.289,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 4080 gain_pct_median"
+ },
+ "p2.kg.eo_mont32_4080_hi": {
+  "value": 43.006,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 4080 ratio_max"
+ },
+ "p2.kg.eo_mont32_4080_lo": {
+  "value": 42.28,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 4080 ratio_min"
+ },
+ "p2.kg.eo_mont32_4090": {
+  "value": 43.023,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 4090 gain_pct_median"
+ },
+ "p2.kg.eo_mont32_4090_hi": {
+  "value": 43.229,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 4090 ratio_max"
+ },
+ "p2.kg.eo_mont32_4090_lo": {
+  "value": 42.501,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 4090 ratio_min"
+ },
+ "p2.kg.eo_mont32_5080": {
+  "value": 30.131,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 5080 gain_pct_median"
+ },
+ "p2.kg.eo_mont32_5080_hi": {
+  "value": 30.45,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 5080 ratio_max"
+ },
+ "p2.kg.eo_mont32_5080_lo": {
+  "value": 27.028,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 5080 ratio_min"
+ },
+ "p2.kg.eo_mont32_5090": {
+  "value": 30.092,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 5090 gain_pct_median"
+ },
+ "p2.kg.eo_mont32_5090_hi": {
+  "value": 30.45,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 5090 ratio_max"
+ },
+ "p2.kg.eo_mont32_5090_lo": {
+  "value": 25.528,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=eo vs mont32, card=RTX 5090 ratio_min"
+ },
+ "p2.kg.extra_instr": {
+  "value": 1150,
+  "unit": "instructions",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:111"
+ },
+ "p2.kg.fence_index_kb": {
+  "value": 256,
+  "unit": "KB",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:113"
+ },
+ "p2.kg.fence_loads": {
+  "value": 7,
+  "unit": "loads",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:113"
+ },
+ "p2.kg.fence_stretch_bytes": {
+  "value": 512,
+  "unit": "bytes",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:113"
+ },
+ "p2.kg.gain_new_3090": {
+  "value": 48,
+  "unit": "%",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:117"
+ },
+ "p2.kg.gpu_cpu_comparisons": {
+  "value": 309,
+  "unit": "comparisons",
+  "basis": "measured",
+  "source": "facts/stats/claims.csv row C4"
+ },
+ "p2.kg.gpu_cpu_lookup": {
+  "value": 117,
+  "unit": "comparisons",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:180"
+ },
+ "p2.kg.gpu_cpu_models": {
+  "value": 10,
+  "unit": "card models",
+  "basis": "measured",
+  "source": "facts/SYNTHESIS.md:74"
+ },
+ "p2.kg.inTask_over_autotune_hi": {
+  "value": 0.9,
+  "unit": "x",
+  "basis": "measured",
+  "source": "handoff-2026-12-22/check-summary.txt:159"
+ },
+ "p2.kg.inTask_over_autotune_lo": {
+  "value": 0.77,
+  "unit": "x",
+  "basis": "measured",
+  "source": "handoff-2026-12-22/check-summary.txt:159"
+ },
+ "p2.kg.l2_3090_mb": {
+  "value": 6,
+  "unit": "MB",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:112"
+ },
+ "p2.kg.l2_4090_mb": {
+  "value": 72,
+  "unit": "MB",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:123"
+ },
+ "p2.kg.lookup_probes": {
+  "value": 8,
+  "unit": "probes",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:101"
+ },
+ "p2.kg.new_3090": {
+  "value": 0.585,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:117"
+ },
+ "p2.kg.nolookup_3090": {
+  "value": 0.584,
+  "unit": "G tries/s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:117"
+ },
+ "p2.kg.nolookup_shoup_3090": {
+  "value": 75.297,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+no_lookup vs shoup+plain (key-check cost), card=RTX 3090 gain_pct_median"
+ },
+ "p2.kg.nolookup_shoup_4090": {
+  "value": 13.046,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+no_lookup vs shoup+plain (key-check cost), card=RTX 4090 gain_pct_median"
+ },
+ "p2.kg.nolookup_shoup_4090_hi": {
+  "value": 13.467,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+no_lookup vs shoup+plain (key-check cost), card=RTX 4090 ratio_max"
+ },
+ "p2.kg.nolookup_shoup_4090_lo": {
+  "value": 12.625,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+no_lookup vs shoup+plain (key-check cost), card=RTX 4090 ratio_min"
+ },
+ "p2.kg.nolookup_shoup_5080": {
+  "value": 6.547,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+no_lookup vs shoup+plain (key-check cost), card=RTX 5080 gain_pct_median"
+ },
+ "p2.kg.pcf_3090": {
+  "value": 75.654,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe_csb_fence vs shoup+plain, card=RTX 3090 gain_pct_median"
+ },
+ "p2.kg.pcf_4090": {
+  "value": 16.217,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe_csb_fence vs shoup+plain, card=RTX 4090 gain_pct_median"
+ },
+ "p2.kg.pf_4090": {
+  "value": 16.559,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe_fence vs shoup+plain, card=RTX 4090 gain_pct_median"
+ },
+ "p2.kg.pipe_3090": {
+  "value": 36.967,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 3090 gain_pct_median"
+ },
+ "p2.kg.pipe_3090_hi": {
+  "value": 38.916,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 3090 ratio_max"
+ },
+ "p2.kg.pipe_3090_lo": {
+  "value": 33.247,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 3090 ratio_min"
+ },
+ "p2.kg.pipe_4090": {
+  "value": 9.146,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 4090 gain_pct_median"
+ },
+ "p2.kg.pipe_4090_hi": {
+  "value": 10.519,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 4090 ratio_max"
+ },
+ "p2.kg.pipe_4090_lo": {
+  "value": 7.772,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 4090 ratio_min"
+ },
+ "p2.kg.pipe_5080": {
+  "value": 4.414,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 5080 gain_pct_median"
+ },
+ "p2.kg.pipe_5080_ratio": {
+  "value": 1.04414,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup+pipe vs shoup+plain, card=RTX 5080"
+ },
+ "p2.kg.probe_above_hi": {
+  "value": 31,
+  "unit": "%",
+  "basis": "derived",
+  "source": "handoff-2026-12-22/check-summary.txt:32"
+ },
+ "p2.kg.probe_above_lo": {
+  "value": 11,
+  "unit": "%",
+  "basis": "derived",
+  "source": "handoff-2026-12-22/check-summary.txt:32"
+ },
+ "p2.kg.repeat_hi": {
+  "value": 0.9,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:123"
+ },
+ "p2.kg.repeat_lo": {
+  "value": 0.04,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:123"
+ },
+ "p2.kg.search_loads": {
+  "value": 22,
+  "unit": "loads",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:113"
+ },
+ "p2.kg.shoup_eo_3090": {
+  "value": -17.9282,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 3090 gain_pct_median"
+ },
+ "p2.kg.shoup_eo_3090_boxes": {
+  "value": 4,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 3090"
+ },
+ "p2.kg.shoup_eo_3090_hi": {
+  "value": -15.5914,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 3090 ratio_max"
+ },
+ "p2.kg.shoup_eo_3090_lo": {
+  "value": -20.9596,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 3090 ratio_min"
+ },
+ "p2.kg.shoup_eo_4080": {
+  "value": 22.716,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4080 gain_pct_median"
+ },
+ "p2.kg.shoup_eo_4080_boxes": {
+  "value": 1,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4080"
+ },
+ "p2.kg.shoup_eo_4080_hi": {
+  "value": 23.086,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4080 ratio_max"
+ },
+ "p2.kg.shoup_eo_4080_lo": {
+  "value": 22.346,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4080 ratio_min"
+ },
+ "p2.kg.shoup_eo_4090": {
+  "value": 22.516,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4090 gain_pct_median"
+ },
+ "p2.kg.shoup_eo_4090_boxes": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4090"
+ },
+ "p2.kg.shoup_eo_4090_hi": {
+  "value": 25.433,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4090 ratio_max"
+ },
+ "p2.kg.shoup_eo_4090_lo": {
+  "value": 21.771,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 4090 ratio_min"
+ },
+ "p2.kg.shoup_eo_5080": {
+  "value": 15.788,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 5080 gain_pct_median"
+ },
+ "p2.kg.shoup_eo_5080_boxes": {
+  "value": 2,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 5080"
+ },
+ "p2.kg.shoup_eo_5080_hi": {
+  "value": 15.808,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 5080 ratio_max"
+ },
+ "p2.kg.shoup_eo_5080_lo": {
+  "value": 15.256,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 5080 ratio_min"
+ },
+ "p2.kg.shoup_eo_5080_ratio": {
+  "value": 1.15788,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 5080"
+ },
+ "p2.kg.shoup_eo_5090": {
+  "value": 12.946,
+  "unit": "% gain",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 5090 gain_pct_median"
+ },
+ "p2.kg.shoup_eo_5090_boxes": {
+  "value": 1,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_gains.csv row comparison=shoup vs eo, card=RTX 5090"
+ },
+ "p2.kg.task_epoch_drift": {
+  "value": 0.2,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:145"
+ },
+ "p2.kg.tensor_hi": {
+  "value": 1.3,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:142"
+ },
+ "p2.kg.tensor_lo": {
+  "value": 0.8,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:142"
+ },
+ "p2.kg.tensor_width": {
+  "value": 16,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:139"
+ },
+ "p2.kg.tensor_work": {
+  "value": 1.6,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-report.md:140"
+ },
+ "p2.kr.3090_v2_log2": {
+  "value": 28.597,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 eo"
+ },
+ "p2.kr.3090_v4_log2": {
+  "value": 29.1237,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup + pipe_csb_fence"
+ },
+ "p2.kr.5080_v2_log2": {
+  "value": 29.3883,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 eo"
+ },
+ "p2.kr.5080_v4_log2": {
+  "value": 29.6586,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup + pipe"
+ },
+ "p2.law.K_million": {
+  "value": 4.19481,
+  "unit": "million keys",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row M1"
+ },
+ "p2.law.M_hi": {
+  "value": 5120,
+  "unit": "keys",
+  "basis": "assumed",
+  "source": "fleet_spec.json task overrides group_size=3072-5120"
+ },
+ "p2.law.M_lo": {
+  "value": 3072,
+  "unit": "keys",
+  "basis": "assumed",
+  "source": "fleet_spec.json task overrides group_size=3072-5120"
+ },
+ "p2.law.N": {
+  "value": 1024,
+  "unit": "groups",
+  "basis": "assumed",
+  "source": "fleet_spec.json task overrides groups=1024"
+ },
+ "p2.law.combined_p": {
+  "value": 0.00086,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/stats/claims.csv row L2"
+ },
+ "p2.law.cv_pct": {
+  "value": 18.4,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row M5 (x 100)"
+ },
+ "p2.law.log2_EW52": {
+  "value": 43.0239,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/stats/data/model_summary.csv E_tries_D52"
+ },
+ "p2.law.log2_EW56": {
+  "value": 47.0239,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row M3"
+ },
+ "p2.law.log2_EW64": {
+  "value": 55.024,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row M4"
+ },
+ "p2.law.log2_K": {
+  "value": 22.0002,
+  "unit": "log2 keys",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row M1"
+ },
+ "p2.lead3090.tail0": {
+  "value": 20.5,
+  "unit": "%",
+  "basis": "derived",
+  "source": "handoff-2026-12-22/check-summary.txt:72"
+ },
+ "p2.lead3090.tail1": {
+  "value": 12,
+  "unit": "%",
+  "basis": "derived",
+  "source": "handoff-2026-12-22/check-summary.txt:122"
+ },
+ "p2.lead3090.tail2": {
+  "value": 3,
+  "unit": "%",
+  "basis": "derived",
+  "source": "handoff-2026-12-22/check-summary.txt:122"
+ },
+ "p2.live.salad3090_new": {
+  "value": 1.69866,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 3090"
+ },
+ "p2.live.salad3090_new_hi": {
+  "value": 1.75128,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 3090"
+ },
+ "p2.live.salad3090_new_lo": {
+  "value": 1.5917,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 3090"
+ },
+ "p2.live.salad3090_new_log2_from": {
+  "value": 28.2878,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 3090"
+ },
+ "p2.live.salad3090_new_log2_to": {
+  "value": 29.0522,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 3090"
+ },
+ "p2.live.salad3090_new_n_from": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 3090"
+ },
+ "p2.live.salad3090_new_n_to": {
+  "value": 28,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 3090"
+ },
+ "p2.live.salad5080_pipe": {
+  "value": 1.04211,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 5080"
+ },
+ "p2.live.salad5080_pipe_hi": {
+  "value": 1.08721,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 5080"
+ },
+ "p2.live.salad5080_pipe_lo": {
+  "value": 1.00363,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 5080"
+ },
+ "p2.live.salad5080_pipe_log2_from": {
+  "value": 29.3928,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 5080"
+ },
+ "p2.live.salad5080_pipe_log2_to": {
+  "value": 29.4523,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 5080"
+ },
+ "p2.live.salad5080_pipe_n_from": {
+  "value": 24,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 5080"
+ },
+ "p2.live.salad5080_pipe_n_to": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row D4->D5 salad RTX 5080"
+ },
+ "p2.live.salad5080_same": {
+  "value": 0.994632,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D2->D4 salad RTX 5080"
+ },
+ "p2.live.salad5080_same_hi": {
+  "value": 1.038,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D2->D4 salad RTX 5080"
+ },
+ "p2.live.salad5080_same_lo": {
+  "value": 0.960913,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D2->D4 salad RTX 5080"
+ },
+ "p2.live.salad5080_same_log2_from": {
+  "value": 29.4006,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D2->D4 salad RTX 5080"
+ },
+ "p2.live.salad5080_same_log2_to": {
+  "value": 29.3928,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row D2->D4 salad RTX 5080"
+ },
+ "p2.live.salad5080_same_n_from": {
+  "value": 37,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row D2->D4 salad RTX 5080"
+ },
+ "p2.live.salad5080_same_n_to": {
+  "value": 24,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row D2->D4 salad RTX 5080"
+ },
+ "p2.live.salad5080_shoup": {
+  "value": 1.16484,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 salad RTX 5080"
+ },
+ "p2.live.salad5080_shoup_hi": {
+  "value": 1.26028,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 salad RTX 5080"
+ },
+ "p2.live.salad5080_shoup_lo": {
+  "value": 1.08148,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 salad RTX 5080"
+ },
+ "p2.live.salad5080_shoup_log2_from": {
+  "value": 29.1804,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 salad RTX 5080"
+ },
+ "p2.live.salad5080_shoup_log2_to": {
+  "value": 29.4006,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 salad RTX 5080"
+ },
+ "p2.live.salad5080_shoup_n_from": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 salad RTX 5080"
+ },
+ "p2.live.salad5080_shoup_n_to": {
+  "value": 37,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 salad RTX 5080"
+ },
+ "p2.live.vast5080_shoup": {
+  "value": 1.24533,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 vast RTX 5080"
+ },
+ "p2.live.vast5080_shoup_hi": {
+  "value": 1.28094,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 vast RTX 5080"
+ },
+ "p2.live.vast5080_shoup_lo": {
+  "value": 1.14247,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 vast RTX 5080"
+ },
+ "p2.live.vast5080_shoup_log2_from": {
+  "value": 29.0798,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 vast RTX 5080"
+ },
+ "p2.live.vast5080_shoup_log2_to": {
+  "value": 29.3963,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 vast RTX 5080"
+ },
+ "p2.live.vast5080_shoup_n_from": {
+  "value": 15,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 vast RTX 5080"
+ },
+ "p2.live.vast5080_shoup_n_to": {
+  "value": 11,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/live_rate_changes.csv row P1-D56->D2 vast RTX 5080"
+ },
+ "p2.log2_work_d1": {
+  "value": 39,
+  "unit": "log2 tries",
+  "basis": "assumed",
+  "source": "worktrees/d-run fleet_spec.json work=549755813888"
+ },
+ "p2.log2_work_task": {
+  "value": 40,
+  "unit": "log2 tries",
+  "basis": "assumed",
+  "source": "fleet_spec.json tasks overrides work=1099511627776 (D2, D3, D4, D5)"
+ },
+ "p2.lookup_cap": {
+  "value": 6,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "ledger/progress.md:227"
+ },
+ "p2.lost.cost_pct_hi": {
+  "value": 2.8,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:50"
+ },
+ "p2.lost.cost_pct_lo": {
+  "value": 0.1,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:50"
+ },
+ "p2.lost.d2": {
+  "value": 5,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d2_coarse": {
+  "value": 4,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/build/scripts/lost_hits.out D2 margin 30 s"
+ },
+ "p2.lost.d2_cost_hi_pct": {
+  "value": 2.15,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d2_cost_hi_s": {
+  "value": 100.6,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d2_cost_lo_pct": {
+  "value": 0.41,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d2_cost_lo_s": {
+  "value": 19.4,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d2_g588_rank": {
+  "value": 1023,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:163"
+ },
+ "p2.lost.d2_last_group": {
+  "value": 489,
+  "unit": "group",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d2_max_task": {
+  "value": 2,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d2_reruns": {
+  "value": 3,
+  "unit": "re-runs",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D2; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4": {
+  "value": 24,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4_coarse": {
+  "value": 23,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/build/scripts/lost_hits.out D4 margin 30 s"
+ },
+ "p2.lost.d4_cost_hi_pct": {
+  "value": 2.78,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4_cost_hi_s": {
+  "value": 251.0,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4_cost_lo_pct": {
+  "value": 1.1,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4_cost_lo_s": {
+  "value": 99.3,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4_g671_rank": {
+  "value": 1023,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:163"
+ },
+ "p2.lost.d4_g949_rank": {
+  "value": 1021,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:163"
+ },
+ "p2.lost.d4_last_group": {
+  "value": 587,
+  "unit": "group",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4_max_task": {
+  "value": 5,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d4_reruns": {
+  "value": 9,
+  "unit": "re-runs",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D4; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5": {
+  "value": 20,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5_coarse": {
+  "value": 20,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/build/scripts/lost_hits.out D5 margin 30 s"
+ },
+ "p2.lost.d5_cost_hi_pct": {
+  "value": 2.14,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5_cost_hi_s": {
+  "value": 190.3,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5_cost_lo_pct": {
+  "value": 1.1,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5_cost_lo_s": {
+  "value": 97.5,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5_last_group": {
+  "value": 703,
+  "unit": "group",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5_max_task": {
+  "value": 12,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.d5_redone_log2": {
+  "value": 42.7536,
+  "unit": "log2 tries",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row B3"
+ },
+ "p2.lost.d5_redone_pct": {
+  "value": 3,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:51"
+ },
+ "p2.lost.d5_reruns": {
+  "value": 5,
+  "unit": "re-runs",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=D5; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.diff_lines": {
+  "value": 27,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "ledger/progress.md:256"
+ },
+ "p2.lost.fix_tests": {
+  "value": 7,
+  "unit": "tests",
+  "basis": "measured",
+  "source": "ledger/progress.md:253"
+ },
+ "p2.lost.margin_s": {
+  "value": 30,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:175"
+ },
+ "p2.lost.p1": {
+  "value": 9,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.p1_coarse": {
+  "value": 9,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/build/scripts/lost_hits.out P1 margin 30 s"
+ },
+ "p2.lost.p1_cost_hi_pct": {
+  "value": 0.11,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.p1_cost_hi_s": {
+  "value": 19.8,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.p1_cost_lo_pct": {
+  "value": 0.08,
+  "unit": "%",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.p1_cost_lo_s": {
+  "value": 14.4,
+  "unit": "s",
+  "basis": "estimated",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.p1_last_group": {
+  "value": 619,
+  "unit": "group",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.p1_max_task": {
+  "value": 9,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.p1_reruns": {
+  "value": 1,
+  "unit": "re-runs",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv run=P1; facts/stats/data/lost_hits_delay_sim.csv"
+ },
+ "p2.lost.phase2": {
+  "value": 49,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv D2+D4+D5"
+ },
+ "p2.lost.realised_s": {
+  "value": 0,
+  "unit": "s",
+  "basis": "derived",
+  "source": "facts/stats/claims.csv row B2-D5"
+ },
+ "p2.lost.reruns_total": {
+  "value": 18,
+  "unit": "re-runs",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv reruns_with_losses (sum)"
+ },
+ "p2.lost.suite": {
+  "value": 5618,
+  "unit": "tests",
+  "basis": "measured",
+  "source": "ledger/progress.md:257"
+ },
+ "p2.lost.total": {
+  "value": 58,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/stats/data/lost_hits_summary.csv (sum)"
+ },
+ "p2.lost.total_coarse": {
+  "value": 56,
+  "unit": "hits",
+  "basis": "measured",
+  "source": "facts/build/scripts/lost_hits.out (sum, 30 s)"
+ },
+ "p2.modulus_bits": {
+  "value": 2048,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "benchmark definition (one 2048-bit modular multiplication per try)"
+ },
+ "p2.p1.EW_fleet_min": {
+  "value": 210,
+  "unit": "min",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:196"
+ },
+ "p2.p1.cap": {
+  "value": 20,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:190"
+ },
+ "p2.p1.eff_over_need": {
+  "value": 1.438,
+  "unit": "x mean need",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=P1"
+ },
+ "p2.p1.goal_min": {
+  "value": 312.6,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/SYNTHESIS.md:21"
+ },
+ "p2.p1.sim_pct": {
+  "value": 97.34,
+  "unit": "percentile",
+  "basis": "estimated",
+  "source": "facts/stats/data/luck_runtime_quantiles.csv row run=P1"
+ },
+ "p2.p1.usd40_accounted": {
+  "value": 0.126654,
+  "unit": "$ per 2^40",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=P1-D56 x 1.0995"
+ },
+ "p2.p1.usd40_machine": {
+  "value": 0.121223,
+  "unit": "$ per 2^40",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=P1-D56 x 1.0995"
+ },
+ "p2.p1d2.p_luck": {
+  "value": 0.06,
+  "unit": "p",
+  "basis": "estimated",
+  "source": "facts/SYNTHESIS.md:25"
+ },
+ "p2.p1d2.share_kernel": {
+  "value": 12,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:26"
+ },
+ "p2.p1d2.share_luck": {
+  "value": 30,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:26"
+ },
+ "p2.p1d2.share_machines": {
+  "value": 63,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:26"
+ },
+ "p2.p1d2.share_searching": {
+  "value": -6,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:27"
+ },
+ "p2.p1d2.speedup_goal": {
+  "value": 4.0,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:23"
+ },
+ "p2.p1d2.speedup_luckfree_hi": {
+  "value": 2.8,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:25"
+ },
+ "p2.p1d2.speedup_luckfree_lo": {
+  "value": 2.6,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:25"
+ },
+ "p2.p1d5.accounted_fall_pct": {
+  "value": 30,
+  "unit": "%",
+  "basis": "derived",
+  "source": "handoff-2026-12-22/check-summary.txt:67"
+ },
+ "p2.p1d5.machine_fall_pct": {
+  "value": 46,
+  "unit": "%",
+  "basis": "derived",
+  "source": "handoff-2026-12-22/check-summary.txt:66"
+ },
+ "p2.plan.a": {
+  "value": 15,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:33"
+ },
+ "p2.plan.b": {
+  "value": 20,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:39"
+ },
+ "p2.plan.c": {
+  "value": 15,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:50"
+ },
+ "p2.plan.d": {
+  "value": 35,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:57"
+ },
+ "p2.plan.d64_card_hours": {
+  "value": 16000,
+  "unit": "card-hours",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:60"
+ },
+ "p2.plan.d64_cards": {
+  "value": 100,
+  "unit": "cards",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:61"
+ },
+ "p2.plan.d64_days": {
+  "value": 7,
+  "unit": "days",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:61"
+ },
+ "p2.plan.d64_usd": {
+  "value": 2400,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:61"
+ },
+ "p2.plan.reserve": {
+  "value": 15,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/20-live-tasks/phase2-plan.md:64"
+ },
+ "p2.pp.3080_vast_usd40": {
+  "value": 0.1015,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-184727-29c35b eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.3090_salad_usd40": {
+  "value": 0.068449,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-191707-8fb2e4 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.3090_vast_usd40": {
+  "value": 0.11728,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-185349-568d8e eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.4070ti_vast_usd40": {
+  "value": 0.094102,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-185345-51e9e9 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.4070tisuper_vast_usd40": {
+  "value": 0.12297,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-183723-487e92 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.4090_vast_usd40": {
+  "value": 0.11451,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-183718-bbc7a0 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.5060ti_vast_usd40": {
+  "value": 0.11914,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-184807-54e6cd eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.5070ti_vast_usd40": {
+  "value": 0.16183,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-184214-ec3bb9 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.5080_salad_usd40": {
+  "value": 0.061215,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-190004-ebebf1 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.5090_salad_usd40": {
+  "value": 0.074982,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-190418-747da0 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.pp.5090_vast_usd40": {
+  "value": 0.09948,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_probe_rates.csv probe_run=20261221-185341-3126a2 eo plain full; dph / rate x 2^40/3600"
+ },
+ "p2.probe.D": {
+  "value": 52,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/hardware-probes.md:9"
+ },
+ "p2.probe.table_entries": {
+  "value": 4202475,
+  "unit": "keys",
+  "basis": "measured",
+  "source": "worktrees/hw-probe/runs/20261221-191707-8fb2e4/tasks/44136fa3-s0/probe.json check3.table.entries"
+ },
+ "p2.r28_bits": {
+  "value": 28,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "ledger/kernel-report.md:27"
+ },
+ "p2.rate.d2_5080_salad_log2": {
+  "value": 29.4006,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_salad_log2_hi": {
+  "value": 29.4337,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_salad_log2_lo": {
+  "value": 29.3482,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_salad_n": {
+  "value": 37,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_salad_over_autotune": {
+  "value": 0.835055,
+  "unit": "x",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_vast_log2": {
+  "value": 29.3963,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=vast, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_vast_log2_hi": {
+  "value": 29.4285,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=vast, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_vast_log2_lo": {
+  "value": 29.3868,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=vast, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_vast_n": {
+  "value": 11,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=vast, card=RTX 5080"
+ },
+ "p2.rate.d2_5080_vast_over_autotune": {
+  "value": 0.83719,
+  "unit": "x",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=vast, card=RTX 5080"
+ },
+ "p2.rate.d4_3090_salad_log2": {
+  "value": 28.2878,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d4_3090_salad_log2_hi": {
+  "value": 28.3758,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d4_3090_salad_log2_lo": {
+  "value": 28.2495,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d4_3090_salad_n": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d4_3090_salad_over_autotune": {
+  "value": 0.787477,
+  "unit": "x",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d4_5080_salad_log2": {
+  "value": 29.3928,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d4_5080_salad_log2_hi": {
+  "value": 29.4442,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d4_5080_salad_log2_lo": {
+  "value": 29.3587,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d4_5080_salad_n": {
+  "value": 24,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d4_5080_salad_over_autotune": {
+  "value": 0.832634,
+  "unit": "x",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d4_5090_salad_life_h": {
+  "value": 1.03387,
+  "unit": "h",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090"
+ },
+ "p2.rate.d4_5090_salad_log2": {
+  "value": 30.163,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090"
+ },
+ "p2.rate.d4_5090_salad_log2_hi": {
+  "value": 30.3056,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090"
+ },
+ "p2.rate.d4_5090_salad_log2_lo": {
+  "value": 30.0847,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090"
+ },
+ "p2.rate.d4_5090_salad_n": {
+  "value": 14,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090"
+ },
+ "p2.rate.d4_5090_salad_over_autotune": {
+  "value": 0.878423,
+  "unit": "x",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090"
+ },
+ "p2.rate.d5_3090_salad_log2": {
+  "value": 29.0522,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d5_3090_salad_log2_hi": {
+  "value": 29.0762,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d5_3090_salad_log2_lo": {
+  "value": 29.0274,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d5_3090_salad_n": {
+  "value": 28,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d5_3090_salad_over_autotune": {
+  "value": 0.898711,
+  "unit": "x",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 3090"
+ },
+ "p2.rate.d5_5080_salad_log2": {
+  "value": 29.4523,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d5_5080_salad_log2_hi": {
+  "value": 29.4932,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d5_5080_salad_log2_lo": {
+  "value": 29.4315,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d5_5080_salad_n": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.d5_5080_salad_over_autotune": {
+  "value": 0.830839,
+  "unit": "x",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 5080"
+ },
+ "p2.rate.machine_cv_hi": {
+  "value": 12,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:100"
+ },
+ "p2.rate.machine_cv_lo": {
+  "value": 4,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:100"
+ },
+ "p2.rate.task_cv_max": {
+  "value": 0.1,
+  "unit": "%",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:100"
+ },
+ "p2.rl22_hours": {
+  "value": 3,
+  "unit": "h",
+  "basis": "estimated",
+  "source": "ledger/progress.md:186"
+ },
+ "p2.rl28_usd": {
+  "value": 4,
+  "unit": "$",
+  "basis": "estimated",
+  "source": "ledger/progress.md:207"
+ },
+ "p2.rl30_usd": {
+  "value": 2,
+  "unit": "$",
+  "basis": "estimated",
+  "source": "ledger/progress.md:219"
+ },
+ "p2.rl_3090_stock": {
+  "value": 51,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/progress.md:227"
+ },
+ "p2.rl_d5_extra": {
+  "value": 12,
+  "unit": "$",
+  "basis": "estimated",
+  "source": "ledger/progress.md:247"
+ },
+ "p2.rotate_s": {
+  "value": 30,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "fleet_spec.json task overrides rotate_s=30 (D1-D5)"
+ },
+ "p2.runpod.cap_gpus": {
+  "value": 8,
+  "unit": "GPUs",
+  "basis": "measured",
+  "source": "research/20-live-tasks/vendor-research.md:18"
+ },
+ "p2.runpod.price_5080_hi": {
+  "value": 0.39,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:77"
+ },
+ "p2.runpod.price_5080_lo": {
+  "value": 0.38,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:77"
+ },
+ "p2.runpod.tier1_gpus": {
+  "value": 16,
+  "unit": "GPUs",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/vendor-research.md:18"
+ },
+ "p2.runpod.tier1_usd": {
+  "value": 250,
+  "unit": "$/month",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/vendor-research.md:18"
+ },
+ "p2.runpod.tier2_gpus": {
+  "value": 48,
+  "unit": "GPUs",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/vendor-research.md:18"
+ },
+ "p2.runpod.tier2_usd": {
+  "value": 750,
+  "unit": "$/month",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/vendor-research.md:18"
+ },
+ "p2.runpod_tail_s": {
+  "value": 300,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:270"
+ },
+ "p2.runs.probes_launched": {
+  "value": 15,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "manifest/fleet_state of the hw-probe runs"
+ },
+ "p2.runs.small": {
+  "value": 49,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "data/build_p2.py P2_RUNS (workstreams A-C)"
+ },
+ "p2.runs.total": {
+  "value": 54,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md Phase 2 rows (data/build_p2.py P2_RUNS)"
+ },
+ "p2.salad.3090_slow_hi": {
+  "value": 10,
+  "unit": "x",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:127"
+ },
+ "p2.salad.3090_slow_lo": {
+  "value": 3,
+  "unit": "x",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:127"
+ },
+ "p2.salad.3090_unstable": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:127"
+ },
+ "p2.salad.apt_timeout_s": {
+  "value": 300,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:101"
+ },
+ "p2.salad.boot_container": {
+  "value": 32,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:165"
+ },
+ "p2.salad.boot_container_hi": {
+  "value": 62,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:165"
+ },
+ "p2.salad.boot_container_lo": {
+  "value": 28,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:165"
+ },
+ "p2.salad.boot_ready": {
+  "value": 78,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:171"
+ },
+ "p2.salad.boot_ready_before": {
+  "value": 90,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:142"
+ },
+ "p2.salad.boot_sync": {
+  "value": 5,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:170"
+ },
+ "p2.salad.boot_uv_new": {
+  "value": 3,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:169"
+ },
+ "p2.salad.boot_uv_old": {
+  "value": 9,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:169"
+ },
+ "p2.salad.boot_uv_old_hi": {
+  "value": 11,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:169"
+ },
+ "p2.salad.boot_uv_old_lo": {
+  "value": 8,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:169"
+ },
+ "p2.salad.boot_worker": {
+  "value": 13,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:166"
+ },
+ "p2.salad.check_available": {
+  "value": 67,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:198"
+ },
+ "p2.salad.check_offers": {
+  "value": 32,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:199"
+ },
+ "p2.salad.check_quota_left": {
+  "value": 43,
+  "unit": "replicas",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:198"
+ },
+ "p2.salad.check_ready_hi": {
+  "value": 103,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:202"
+ },
+ "p2.salad.check_ready_lo": {
+  "value": 60,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:202"
+ },
+ "p2.salad.check_rented": {
+  "value": 8,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:200"
+ },
+ "p2.salad.checkrun_boot_min": {
+  "value": 18.6,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/build/findings.md:100"
+ },
+ "p2.salad.cmd_limit_bytes": {
+  "value": 1000,
+  "unit": "bytes",
+  "basis": "assumed",
+  "source": "facts/build/findings.md:101"
+ },
+ "p2.salad.dead_5080": {
+  "value": 1,
+  "unit": "rents",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.salad.first_assign_all_tick": {
+  "value": 110,
+  "unit": "assignments",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:90"
+ },
+ "p2.salad.first_assign_tick_s": {
+  "value": 30,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:91"
+ },
+ "p2.salad.handoff_poll_s": {
+  "value": 5,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:93"
+ },
+ "p2.salad.hold_s": {
+  "value": 600,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:58"
+ },
+ "p2.salad.offers_per_search_old": {
+  "value": 4,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:32"
+ },
+ "p2.salad.price_3090": {
+  "value": 0.09,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.price_4090": {
+  "value": 0.16,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.price_5080": {
+  "value": 0.15,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.price_5090": {
+  "value": 0.25,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.probe_launches": {
+  "value": 8,
+  "unit": "launches",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:197"
+ },
+ "p2.salad.probe_unplaced": {
+  "value": 2,
+  "unit": "launches",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:197"
+ },
+ "p2.salad.probe_unplaced_min": {
+  "value": 21,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/20-live-tasks/hardware-probes.md:195"
+ },
+ "p2.salad.quota_left": {
+  "value": 45,
+  "unit": "replicas",
+  "basis": "measured",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.rate_limit": {
+  "value": 240,
+  "unit": "requests/min",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:75"
+ },
+ "p2.salad.rents_5080": {
+  "value": 115,
+  "unit": "rents",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Salad RTX 5080, shoup+pipe (D5)"
+ },
+ "p2.salad.restarts_d5_in": {
+  "value": 5,
+  "unit": "re-runs",
+  "basis": "measured",
+  "source": "facts/build/findings.md:174"
+ },
+ "p2.salad.restarts_d5_of": {
+  "value": 7,
+  "unit": "re-runs",
+  "basis": "measured",
+  "source": "facts/build/findings.md:174"
+ },
+ "p2.salad.scale_machines": {
+  "value": 32,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:35"
+ },
+ "p2.salad.scale_rent_min": {
+  "value": 14.5,
+  "unit": "min",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:35"
+ },
+ "p2.salad.search_interval_s": {
+  "value": 120,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:33"
+ },
+ "p2.salad.spacing_old_s": {
+  "value": 0.25,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:75"
+ },
+ "p2.salad.spacing_s": {
+  "value": 0.3,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:75"
+ },
+ "p2.salad.stall_s": {
+  "value": 180,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:52"
+ },
+ "p2.salad.supply_3090": {
+  "value": 52,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.supply_4090": {
+  "value": 1,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.supply_5080": {
+  "value": 73,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.supply_5090": {
+  "value": 6,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "ledger/progress.md:218"
+ },
+ "p2.salad.uv_fix_check_s": {
+  "value": 6,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-salad-report.md:279"
+ },
+ "p2.salad.uv_version": {
+  "value": "0.11.8",
+  "unit": "version",
+  "basis": "assumed",
+  "source": "ledger/vendor-salad-report.md:266"
+ },
+ "p2.salad_tail_s": {
+  "value": 1860,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/perf/findings.md:31"
+ },
+ "p2.scale.goal_min": {
+  "value": 15.8,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:263"
+ },
+ "p2.sim_draws": {
+  "value": 50000,
+  "unit": "draws",
+  "basis": "assumed",
+  "source": "facts/stats/claims.csv row L6"
+ },
+ "p2.sol.k1021": {
+  "value": 1021,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "rank of a solution (1,024 groups)"
+ },
+ "p2.sol.k1022": {
+  "value": 1022,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "research/20-live-tasks/phase2-report.md:159"
+ },
+ "p2.sol.k1023": {
+  "value": 1023,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "facts/stats/findings.md:163"
+ },
+ "p2.sol.k128": {
+  "value": 128,
+  "unit": "solution",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:82"
+ },
+ "p2.spend.accounted": {
+  "value": 67.3369,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=PHASE TOTAL (manifest_usd)"
+ },
+ "p2.spend.ledger": {
+  "value": 67.3417,
+  "unit": "$",
+  "basis": "measured",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=PHASE TOTAL (ledger_usd; spend.md)"
+ },
+ "p2.spend.machine": {
+  "value": 45.38,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=PHASE TOTAL (machine_usd)"
+ },
+ "p2.spend.salad_tail_share_pct": {
+  "value": 27.0,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=PHASE TOTAL (x 100)"
+ },
+ "p2.spend.tail_all": {
+  "value": 21.9568,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=PHASE TOTAL"
+ },
+ "p2.spend.tail_salad": {
+  "value": 18.1661,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=PHASE TOTAL (tail_salad_usd; 1,860 s per Salad machine)"
+ },
+ "p2.spend.tail_vast_runpod": {
+  "value": 3.7907,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=PHASE TOTAL"
+ },
+ "p2.t.anomaly": {
+  "value": "04:05",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "ledger/progress.md:246"
+ },
+ "p2.t.budget_granted": {
+  "value": "18:15",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "ledger/progress.md:180"
+ },
+ "p2.t.d5_goal": {
+  "value": "04:21",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/scripts/live_metrics.out D5 last_call_at"
+ },
+ "p2.t.deadline": {
+  "value": "06:30",
+  "unit": "UTC",
+  "basis": "assumed",
+  "source": "ledger/progress.md:185"
+ },
+ "p2.t.fix_deadline": {
+  "value": "06:15",
+  "unit": "UTC",
+  "basis": "assumed",
+  "source": "ledger/progress.md:249"
+ },
+ "p2.t.fix_merge": {
+  "value": "04:56",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/scripts/git_utc.txt:90"
+ },
+ "p2.t.lookup_merge": {
+  "value": "01:23",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/scripts/git_utc.txt:85"
+ },
+ "p2.t.p2_first_probe": {
+  "value": "18:32",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "worktrees/hw-probe/runs/20261221-183219-0d130f/manifest.json created_at"
+ },
+ "p2.t.p2_start_ruling": {
+  "value": "18:35",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:34"
+ },
+ "p2.t.report_final": {
+  "value": "05:10",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/scripts/git_utc.txt:91"
+ },
+ "p2.t.restart": {
+  "value": "02:37",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/findings.md:174"
+ },
+ "p2.t.salad_bootfix": {
+  "value": "16:21",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "facts/build/scripts/git_utc.txt:23"
+ },
+ "p2.t.unattended": {
+  "value": "18:30",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "ledger/progress.md:185"
+ },
+ "p2.t.vast_approval": {
+  "value": "18:55",
+  "unit": "UTC",
+  "basis": "measured",
+  "source": "ledger/progress.md:193"
+ },
+ "p2.task_minutes_hi": {
+  "value": 30,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:145"
+ },
+ "p2.task_minutes_lo": {
+  "value": 26,
+  "unit": "min",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:145"
+ },
+ "p2.tick_s": {
+  "value": 30,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "fleet_spec.json tick_s (every phase-2 run)"
+ },
+ "p2.to40": {
+  "value": 1.09951,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^40 / 10^12 (definition)"
+ },
+ "p2.validation.D": {
+  "value": 40,
+  "unit": "bits",
+  "basis": "assumed",
+  "source": "fleet_spec.json difficulty=40 (validation runs)"
+ },
+ "p2.validation.groups": {
+  "value": 64,
+  "unit": "groups",
+  "basis": "assumed",
+  "source": "worktrees/vendor-vast/runs/20261221-185833-fa0e9b/fleet_spec.json groups=64"
+ },
+ "p2.validation.keys": {
+  "value": 64,
+  "unit": "keys",
+  "basis": "assumed",
+  "source": "fleet_spec.json group_size=64 (validation runs)"
+ },
+ "p2.validation.log2_work": {
+  "value": 36,
+  "unit": "log2 tries",
+  "basis": "assumed",
+  "source": "fleet_spec.json work=68719476736 (validation runs)"
+ },
+ "p2.validation.tasks": {
+  "value": 10,
+  "unit": "tasks",
+  "basis": "assumed",
+  "source": "fleet_spec.json tasks (validation runs)"
+ },
+ "p2.vast.3090_any": {
+  "value": 65,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.3090_verified": {
+  "value": 38,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.4090_any": {
+  "value": 72,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.4090_verified": {
+  "value": 48,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.5080_any": {
+  "value": 32,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.5080_verified": {
+  "value": 18,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.5090_any": {
+  "value": 85,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.5090_verified": {
+  "value": 50,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:37"
+ },
+ "p2.vast.api_spacing_s": {
+  "value": 2,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "research/20-live-tasks/phase2-plan.md:74"
+ },
+ "p2.vast.bandwidth_extra_pct": {
+  "value": 14,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:40"
+ },
+ "p2.vast.bid_advert_hi": {
+  "value": 80,
+  "unit": "%",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:58"
+ },
+ "p2.vast.bid_advert_lo": {
+  "value": 50,
+  "unit": "%",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:58"
+ },
+ "p2.vast.bid_creates": {
+  "value": 13,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:221"
+ },
+ "p2.vast.bid_extra_supply": {
+  "value": 78,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:58"
+ },
+ "p2.vast.bid_live_hi": {
+  "value": 34,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:218"
+ },
+ "p2.vast.bid_live_lo": {
+  "value": 18,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:218"
+ },
+ "p2.vast.bid_live_n": {
+  "value": 9,
+  "unit": "rentals",
+  "basis": "measured",
+  "source": "ledger/progress.md:194"
+ },
+ "p2.vast.bid_margin": {
+  "value": 1.1,
+  "unit": "x min_bid",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:133"
+ },
+ "p2.vast.bid_max_frac": {
+  "value": 0.85,
+  "unit": "x on-demand",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:135"
+ },
+ "p2.vast.bid_offers": {
+  "value": 149,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:58"
+ },
+ "p2.vast.bid_ratio_hi": {
+  "value": 0.9,
+  "unit": "x on-demand",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:51"
+ },
+ "p2.vast.bid_ratio_lo": {
+  "value": 0.5,
+  "unit": "x on-demand",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:56"
+ },
+ "p2.vast.bid_refused": {
+  "value": 4,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:221"
+ },
+ "p2.vast.bid_refused_410": {
+  "value": 3,
+  "unit": "creates",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:222"
+ },
+ "p2.vast.bid_saving_hi": {
+  "value": 50,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:58"
+ },
+ "p2.vast.bid_saving_lo": {
+  "value": 10,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:58"
+ },
+ "p2.vast.bid_saving_med": {
+  "value": 28,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:58"
+ },
+ "p2.vast.checkA_stop_s": {
+  "value": 90,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:184"
+ },
+ "p2.vast.check_bid_minutes": {
+  "value": 25,
+  "unit": "bid-machine-minutes",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:244"
+ },
+ "p2.vast.d2_dead": {
+  "value": 4,
+  "unit": "rents",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.vast.d2_p_dead": {
+  "value": 0.222222,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.vast.d2_rents": {
+  "value": 18,
+  "unit": "rents",
+  "basis": "measured",
+  "source": "facts/perf/data/d64_inputs.csv row option=Vast RTX 5080, shoup+plain (D2)"
+ },
+ "p2.vast.d3_cut_short_share_pct": {
+  "value": 35.0,
+  "unit": "%",
+  "basis": "derived",
+  "source": "facts/build/findings.md:294 (x 100)"
+ },
+ "p2.vast.d3_preempt_min": {
+  "value": 6,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:80"
+ },
+ "p2.vast.d3_preempt_spend": {
+  "value": 5,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:80"
+ },
+ "p2.vast.d3_ready_hi": {
+  "value": 231,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:80"
+ },
+ "p2.vast.d3_ready_lo": {
+  "value": 55,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:80"
+ },
+ "p2.vast.d3_unverified_hosts": {
+  "value": 12,
+  "unit": "hosts",
+  "basis": "measured",
+  "source": "research/20-live-tasks/spend.md:80"
+ },
+ "p2.vast.filters_noise_hi": {
+  "value": 5,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:42"
+ },
+ "p2.vast.floor_inet": {
+  "value": 500,
+  "unit": "Mb/s",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:91"
+ },
+ "p2.vast.floor_slow_after": {
+  "value": 12,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:92"
+ },
+ "p2.vast.floor_slow_before": {
+  "value": 16,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:92"
+ },
+ "p2.vast.floor_supply_lost": {
+  "value": 24,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:86"
+ },
+ "p2.vast.memo_410_min": {
+  "value": 30,
+  "unit": "min",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:321"
+ },
+ "p2.vast.memo_after_fast_n": {
+  "value": 80,
+  "unit": "boots",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:97"
+ },
+ "p2.vast.memo_after_slow_n": {
+  "value": 18,
+  "unit": "boots",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:97"
+ },
+ "p2.vast.memo_boots": {
+  "value": 262,
+  "unit": "boots",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:73"
+ },
+ "p2.vast.memo_hosts": {
+  "value": 164,
+  "unit": "hosts",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:73"
+ },
+ "p2.vast.memo_marked_share": {
+  "value": 14,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:313"
+ },
+ "p2.vast.memo_median_boot_s": {
+  "value": 122,
+  "unit": "s",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:319"
+ },
+ "p2.vast.memo_slow_after_fast": {
+  "value": 1,
+  "unit": "boots",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:97"
+ },
+ "p2.vast.memo_slow_after_slow": {
+  "value": 8,
+  "unit": "boots",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:97"
+ },
+ "p2.vast.memo_threshold_s": {
+  "value": 500,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:319"
+ },
+ "p2.vast.memo_ttl_h": {
+  "value": 24,
+  "unit": "h",
+  "basis": "assumed",
+  "source": "ledger/vendor-vast-report.md:303"
+ },
+ "p2.vast.offers_base": {
+  "value": 169,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:22"
+ },
+ "p2.vast.offers_unverified": {
+  "value": 273,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:23"
+ },
+ "p2.vast.unverified_extra": {
+  "value": 104,
+  "unit": "offers",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:36"
+ },
+ "p2.vast.unverified_pct": {
+  "value": 62,
+  "unit": "%",
+  "basis": "measured",
+  "source": "ledger/vendor-vast-report.md:36"
+ },
+ "p2.vast_over_salad_d2_intask": {
+  "value": 1.44,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:276"
+ },
+ "p2.vast_over_salad_d2_tail": {
+  "value": 1.34,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/perf/findings.md:276"
+ },
+ "p2.vast_over_salad_hi": {
+  "value": 1.7,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:58"
+ },
+ "p2.vast_over_salad_lo": {
+  "value": 1.3,
+  "unit": "x",
+  "basis": "derived",
+  "source": "facts/SYNTHESIS.md:58"
+ },
+ "p2.vast_over_salad_report_hi": {
+  "value": 1.9,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:35"
+ },
+ "p2.vast_over_salad_report_lo": {
+  "value": 1.5,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/20-live-tasks/phase2-report.md:35"
+ },
+ "p2.vast_tail_measured_hi": {
+  "value": 366,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:114"
+ },
+ "p2.vast_tail_measured_lo": {
+  "value": 64,
+  "unit": "s",
+  "basis": "measured",
+  "source": "facts/perf/findings.md:114"
+ },
+ "p2.vast_tail_s": {
+  "value": 600,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "facts/perf/findings.md:31"
+ },
+ "p2.vsprobe.below_hi": {
+  "value": 25.5692,
+  "unit": "%",
+  "basis": "derived",
+  "source": "1 - min(p2.vsprobe.*)"
+ },
+ "p2.vsprobe.below_lo": {
+  "value": 4.8319,
+  "unit": "%",
+  "basis": "derived",
+  "source": "1 - max(p2.vsprobe.*)"
+ },
+ "p2.vsprobe.d2_5080_salad": {
+  "value": 0.885923,
+  "unit": "x probe",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=salad, card=RTX 5080; facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup plain"
+ },
+ "p2.vsprobe.d2_5080_salad_probe_log2": {
+  "value": 29.5753,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=salad, card=RTX 5080; facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup plain"
+ },
+ "p2.vsprobe.d2_5080_vast": {
+  "value": 0.883311,
+  "unit": "x probe",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D2, provider=vast, card=RTX 5080; facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup plain"
+ },
+ "p2.vsprobe.d4_3090_salad": {
+  "value": 0.807113,
+  "unit": "x probe",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 3090; facts/perf/data/kernel_rates_by_card.csv RTX 3090 eo plain"
+ },
+ "p2.vsprobe.d4_3090_salad_probe_log2": {
+  "value": 28.597,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 3090; facts/perf/data/kernel_rates_by_card.csv RTX 3090 eo plain"
+ },
+ "p2.vsprobe.d4_5080_salad": {
+  "value": 0.881168,
+  "unit": "x probe",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5080; facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup plain"
+ },
+ "p2.vsprobe.d4_5090_salad": {
+  "value": 0.744308,
+  "unit": "x probe",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090; facts/perf/data/kernel_rates_by_card.csv RTX 5090 shoup plain"
+ },
+ "p2.vsprobe.d4_5090_salad_probe_log2": {
+  "value": 30.589,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D4, provider=salad, card=RTX 5090; facts/perf/data/kernel_rates_by_card.csv RTX 5090 shoup plain"
+ },
+ "p2.vsprobe.d5_3090_salad": {
+  "value": 0.951681,
+  "unit": "x probe",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 3090; facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup pipe_csb_fence"
+ },
+ "p2.vsprobe.d5_3090_salad_probe_log2": {
+  "value": 29.1237,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 3090; facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup pipe_csb_fence"
+ },
+ "p2.vsprobe.d5_5080_salad": {
+  "value": 0.866752,
+  "unit": "x probe",
+  "basis": "derived",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 5080; facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup pipe"
+ },
+ "p2.vsprobe.d5_5080_salad_probe_log2": {
+  "value": 29.6586,
+  "unit": "log2 tries/s",
+  "basis": "measured",
+  "source": "facts/perf/data/card_value.csv row run=D5, provider=salad, card=RTX 5080; facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup pipe"
+ },
+ "p2.ws.a.accounted": {
+  "value": 1.1195,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=A hardware probes"
+ },
+ "p2.ws.a.machine": {
+  "value": 0.3354,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=A hardware probes"
+ },
+ "p2.ws.a.runs": {
+  "value": 21,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=A hardware probes"
+ },
+ "p2.ws.a.tail_other": {
+  "value": 0.3551,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=A hardware probes"
+ },
+ "p2.ws.a.tail_salad": {
+  "value": 0.4289,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=A hardware probes"
+ },
+ "p2.ws.b.accounted": {
+  "value": 1.5481,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=B vendor validation runs"
+ },
+ "p2.ws.b.budget_salad": {
+  "value": 3.5,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "worktrees/vendor-salad/runs/20261221-190516-18c2fe/fleet_spec.json budget_usd"
+ },
+ "p2.ws.b.machine": {
+  "value": 0.2629,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=B vendor validation runs"
+ },
+ "p2.ws.b.runs": {
+  "value": 8,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=B vendor validation runs"
+ },
+ "p2.ws.b.salad_runs": {
+  "value": 4,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "data/build_p2.py P2_RUNS (vendor-salad)"
+ },
+ "p2.ws.b.tail_other": {
+  "value": 0.5876,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=B vendor validation runs"
+ },
+ "p2.ws.b.tail_salad": {
+  "value": 0.6975,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=B vendor validation runs"
+ },
+ "p2.ws.b.vast_runs": {
+  "value": 4,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "data/build_p2.py P2_RUNS (vendor-vast)"
+ },
+ "p2.ws.c.accounted": {
+  "value": 1.5206,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out rows C (sum)"
+ },
+ "p2.ws.c.machine": {
+  "value": 0.6916,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out rows C (shoup round + lookup round)"
+ },
+ "p2.ws.c.runs": {
+  "value": 20,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "facts/build/scripts/money_split.out rows C (shoup round + lookup round)"
+ },
+ "p2.ws.c.tail_other": {
+  "value": 0.6896,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out rows C (shoup round + lookup round)"
+ },
+ "p2.ws.c.tail_salad": {
+  "value": 0.1395,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out rows C (shoup round + lookup round)"
+ },
+ "p2.ws.c1.accounted": {
+  "value": 0.8819,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=C kernel probes: shoup round (incl. 1 tiny live)"
+ },
+ "p2.ws.c1.probes": {
+  "value": 11,
+  "unit": "probes",
+  "basis": "measured",
+  "source": "ledger/kernel-report.md:219"
+ },
+ "p2.ws.c1.runs": {
+  "value": 12,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=C kernel probes: shoup round (incl. 1 tiny live)"
+ },
+ "p2.ws.c2.accounted": {
+  "value": 0.6387,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=C kernel probes: lookup round"
+ },
+ "p2.ws.c2.runs": {
+  "value": 8,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=C kernel probes: lookup round"
+ },
+ "p2.ws.d.accounted": {
+  "value": 63.1487,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=D end-to-end D1-D5"
+ },
+ "p2.ws.d.machine": {
+  "value": 44.0901,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=D end-to-end D1-D5"
+ },
+ "p2.ws.d.over_plan": {
+  "value": 1.80425,
+  "unit": "x plan",
+  "basis": "derived",
+  "source": "p2.ws.d.accounted / p2.plan.d"
+ },
+ "p2.ws.d.runs": {
+  "value": 5,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=D end-to-end D1-D5"
+ },
+ "p2.ws.d.tail_other": {
+  "value": 2.1584,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=D end-to-end D1-D5"
+ },
+ "p2.ws.d.tail_salad": {
+  "value": 16.9002,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/money_split.out row phase=2, workstream=D end-to-end D1-D5"
+ },
+ "p2.z95": {
+  "value": 1.96,
+  "unit": "standard normal quantile",
+  "basis": "assumed",
+  "source": "two-sided 95% normal band"
+ }
+}

@@ -1,0 +1,4109 @@
+{
+ "d64.b5.D": {
+  "value": 64.0,
+  "unit": "bits",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.D (from analysis/block5/summary.json runs[0])"
+ },
+ "d64.b5.N": {
+  "value": 1024.0,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.N (from analysis/block5/summary.json runs[0])"
+ },
+ "d64.b5.M": {
+  "value": 65536.0,
+  "unit": "keys per group",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.M (from analysis/block5/setups.csv [M=65536-65536])"
+ },
+ "d64.b5.log2_K": {
+  "value": 26.0,
+  "unit": "2^x keys",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.log2_K (from analysis/block5/summary.json runs[0])"
+ },
+ "d64.b5.log2_tries": {
+  "value": 48.55583110289615,
+  "unit": "2^x tries",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.log2_tries (from analysis/block5/summary.json runs[0])",
+  "n": 20106.0
+ },
+ "d64.b5.stat_lines": {
+  "value": 20106.0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.stat_lines (from analysis/block5/summary.json runs[0])"
+ },
+ "d64.b5.matches_observed": {
+  "value": 1537.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_observed (from analysis/block5/summary.json runs[0])"
+ },
+ "d64.b5.matches_expected": {
+  "value": 1505.2955963611603,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_expected (from analysis/block5/summary.json runs[0])",
+  "note": "tries x K / 2^D"
+ },
+ "d64.b5.match_ratio": {
+  "value": 1.0210619121689326,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.match_ratio (from analysis/block5/summary.json runs[0])",
+  "n": 1537.0,
+  "ci_lo": 0.9706478317947849,
+  "ci_hi": 1.0734152868956035,
+  "note": "exact Garwood Poisson 95% interval of the count over the expected count"
+ },
+ "d64.b5.match_ratio_half_width": {
+  "value": 0.05032381184531735,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.match_ratio_half_width (from analysis/block5/summary.json runs[0])"
+ },
+ "d64.b5.rescaling_p": {
+  "value": 0.2751679773099323,
+  "unit": "p",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.rescaling_p (from analysis/block5/summary.json runs[0])",
+  "n": 20.0,
+  "note": "time-rescaling chi-square over 20 equal expected-match bins, df=19"
+ },
+ "d64.b5.elapsed_min": {
+  "value": 99.58961666666667,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.elapsed_min (from runs/20261222-224103-6d3cc4/manifest.json fleet.live.summary.elapsed_s)"
+ },
+ "d64.b5.live_checked": {
+  "value": 1534.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.live_checked (from runs/20261222-224103-6d3cc4/manifest.json fleet.live.summary.checked)",
+  "note": "the referee's live count; 3 fewer than listed matches, reason not in the files"
+ },
+ "d64.b5.live_bad": {
+  "value": 0.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.live_bad (from runs/20261222-224103-6d3cc4/manifest.json fleet.live.summary.bad)"
+ },
+ "d64.b5.tasks_total": {
+  "value": 5569.0,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.tasks_total (from runs/20261222-224103-6d3cc4/manifest.json fleet)"
+ },
+ "d64.b5.tasks_verified": {
+  "value": 311.0,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.tasks_verified (from runs/20261222-224103-6d3cc4/manifest.json fleet)"
+ },
+ "d64.b5.dispersion_index": {
+  "value": 0.993699416978,
+  "unit": "index (1 = Poisson)",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.dispersion_index (from analysis/block5/checks.csv [check=dispersion])",
+  "note": "conditional on the total"
+ },
+ "d64.b5.dispersion_p": {
+  "value": 0.684069909997,
+  "unit": "p",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.dispersion_p (from analysis/block5/checks.csv [check=dispersion])",
+  "note": "two-sided against 1 is 2 x min(p_over, p_under); this p is the file's column"
+ },
+ "d64.b5.matches_sum_ok": {
+  "value": 309.0,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_sum_ok (from analysis/block5/checks.csv [matches_sum])"
+ },
+ "d64.b5.matches_sum_restart": {
+  "value": 2.0,
+  "unit": "tasks",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_sum_restart (from analysis/block5/checks.csv [matches_sum])"
+ },
+ "d64.b5.solved_observed": {
+  "value": 809.0,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_observed (from analysis/block5/setups.csv [card=run])",
+  "n": 1024.0
+ },
+ "d64.b5.solved_expected": {
+  "value": 788.559889142,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_expected (from analysis/block5/setups.csv [card=run])",
+  "n": 1024.0,
+  "ci_lo": 762.168414277,
+  "ci_hi": 814.951364007,
+  "note": "sum_g 1-exp(-tries M_g/2^D); band = 1.96 sd of the Bernoulli sum"
+ },
+ "d64.b5.solved_z": {
+  "value": 1.5180135815300908,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_z (from analysis/block5/setups.csv [card=run])"
+ },
+ "d64.b5.solved_ratio": {
+  "value": 1.02592080974,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_ratio (from analysis/block5/setups.csv [card=run])",
+  "n": 1024.0,
+  "ci_lo": 0.9926972770770786,
+  "ci_hi": 1.0614451935369493,
+  "note": "interval = observed over the expected band's ends (expected's own sampling band, not a count interval)"
+ },
+ "d64.b5.solved_fraction_observed": {
+  "value": 0.7900390625,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_fraction_observed (from analysis/block5/setups.csv [card=run])"
+ },
+ "d64.b5.solved_fraction_if_law": {
+  "value": 0.7700780167406182,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_fraction_if_law (from 1-exp(-expected matches/N))"
+ },
+ "d64.b5.solved_t.frac_in_band": {
+  "value": 0.9436486620909181,
+  "unit": "fraction of stat lines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.frac_in_band (from analysis/block5/solved_groups_t.csv)",
+  "n": 20106.0,
+  "note": "pointwise 95% band, serially correlated points, so not a test"
+ },
+ "d64.b5.solved_t.frac_above_band": {
+  "value": 0.05635133790908187,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.frac_above_band (from analysis/block5/solved_groups_t.csv)",
+  "n": 20106.0
+ },
+ "d64.b5.solved_t.frac_below_band": {
+  "value": 0.0,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.frac_below_band (from analysis/block5/solved_groups_t.csv)",
+  "n": 20106.0
+ },
+ "d64.b5.solved_t.max_z": {
+  "value": 4.096017603687452,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.max_z (from analysis/block5/solved_groups_t.csv)",
+  "note": "max over lines with a nonzero band; the first outside points are at 0 to 2 groups, where the band is tiny"
+ },
+ "d64.b5.solved_t.max_z_after_100": {
+  "value": 2.336385783606778,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.max_z_after_100 (from analysis/block5/solved_groups_t.csv [expected>=100])"
+ },
+ "d64.b5.solved_t.first_out_s": {
+  "value": 287.796177149,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.first_out_s (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.last_out_s": {
+  "value": 4369.91317701,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.last_out_s (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.last_line_s": {
+  "value": 6231.13117719,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.last_line_s (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.lower_bound_lines": {
+  "value": 0.0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.lower_bound_lines (from analysis/block5/solved_groups_t.csv)",
+  "note": "0 = the listed-match cap never hit, solved count is exact"
+ },
+ "d64.b5.solved_t.at25.minutes": {
+  "value": 25.963046571625,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at25.minutes (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at25.observed": {
+  "value": 240.0,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at25.observed (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at25.expected": {
+  "value": 219.580113141,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at25.expected (from analysis/block5/solved_groups_t.csv)",
+  "ci_lo": 193.838011863,
+  "ci_hi": 245.322214419
+ },
+ "d64.b5.solved_t.at25.z": {
+  "value": 1.5547673366449255,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at25.z (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at50.minutes": {
+  "value": 51.92609314325,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at50.minutes (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at50.observed": {
+  "value": 503.0,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at50.observed (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at50.expected": {
+  "value": 473.086567843,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at50.expected (from analysis/block5/solved_groups_t.csv)",
+  "ci_lo": 441.817273368,
+  "ci_hi": 504.355862318
+ },
+ "d64.b5.solved_t.at50.z": {
+  "value": 1.8750127884911274,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at50.z (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at75.minutes": {
+  "value": 77.889139714875,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at75.minutes (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at75.observed": {
+  "value": 682.0,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at75.observed (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at75.expected": {
+  "value": 660.905080027,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at75.expected (from analysis/block5/solved_groups_t.csv)",
+  "ci_lo": 630.900626284,
+  "ci_hi": 690.909533769
+ },
+ "d64.b5.solved_t.at75.z": {
+  "value": 1.3779968634628097,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at75.z (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at100.minutes": {
+  "value": 103.8521862865,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at100.minutes (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at100.observed": {
+  "value": 809.0,
+  "unit": "groups",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at100.observed (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.solved_t.at100.expected": {
+  "value": 788.559889142,
+  "unit": "groups",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at100.expected (from analysis/block5/solved_groups_t.csv)",
+  "ci_lo": 762.168414277,
+  "ci_hi": 814.951364007
+ },
+ "d64.b5.solved_t.at100.z": {
+  "value": 1.5180135815300908,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.solved_t.at100.z (from analysis/block5/solved_groups_t.csv)"
+ },
+ "d64.b5.matches_t.frac_in_band": {
+  "value": 1.0,
+  "unit": "fraction of minutes",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.frac_in_band (from analysis/block5/matches_t.csv)",
+  "n": 104.0,
+  "note": "2.5%/97.5% Poisson quantiles of the expected"
+ },
+ "d64.b5.matches_t.minutes": {
+  "value": 104.0,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.minutes (from analysis/block5/matches_t.csv)"
+ },
+ "d64.b5.matches_t.min26.observed": {
+  "value": 262.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min26.observed (from analysis/block5/matches_t.csv [minute=26])"
+ },
+ "d64.b5.matches_t.min26.expected": {
+  "value": 247.142835617,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min26.expected (from analysis/block5/matches_t.csv [minute=26])",
+  "ci_lo": 217.0,
+  "ci_hi": 278.0
+ },
+ "d64.b5.matches_t.min52.observed": {
+  "value": 656.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min52.observed (from analysis/block5/matches_t.csv [minute=52])"
+ },
+ "d64.b5.matches_t.min52.expected": {
+  "value": 634.844409704,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min52.expected (from analysis/block5/matches_t.csv [minute=52])",
+  "ci_lo": 586.0,
+  "ci_hi": 685.0
+ },
+ "d64.b5.matches_t.min78.observed": {
+  "value": 1079.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min78.observed (from analysis/block5/matches_t.csv [minute=78])"
+ },
+ "d64.b5.matches_t.min78.expected": {
+  "value": 1062.14208627,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min78.expected (from analysis/block5/matches_t.csv [minute=78])",
+  "ci_lo": 999.0,
+  "ci_hi": 1126.0
+ },
+ "d64.b5.matches_t.min104.observed": {
+  "value": 1537.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min104.observed (from analysis/block5/matches_t.csv [minute=104])"
+ },
+ "d64.b5.matches_t.min104.expected": {
+  "value": 1505.29559636,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_t.min104.expected (from analysis/block5/matches_t.csv [minute=104])",
+  "ci_lo": 1430.0,
+  "ci_hi": 1582.0
+ },
+ "d64.all.D52.runs": {
+  "value": 26.0,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D52.runs (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D52.log2_tries": {
+  "value": 47.61674121052764,
+  "unit": "2^x tries",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D52.log2_tries (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D52.matches_observed": {
+  "value": 260761.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D52.matches_observed (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D52.matches_expected": {
+  "value": 260218.8126644863,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: all.D52.matches_expected (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D52.match_ratio": {
+  "value": 1.0020835823896128,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: all.D52.match_ratio (from analysis/all/summary.json pooled_by_D)",
+  "n": 260761.0,
+  "ci_lo": 0.9982410336515101,
+  "ci_hi": 1.005937261085921
+ },
+ "d64.all.D64.runs": {
+  "value": 8.0,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D64.runs (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D64.log2_tries": {
+  "value": 48.630737694152536,
+  "unit": "2^x tries",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D64.log2_tries (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D64.matches_observed": {
+  "value": 1541.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D64.matches_observed (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D64.matches_expected": {
+  "value": 1510.3177355921384,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: all.D64.matches_expected (from analysis/all/summary.json pooled_by_D)"
+ },
+ "d64.all.D64.match_ratio": {
+  "value": 1.020315105679291,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: all.D64.match_ratio (from analysis/all/summary.json pooled_by_D)",
+  "n": 1541.0,
+  "ci_lo": 0.9700025002899448,
+  "ci_hi": 1.072560535504974
+ },
+ "d64.all.D52.runs_ci_contains_1": {
+  "value": 26.0,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D52.runs_ci_contains_1 (from analysis/all/setups.csv [card=all, D=52, n>=100])",
+  "n": 26.0
+ },
+ "d64.all.D52.runs_total": {
+  "value": 26.0,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.D52.runs_total (from analysis/all/setups.csv [card=all, D=52, n>=100])"
+ },
+ "d64.b2.D64.matches_observed": {
+  "value": 4.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b2.D64.matches_observed (from analysis/block2/setups.csv [card=all, D=64])"
+ },
+ "d64.b2.D64.matches_expected": {
+  "value": 5.022139230981,
+  "unit": "matches",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b2.D64.matches_expected (from analysis/block2/setups.csv [card=all, D=64])"
+ },
+ "d64.b2.D64.poisson_p_ge_obs": {
+  "value": 0.7380681044117245,
+  "unit": "p",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b2.D64.poisson_p_ge_obs (from analysis/block2/setups.csv [card=all, D=64])",
+  "note": "P(count >= observed) under the law, across all block-2 D=64 runs"
+ },
+ "d64.b2.D64.runs": {
+  "value": 7.0,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b2.D64.runs (from analysis/block2/setups.csv)"
+ },
+ "d64.hw.3090.salad.D64.rate": {
+  "value": 28.9730752803,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D64.rate (from analysis/block2/setups.csv [run=f82723])",
+  "n": 3.0,
+  "ci_lo": 28.9263868807,
+  "ci_hi": 29.0766163103,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.3090.salad.D64.dph": {
+  "value": 0.09,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D64.dph (from analysis/block2/setups.csv [run=f82723])",
+  "n": 3.0,
+  "ci_lo": 0.09,
+  "ci_hi": 0.09
+ },
+ "d64.hw.3090.salad.D64.usd_per_2p40_in_task": {
+  "value": 0.0521645072336,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D64.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=f82723])",
+  "n": 3.0,
+  "ci_lo": 0.0485518914398,
+  "ci_hi": 0.0538802643667
+ },
+ "d64.hw.3090.salad.D64.usd_per_2p40_all_rented_tail": {
+  "value": 0.134626102631,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D64.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=f82723])",
+  "n": 3.0,
+  "ci_lo": 0.128514133478,
+  "ci_hi": 0.139967426271,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.3090.salad.D64.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.0566628698639,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D64.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=f82723])",
+  "n": 3.0,
+  "ci_lo": 0.0540903991026,
+  "ci_hi": 0.0589109831227
+ },
+ "d64.hw.3090.salad.D64.life_min": {
+  "value": 22.530478835166665,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D64.life_min (from analysis/block2/setups.csv [run=f82723])",
+  "n": 3.0
+ },
+ "d64.hw.3090.salad.D52.rate": {
+  "value": 28.9065503519,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D52.rate (from analysis/block2/setups.csv [run=a55e58])",
+  "n": 3.0,
+  "ci_lo": 28.8874980985,
+  "ci_hi": 29.1819872634,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.3090.salad.D52.dph": {
+  "value": 0.09,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D52.dph (from analysis/block2/setups.csv [run=a55e58])",
+  "n": 3.0,
+  "ci_lo": 0.09,
+  "ci_hi": 0.09
+ },
+ "d64.hw.3090.salad.D52.usd_per_2p40_in_task": {
+  "value": 0.0546262148027,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D52.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=a55e58])",
+  "n": 3.0,
+  "ci_lo": 0.0451321825243,
+  "ci_hi": 0.0553523938672
+ },
+ "d64.hw.3090.salad.D52.usd_per_2p40_all_rented_tail": {
+  "value": 0.161018501245,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D52.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=a55e58])",
+  "n": 3.0,
+  "ci_lo": 0.119119798594,
+  "ci_hi": 0.257612988675,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.3090.salad.D52.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.0681826859592,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D52.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=a55e58])",
+  "n": 3.0,
+  "ci_lo": 0.0504408360298,
+  "ci_hi": 0.109085262688
+ },
+ "d64.hw.3090.salad.D52.life_min": {
+  "value": 22.767756799833332,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.D52.life_min (from analysis/block2/setups.csv [run=a55e58])",
+  "n": 3.0
+ },
+ "d64.hw.3090.salad.mean.rate": {
+  "value": 28.9398128161,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.mean.rate (from analysis/block2/setups.csv [card=RTX 3090, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 28.9065503519,
+  "ci_hi": 28.9730752803,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.3090.salad.mean.usd_per_2p40_in_task": {
+  "value": 0.05339536101815,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.mean.usd_per_2p40_in_task (from analysis/block2/setups.csv [card=RTX 3090, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 0.0521645072336,
+  "ci_hi": 0.0546262148027,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.3090.salad.mean.usd_per_2p40_all_rented_tail": {
+  "value": 0.147822301938,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.salad.mean.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [card=RTX 3090, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 0.134626102631,
+  "ci_hi": 0.161018501245,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.3090.vast.D64.rate": {
+  "value": 28.8538413065,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D64.rate (from analysis/block2/setups.csv [run=53f865])",
+  "n": 3.0,
+  "ci_lo": 28.4853247196,
+  "ci_hi": 28.9825691981,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.3090.vast.D64.dph": {
+  "value": 0.169444444444,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D64.dph (from analysis/block2/setups.csv [run=53f865])",
+  "n": 3.0,
+  "ci_lo": 0.15,
+  "ci_hi": 0.181666666667
+ },
+ "d64.hw.3090.vast.D64.usd_per_2p40_in_task": {
+  "value": 0.106672613775,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D64.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=53f865])",
+  "n": 3.0,
+  "ci_lo": 0.0863705936868,
+  "ci_hi": 0.147650661332
+ },
+ "d64.hw.3090.vast.D64.usd_per_2p40_all_rented_tail": {
+  "value": 0.182055745031,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D64.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=53f865])",
+  "n": 3.0,
+  "ci_lo": 0.141780519366,
+  "ci_hi": 0.241251542191,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.3090.vast.D64.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.128117848419,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D64.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=53f865])",
+  "n": 3.0,
+  "ci_lo": 0.0997750171839,
+  "ci_hi": 0.169775628383
+ },
+ "d64.hw.3090.vast.D64.life_min": {
+  "value": 23.752844746833333,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D64.life_min (from analysis/block2/setups.csv [run=53f865])",
+  "n": 3.0
+ },
+ "d64.hw.3090.vast.D52.rate": {
+  "value": 28.7419832174,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D52.rate (from analysis/block2/setups.csv [run=5f4710])",
+  "n": 3.0,
+  "ci_lo": 28.3327642719,
+  "ci_hi": 28.8737168918,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.3090.vast.D52.dph": {
+  "value": 0.169444444444,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D52.dph (from analysis/block2/setups.csv [run=5f4710])",
+  "n": 3.0,
+  "ci_lo": 0.15,
+  "ci_hi": 0.181666666667
+ },
+ "d64.hw.3090.vast.D52.usd_per_2p40_in_task": {
+  "value": 0.105213093325,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D52.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=5f4710])",
+  "n": 3.0,
+  "ci_lo": 0.102044476383,
+  "ci_hi": 0.164119682238
+ },
+ "d64.hw.3090.vast.D52.usd_per_2p40_all_rented_tail": {
+  "value": 0.204022870571,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D52.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=5f4710])",
+  "n": 3.0,
+  "ci_lo": 0.172367948088,
+  "ci_hi": 0.268076998442,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.3090.vast.D52.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.142254656717,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D52.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=5f4710])",
+  "n": 3.0,
+  "ci_lo": 0.120183306977,
+  "ci_hi": 0.186916306394
+ },
+ "d64.hw.3090.vast.D52.life_min": {
+  "value": 23.03039829733333,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.D52.life_min (from analysis/block2/setups.csv [run=5f4710])",
+  "n": 3.0
+ },
+ "d64.hw.3090.vast.mean.rate": {
+  "value": 28.797912261950003,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.mean.rate (from analysis/block2/setups.csv [card=RTX 3090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 28.7419832174,
+  "ci_hi": 28.8538413065,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.3090.vast.mean.usd_per_2p40_in_task": {
+  "value": 0.10594285355,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.mean.usd_per_2p40_in_task (from analysis/block2/setups.csv [card=RTX 3090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.105213093325,
+  "ci_hi": 0.106672613775,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.3090.vast.mean.usd_per_2p40_all_rented_tail": {
+  "value": 0.19303930780099998,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.3090.vast.mean.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [card=RTX 3090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.182055745031,
+  "ci_hi": 0.204022870571,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.4090.salad.missing": {
+  "value": 0.0,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.salad.missing (from analysis/block2/setups.csv)",
+  "note": "no supply: both runs cancelled with $0 (ledger 'cancel', rented nothing after 10 min)"
+ },
+ "d64.hw.4090.vast.D64.rate": {
+  "value": 30.3192415082,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D64.rate (from analysis/block2/setups.csv [run=517b9c])",
+  "n": 3.0,
+  "ci_lo": 30.2820776864,
+  "ci_hi": 30.3256165491,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.4090.vast.D64.dph": {
+  "value": 0.381666666667,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D64.dph (from analysis/block2/setups.csv [run=517b9c])",
+  "n": 3.0,
+  "ci_lo": 0.355,
+  "ci_hi": 0.403333333333
+ },
+ "d64.hw.4090.vast.D64.usd_per_2p40_in_task": {
+  "value": 0.0866286087035,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D64.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=517b9c])",
+  "n": 3.0,
+  "ci_lo": 0.083044708351,
+  "ci_hi": 0.0919518140714
+ },
+ "d64.hw.4090.vast.D64.usd_per_2p40_all_rented_tail": {
+  "value": 0.160480316789,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D64.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=517b9c])",
+  "n": 3.0,
+  "ci_lo": 0.142236950813,
+  "ci_hi": 0.18826473546,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.4090.vast.D64.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.105961032211,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D64.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=517b9c])",
+  "n": 3.0,
+  "ci_lo": 0.0994013409074,
+  "ci_hi": 0.121042513238
+ },
+ "d64.hw.4090.vast.D64.life_min": {
+  "value": 18.006324283333335,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D64.life_min (from analysis/block2/setups.csv [run=517b9c])",
+  "n": 3.0
+ },
+ "d64.hw.4090.vast.D52.rate": {
+  "value": 30.2694482787,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D52.rate (from analysis/block2/setups.csv [run=9b2e85])",
+  "n": 3.0,
+  "ci_lo": 30.0949478724,
+  "ci_hi": 30.3058205577,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.4090.vast.D52.dph": {
+  "value": 0.356111111111,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D52.dph (from analysis/block2/setups.csv [run=9b2e85])",
+  "n": 3.0,
+  "ci_lo": 0.355,
+  "ci_hi": 0.363333333333
+ },
+ "d64.hw.4090.vast.D52.usd_per_2p40_in_task": {
+  "value": 0.0837748762073,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D52.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=9b2e85])",
+  "n": 3.0,
+  "ci_lo": 0.0836067877864,
+  "ci_hi": 0.0948420259858
+ },
+ "d64.hw.4090.vast.D52.usd_per_2p40_all_rented_tail": {
+  "value": 0.253015364909,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D52.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=9b2e85])",
+  "n": 3.0,
+  "ci_lo": 0.237091144819,
+  "ci_hi": 0.270004156904,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.4090.vast.D52.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.135402674741,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D52.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=9b2e85])",
+  "n": 3.0,
+  "ci_lo": 0.126880733814,
+  "ci_hi": 0.144494327644
+ },
+ "d64.hw.4090.vast.D52.life_min": {
+  "value": 11.512590567266667,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.D52.life_min (from analysis/block2/setups.csv [run=9b2e85])",
+  "n": 3.0
+ },
+ "d64.hw.4090.vast.mean.rate": {
+  "value": 30.294344893450003,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.mean.rate (from analysis/block2/setups.csv [card=RTX 4090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 30.2694482787,
+  "ci_hi": 30.3192415082,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.4090.vast.mean.usd_per_2p40_in_task": {
+  "value": 0.08520174245539999,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.mean.usd_per_2p40_in_task (from analysis/block2/setups.csv [card=RTX 4090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.0837748762073,
+  "ci_hi": 0.0866286087035,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.4090.vast.mean.usd_per_2p40_all_rented_tail": {
+  "value": 0.206747840849,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.4090.vast.mean.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [card=RTX 4090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.160480316789,
+  "ci_hi": 0.253015364909,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5080.salad.D52.rate": {
+  "value": 29.3689727436,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D52.rate (from analysis/block2/setups.csv [run=4879c1])",
+  "n": 3.0,
+  "ci_lo": 29.2355003245,
+  "ci_hi": 29.5642402374,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5080.salad.D52.dph": {
+  "value": 0.15,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D52.dph (from analysis/block2/setups.csv [run=4879c1])",
+  "n": 3.0,
+  "ci_lo": 0.15,
+  "ci_hi": 0.15
+ },
+ "d64.hw.5080.salad.D52.usd_per_2p40_in_task": {
+  "value": 0.066076472063,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D52.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=4879c1])",
+  "n": 3.0,
+  "ci_lo": 0.0577119135429,
+  "ci_hi": 0.0724813124908
+ },
+ "d64.hw.5080.salad.D52.usd_per_2p40_all_rented_tail": {
+  "value": 0.268846487445,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D52.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=4879c1])",
+  "n": 3.0,
+  "ci_lo": 0.195612197027,
+  "ci_hi": 0.881701590646,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5080.salad.D52.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.114562723226,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D52.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=4879c1])",
+  "n": 3.0,
+  "ci_lo": 0.0833556212714,
+  "ci_hi": 0.375716775239
+ },
+ "d64.hw.5080.salad.D52.life_min": {
+  "value": 23.018912184166666,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D52.life_min (from analysis/block2/setups.csv [run=4879c1])",
+  "n": 3.0
+ },
+ "d64.hw.5080.salad.D64.rate": {
+  "value": 29.5468258009,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D64.rate (from analysis/block2/setups.csv [run=9c9b06])",
+  "n": 3.0,
+  "ci_lo": 29.3934583234,
+  "ci_hi": 29.5563593637,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5080.salad.D64.dph": {
+  "value": 0.15,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D64.dph (from analysis/block2/setups.csv [run=9c9b06])",
+  "n": 3.0,
+  "ci_lo": 0.15,
+  "ci_hi": 0.15
+ },
+ "d64.hw.5080.salad.D64.usd_per_2p40_in_task": {
+  "value": 0.0584127620182,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D64.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=9c9b06])",
+  "n": 3.0,
+  "ci_lo": 0.0580280335881,
+  "ci_hi": 0.0649644780064
+ },
+ "d64.hw.5080.salad.D64.usd_per_2p40_all_rented_tail": {
+  "value": 0.165188645357,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D64.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=9c9b06])",
+  "n": 3.0,
+  "ci_lo": 0.153736289723,
+  "ci_hi": 0.184917491448,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5080.salad.D64.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.0688595091759,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D64.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=9c9b06])",
+  "n": 3.0,
+  "ci_lo": 0.0640855515825,
+  "ci_hi": 0.0770835529985
+ },
+ "d64.hw.5080.salad.D64.life_min": {
+  "value": 22.159907885333332,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.D64.life_min (from analysis/block2/setups.csv [run=9c9b06])",
+  "n": 3.0
+ },
+ "d64.hw.5080.salad.mean.rate": {
+  "value": 29.45789927225,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.mean.rate (from analysis/block2/setups.csv [card=RTX 5080, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 29.3689727436,
+  "ci_hi": 29.5468258009,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5080.salad.mean.usd_per_2p40_in_task": {
+  "value": 0.0622446170406,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.mean.usd_per_2p40_in_task (from analysis/block2/setups.csv [card=RTX 5080, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 0.0584127620182,
+  "ci_hi": 0.066076472063,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5080.salad.mean.usd_per_2p40_all_rented_tail": {
+  "value": 0.217017566401,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.salad.mean.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [card=RTX 5080, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 0.165188645357,
+  "ci_hi": 0.268846487445,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5080.vast.D64.rate": {
+  "value": 29.3932202947,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D64.rate (from analysis/block2/setups.csv [run=e83e38])",
+  "n": 3.0,
+  "ci_lo": 29.366817271,
+  "ci_hi": 29.5088467178,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5080.vast.D64.dph": {
+  "value": 0.232,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D64.dph (from analysis/block2/setups.csv [run=e83e38])",
+  "n": 3.0,
+  "ci_lo": 0.203333333333,
+  "ci_hi": 0.236666666667
+ },
+ "d64.hw.5080.vast.D64.usd_per_2p40_in_task": {
+  "value": 0.0927549960336,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D64.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=e83e38])",
+  "n": 3.0,
+  "ci_lo": 0.0880774896821,
+  "ci_hi": 0.104409867361
+ },
+ "d64.hw.5080.vast.D64.usd_per_2p40_all_rented_tail": {
+  "value": 0.174531553887,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D64.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=e83e38])",
+  "n": 3.0,
+  "ci_lo": 0.153792957449,
+  "ci_hi": 0.211763508729,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5080.vast.D64.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.124923596077,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D64.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=e83e38])",
+  "n": 3.0,
+  "ci_lo": 0.11007963241,
+  "ci_hi": 0.151572930162
+ },
+ "d64.hw.5080.vast.D64.life_min": {
+  "value": 25.1821686665,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D64.life_min (from analysis/block2/setups.csv [run=e83e38])",
+  "n": 3.0
+ },
+ "d64.hw.5080.vast.D52.rate": {
+  "value": 29.4727456139,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D52.rate (from analysis/block2/setups.csv [run=61a122])",
+  "n": 3.0,
+  "ci_lo": 29.3860865013,
+  "ci_hi": 29.4777755556,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5080.vast.D52.dph": {
+  "value": 0.233175111111,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D52.dph (from analysis/block2/setups.csv [run=61a122])",
+  "n": 3.0,
+  "ci_lo": 0.218888888889,
+  "ci_hi": 0.236666666667
+ },
+ "d64.hw.5080.vast.D52.usd_per_2p40_in_task": {
+  "value": 0.0970183614319,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D52.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=61a122])",
+  "n": 3.0,
+  "ci_lo": 0.0894182971025,
+  "ci_hi": 0.101504670581
+ },
+ "d64.hw.5080.vast.D52.usd_per_2p40_all_rented_tail": {
+  "value": 0.211265945399,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D52.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=61a122])",
+  "n": 3.0,
+  "ci_lo": 0.186703671589,
+  "ci_hi": 0.255427353833,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5080.vast.D52.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.136308861649,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D52.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=61a122])",
+  "n": 3.0,
+  "ci_lo": 0.120461274021,
+  "ci_hi": 0.164801817771
+ },
+ "d64.hw.5080.vast.D52.life_min": {
+  "value": 18.184920600999998,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.D52.life_min (from analysis/block2/setups.csv [run=61a122])",
+  "n": 3.0
+ },
+ "d64.hw.5080.vast.mean.rate": {
+  "value": 29.4329829543,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.mean.rate (from analysis/block2/setups.csv [card=RTX 5080, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 29.3932202947,
+  "ci_hi": 29.4727456139,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5080.vast.mean.usd_per_2p40_in_task": {
+  "value": 0.09488667873275,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.mean.usd_per_2p40_in_task (from analysis/block2/setups.csv [card=RTX 5080, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.0927549960336,
+  "ci_hi": 0.0970183614319,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5080.vast.mean.usd_per_2p40_all_rented_tail": {
+  "value": 0.19289874964300002,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5080.vast.mean.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [card=RTX 5080, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.174531553887,
+  "ci_hi": 0.211265945399,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5090.salad.D64.rate": {
+  "value": 30.3774675914,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D64.rate (from analysis/block2/setups.csv [run=c7f8d1])",
+  "n": 3.0,
+  "ci_lo": 30.1846452093,
+  "ci_hi": 30.5334767384,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5090.salad.D64.dph": {
+  "value": 0.25,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D64.dph (from analysis/block2/setups.csv [run=c7f8d1])",
+  "n": 3.0,
+  "ci_lo": 0.25,
+  "ci_hi": 0.25
+ },
+ "d64.hw.5090.salad.D64.usd_per_2p40_in_task": {
+  "value": 0.0547404542703,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D64.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=c7f8d1])",
+  "n": 3.0,
+  "ci_lo": 0.0491297963916,
+  "ci_hi": 0.0625682081966
+ },
+ "d64.hw.5090.salad.D64.usd_per_2p40_all_rented_tail": {
+  "value": 0.172059136719,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D64.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=c7f8d1])",
+  "n": 3.0,
+  "ci_lo": 0.159730772058,
+  "ci_hi": 0.181256074658,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5090.salad.D64.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.0734011774209,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D64.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=c7f8d1])",
+  "n": 3.0,
+  "ci_lo": 0.0681418433395,
+  "ci_hi": 0.0773246312186
+ },
+ "d64.hw.5090.salad.D64.life_min": {
+  "value": 23.063891816166667,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D64.life_min (from analysis/block2/setups.csv [run=c7f8d1])",
+  "n": 3.0
+ },
+ "d64.hw.5090.salad.D52.rate": {
+  "value": 30.2541636077,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D52.rate (from analysis/block2/setups.csv [run=34ee14])",
+  "n": 3.0,
+  "ci_lo": 30.2230804258,
+  "ci_hi": 30.4691721221,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5090.salad.D52.dph": {
+  "value": 0.25,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D52.dph (from analysis/block2/setups.csv [run=34ee14])",
+  "n": 3.0,
+  "ci_lo": 0.25,
+  "ci_hi": 0.25
+ },
+ "d64.hw.5090.salad.D52.usd_per_2p40_in_task": {
+  "value": 0.0596247532582,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D52.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=34ee14])",
+  "n": 3.0,
+  "ci_lo": 0.0513691740222,
+  "ci_hi": 0.0609233204017
+ },
+ "d64.hw.5090.salad.D52.usd_per_2p40_all_rented_tail": {
+  "value": 0.344105979334,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D52.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=34ee14])",
+  "n": 3.0,
+  "ci_lo": 0.291476434528,
+  "ci_hi": 0.389419096477,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5090.salad.D52.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.089895876639,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D52.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=34ee14])",
+  "n": 3.0,
+  "ci_lo": 0.0761466849609,
+  "ci_hi": 0.101733690085
+ },
+ "d64.hw.5090.salad.D52.life_min": {
+  "value": 10.962476102516666,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.D52.life_min (from analysis/block2/setups.csv [run=34ee14])",
+  "n": 3.0
+ },
+ "d64.hw.5090.salad.mean.rate": {
+  "value": 30.31581559955,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.mean.rate (from analysis/block2/setups.csv [card=RTX 5090, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 30.2541636077,
+  "ci_hi": 30.3774675914,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5090.salad.mean.usd_per_2p40_in_task": {
+  "value": 0.057182603764249995,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.mean.usd_per_2p40_in_task (from analysis/block2/setups.csv [card=RTX 5090, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 0.0547404542703,
+  "ci_hi": 0.0596247532582,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5090.salad.mean.usd_per_2p40_all_rented_tail": {
+  "value": 0.2580825580265,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.salad.mean.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [card=RTX 5090, vendor=salad])",
+  "n": 6.0,
+  "ci_lo": 0.172059136719,
+  "ci_hi": 0.344105979334,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5090.vast.D64.rate": {
+  "value": 30.4061480488,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D64.rate (from analysis/block2/setups.csv [run=ba5251])",
+  "n": 3.0,
+  "ci_lo": 30.4029551037,
+  "ci_hi": 30.4889657809,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5090.vast.D64.dph": {
+  "value": 0.457888888889,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D64.dph (from analysis/block2/setups.csv [run=ba5251])",
+  "n": 3.0,
+  "ci_lo": 0.457888888889,
+  "ci_hi": 0.457888888889
+ },
+ "d64.hw.5090.vast.D64.usd_per_2p40_in_task": {
+  "value": 0.0982867139911,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D64.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=ba5251])",
+  "n": 3.0,
+  "ci_lo": 0.0928034654921,
+  "ci_hi": 0.0985044811606
+ },
+ "d64.hw.5090.vast.D64.usd_per_2p40_all_rented_tail": {
+  "value": 0.161892296322,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D64.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=ba5251])",
+  "n": 3.0,
+  "ci_lo": 0.151077105142,
+  "ci_hi": 0.171965850063,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5090.vast.D64.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.112482928026,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D64.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=ba5251])",
+  "n": 3.0,
+  "ci_lo": 0.10496852247,
+  "ci_hi": 0.119482043156
+ },
+ "d64.hw.5090.vast.D64.life_min": {
+  "value": 22.7655062,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D64.life_min (from analysis/block2/setups.csv [run=ba5251])",
+  "n": 3.0
+ },
+ "d64.hw.5090.vast.D52.rate": {
+  "value": 30.3999842247,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D52.rate (from analysis/block2/setups.csv [run=a8e7f7])",
+  "n": 3.0,
+  "ci_lo": 30.3946885319,
+  "ci_hi": 30.5068686091,
+  "note": "median over the run's searching machines; 95% bootstrap over 3 machines"
+ },
+ "d64.hw.5090.vast.D52.dph": {
+  "value": 0.457888888889,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D52.dph (from analysis/block2/setups.csv [run=a8e7f7])",
+  "n": 3.0,
+  "ci_lo": 0.457888888889,
+  "ci_hi": 0.457888888889
+ },
+ "d64.hw.5090.vast.D52.usd_per_2p40_in_task": {
+  "value": 0.0987075361385,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D52.usd_per_2p40_in_task (from analysis/block2/setups.csv [run=a8e7f7])",
+  "n": 3.0,
+  "ci_lo": 0.0916589558852,
+  "ci_hi": 0.099070527161
+ },
+ "d64.hw.5090.vast.D52.usd_per_2p40_all_rented_tail": {
+  "value": 0.297560559192,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D52.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [run=a8e7f7])",
+  "n": 3.0,
+  "ci_lo": 0.277170279009,
+  "ci_hi": 0.3097139315,
+  "note": "rented time + one assumed billing tail per machine"
+ },
+ "d64.hw.5090.vast.D52.usd_per_2p40_all_rented_no_tail": {
+  "value": 0.148816068729,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D52.usd_per_2p40_all_rented_no_tail (from analysis/block2/setups.csv [run=a8e7f7])",
+  "n": 3.0,
+  "ci_lo": 0.140052883768,
+  "ci_hi": 0.155897213045
+ },
+ "d64.hw.5090.vast.D52.life_min": {
+  "value": 10.21408578555,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.D52.life_min (from analysis/block2/setups.csv [run=a8e7f7])",
+  "n": 3.0
+ },
+ "d64.hw.5090.vast.mean.rate": {
+  "value": 30.40306613675,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.mean.rate (from analysis/block2/setups.csv [card=RTX 5090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 30.3999842247,
+  "ci_hi": 30.4061480488,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5090.vast.mean.usd_per_2p40_in_task": {
+  "value": 0.0984971250648,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.mean.usd_per_2p40_in_task (from analysis/block2/setups.csv [card=RTX 5090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.0982867139911,
+  "ci_hi": 0.0987075361385,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.hw.5090.vast.mean.usd_per_2p40_all_rented_tail": {
+  "value": 0.22972642775699997,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: hw.5090.vast.mean.usd_per_2p40_all_rented_tail (from analysis/block2/setups.csv [card=RTX 5090, vendor=vast])",
+  "n": 6.0,
+  "ci_lo": 0.161892296322,
+  "ci_hi": 0.297560559192,
+  "note": "mean of the D=52 and D=64 runs (3 machines each); lo/hi are the two runs' values, not a CI"
+ },
+ "d64.noise.replicate_pairs": {
+  "value": 7.0,
+  "unit": "card x provider pairs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: noise.replicate_pairs (from analysis/block2/setups.csv)",
+  "note": "D=52 vs D=64 runs of one card x provider; D is assumed not to change the per-try speed"
+ },
+ "d64.noise.rate_log2_sd_per_run": {
+  "value": 0.07201935028092477,
+  "unit": "log2 units",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: noise.rate_log2_sd_per_run (from analysis/block2/setups.csv replicate pairs)",
+  "n": 7.0,
+  "note": "sqrt(mean(diff^2)/2)"
+ },
+ "d64.noise.cost_ln_sd_per_run": {
+  "value": 0.04470391212838023,
+  "unit": "ln units",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: noise.cost_ln_sd_per_run (from analysis/block2/setups.csv replicate pairs)",
+  "n": 7.0,
+  "note": "sqrt(mean(ln ratio^2)/2), in-task $ per 2^40"
+ },
+ "d64.noise.rate_max_pair_diff": {
+  "value": 0.17785305729999834,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: noise.rate_max_pair_diff (from analysis/block2/setups.csv replicate pairs)"
+ },
+ "d64.noise.tail_ln_sd_per_run": {
+  "value": 0.3136094403116463,
+  "unit": "ln units",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: noise.tail_ln_sd_per_run (from analysis/block2/setups.csv replicate pairs)",
+  "n": 7.0,
+  "note": "same, for the all-rented-with-tail $ per 2^40 (assumed tails)"
+ },
+ "d64.noise.tail_max_pair_ratio": {
+  "value": 1.999928547217925,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: noise.tail_max_pair_ratio (from analysis/block2/setups.csv replicate pairs)"
+ },
+ "d64.noise.cost_two_run_95pct_factor": {
+  "value": 1.1319173021711615,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: noise.cost_two_run_95pct_factor (from analysis/block2/setups.csv replicate pairs)",
+  "note": "two single runs' in-task costs differ by more than this factor only ~5% of the time under noise alone"
+ },
+ "d64.machine_rate.3090.salad.K_le_2p24": {
+  "value": 29.008220686849995,
+  "unit": "2^x tries/s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.3090.salad.K_le_2p24 (from analysis/all/machines.csv [card=RTX 3090, vendor=salad, K<=2^24])",
+  "n": 18.0,
+  "ci_lo": 28.95232164994037,
+  "ci_hi": 29.06411972375962,
+  "note": "mean of per-machine sustained log2 rate; the interval is on the mean"
+ },
+ "d64.machine_rate.3090.salad.K_le_2p24.sd": {
+  "value": 0.12099975936916472,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.3090.salad.K_le_2p24.sd (from analysis/all/machines.csv [card=RTX 3090, vendor=salad, K<=2^24])",
+  "n": 18.0
+ },
+ "d64.machine_rate.3090.vast.K_le_2p24": {
+  "value": 28.711699934216668,
+  "unit": "2^x tries/s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.3090.vast.K_le_2p24 (from analysis/all/machines.csv [card=RTX 3090, vendor=vast, K<=2^24])",
+  "n": 6.0,
+  "ci_lo": 28.510675242469482,
+  "ci_hi": 28.912724625963854,
+  "note": "mean of per-machine sustained log2 rate; the interval is on the mean"
+ },
+ "d64.machine_rate.3090.vast.K_le_2p24.sd": {
+  "value": 0.25122853085759245,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.3090.vast.K_le_2p24.sd (from analysis/all/machines.csv [card=RTX 3090, vendor=vast, K<=2^24])",
+  "n": 6.0
+ },
+ "d64.machine_rate.4090.vast.K_le_2p24": {
+  "value": 30.26619207541667,
+  "unit": "2^x tries/s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.4090.vast.K_le_2p24 (from analysis/all/machines.csv [card=RTX 4090, vendor=vast, K<=2^24])",
+  "n": 6.0,
+  "ci_lo": 30.19689241446171,
+  "ci_hi": 30.335491736371626,
+  "note": "mean of per-machine sustained log2 rate; the interval is on the mean"
+ },
+ "d64.machine_rate.4090.vast.K_le_2p24.sd": {
+  "value": 0.08660653504465489,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.4090.vast.K_le_2p24.sd (from analysis/all/machines.csv [card=RTX 4090, vendor=vast, K<=2^24])",
+  "n": 6.0
+ },
+ "d64.machine_rate.5080.salad.K_le_2p24": {
+  "value": 29.432723739910795,
+  "unit": "2^x tries/s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5080.salad.K_le_2p24 (from analysis/all/machines.csv [card=RTX 5080, vendor=salad, K<=2^24])",
+  "n": 139.0,
+  "ci_lo": 29.4121074044883,
+  "ci_hi": 29.45334007533329,
+  "note": "mean of per-machine sustained log2 rate; the interval is on the mean"
+ },
+ "d64.machine_rate.5080.salad.K_le_2p24.sd": {
+  "value": 0.12401173975276666,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5080.salad.K_le_2p24.sd (from analysis/all/machines.csv [card=RTX 5080, vendor=salad, K<=2^24])",
+  "n": 139.0
+ },
+ "d64.machine_rate.5080.vast.K_le_2p24": {
+  "value": 29.42771202987467,
+  "unit": "2^x tries/s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5080.vast.K_le_2p24 (from analysis/all/machines.csv [card=RTX 5080, vendor=vast, K<=2^24])",
+  "n": 75.0,
+  "ci_lo": 29.401537561535015,
+  "ci_hi": 29.453886498214324,
+  "note": "mean of per-machine sustained log2 rate; the interval is on the mean"
+ },
+ "d64.machine_rate.5080.vast.K_le_2p24.sd": {
+  "value": 0.11565180873822466,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5080.vast.K_le_2p24.sd (from analysis/all/machines.csv [card=RTX 5080, vendor=vast, K<=2^24])",
+  "n": 75.0
+ },
+ "d64.machine_rate.5090.salad.K_le_2p24": {
+  "value": 30.254572590874997,
+  "unit": "2^x tries/s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5090.salad.K_le_2p24 (from analysis/all/machines.csv [card=RTX 5090, vendor=salad, K<=2^24])",
+  "n": 12.0,
+  "ci_lo": 30.15039581765211,
+  "ci_hi": 30.358749364097882,
+  "note": "mean of per-machine sustained log2 rate; the interval is on the mean"
+ },
+ "d64.machine_rate.5090.salad.K_le_2p24.sd": {
+  "value": 0.18412190223532693,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5090.salad.K_le_2p24.sd (from analysis/all/machines.csv [card=RTX 5090, vendor=salad, K<=2^24])",
+  "n": 12.0
+ },
+ "d64.machine_rate.5090.vast.K_le_2p24": {
+  "value": 30.433268383183332,
+  "unit": "2^x tries/s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5090.vast.K_le_2p24 (from analysis/all/machines.csv [card=RTX 5090, vendor=vast, K<=2^24])",
+  "n": 6.0,
+  "ci_lo": 30.39283052097983,
+  "ci_hi": 30.473706245386833,
+  "note": "mean of per-machine sustained log2 rate; the interval is on the mean"
+ },
+ "d64.machine_rate.5090.vast.K_le_2p24.sd": {
+  "value": 0.05053680035079218,
+  "unit": "log2 units",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.5090.vast.K_le_2p24.sd (from analysis/all/machines.csv [card=RTX 5090, vendor=vast, K<=2^24])",
+  "n": 6.0
+ },
+ "d64.machine_rate.sd_pooled": {
+  "value": 0.12679646856182827,
+  "unit": "log2 units",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.sd_pooled (from analysis/all/machines.csv, K<=2^24)",
+  "n": 262.0,
+  "note": "pooled within card x provider, per machine"
+ },
+ "d64.machine_rate.sd_of_3_machine_median": {
+  "value": 0.09174904878892819,
+  "unit": "log2 units",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: machine_rate.sd_of_3_machine_median (from analysis/all/machines.csv)",
+  "note": "asymptotic sd of a median of 3 normal draws"
+ },
+ "d64.b5.salad.machines_rented": {
+  "value": 84.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.machines_rented (from analysis/block5/setups.csv [vendor=salad])"
+ },
+ "d64.b5.salad.machines_searching": {
+  "value": 51.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.machines_searching (from analysis/block5/setups.csv [vendor=salad])"
+ },
+ "d64.b5.salad.machines_bid": {
+  "value": 0.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.machines_bid (from analysis/block5/setups.csv [vendor=salad])"
+ },
+ "d64.b5.salad.rate": {
+  "value": 29.4384577793,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.rate (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 51.0,
+  "ci_lo": 29.3767147138,
+  "ci_hi": 29.472847928,
+  "note": "median over searching machines; 95% bootstrap over machines"
+ },
+ "d64.b5.salad.log2_tries": {
+  "value": 47.4498901158,
+  "unit": "2^x tries",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.log2_tries (from analysis/block5/setups.csv [vendor=salad])"
+ },
+ "d64.b5.salad.dph": {
+  "value": 0.15,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.dph (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 84.0,
+  "ci_lo": 0.15,
+  "ci_hi": 0.15
+ },
+ "d64.b5.salad.usd_per_2p40_in_task": {
+  "value": 0.0629694307421,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.usd_per_2p40_in_task (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 51.0,
+  "ci_lo": 0.0614861500903,
+  "ci_hi": 0.0657228339649
+ },
+ "d64.b5.salad.usd_per_2p40_all_rented": {
+  "value": 0.0950951483128,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.usd_per_2p40_all_rented (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 84.0,
+  "ci_lo": 0.0875713166856,
+  "ci_hi": 0.106426750502
+ },
+ "d64.b5.salad.usd_per_2p40_all_rented_tail_k1": {
+  "value": 0.132329225893,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.usd_per_2p40_all_rented_tail_k1 (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 84.0,
+  "ci_lo": 0.11942931978,
+  "ci_hi": 0.15171107056
+ },
+ "d64.b5.salad.usd_per_2p40_all_rented_tail_k2": {
+  "value": 0.169563303473,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.usd_per_2p40_all_rented_tail_k2 (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 84.0,
+  "ci_lo": 0.151313796556,
+  "ci_hi": 0.196569461844
+ },
+ "d64.b5.salad.matches_per_usd_in_task": {
+  "value": 63.5228864683,
+  "unit": "matches/$ (expected, at the run's D)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.matches_per_usd_in_task (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 51.0,
+  "ci_lo": 60.861648208,
+  "ci_hi": 65.0553009763
+ },
+ "d64.b5.salad.matches_per_usd_all_rented_tail_k1": {
+  "value": 30.2276384753,
+  "unit": "matches/$ (expected, at the run's D)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.matches_per_usd_all_rented_tail_k1 (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 84.0,
+  "ci_lo": 26.3659071498,
+  "ci_hi": 33.4926130983
+ },
+ "d64.b5.salad.life_min_median": {
+  "value": 107.26957776549999,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.life_min_median (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 84.0,
+  "ci_lo": 50.543803684,
+  "ci_hi": 107.26957776549999
+ },
+ "d64.b5.salad.launch_yield": {
+  "value": 0.6071428571428571,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.launch_yield (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 84.0,
+  "note": "machines that ever returned a counted stat line / rented"
+ },
+ "d64.b5.salad.matches_observed": {
+  "value": 701.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.matches_observed (from analysis/block5/setups.csv [vendor=salad])"
+ },
+ "d64.b5.salad.match_ratio": {
+  "value": 1.00234594407,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.salad.match_ratio (from analysis/block5/setups.csv [vendor=salad])",
+  "n": 701.0,
+  "ci_lo": 0.929508923711,
+  "ci_hi": 1.07937410951
+ },
+ "d64.b5.vast.machines_rented": {
+  "value": 91.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.machines_rented (from analysis/block5/setups.csv [vendor=vast])"
+ },
+ "d64.b5.vast.machines_searching": {
+  "value": 84.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.machines_searching (from analysis/block5/setups.csv [vendor=vast])"
+ },
+ "d64.b5.vast.machines_bid": {
+  "value": 18.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.machines_bid (from analysis/block5/setups.csv [vendor=vast])"
+ },
+ "d64.b5.vast.rate": {
+  "value": 29.3370535992,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.rate (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 84.0,
+  "ci_lo": 29.3206438193,
+  "ci_hi": 29.3589645145,
+  "note": "median over searching machines; 95% bootstrap over machines"
+ },
+ "d64.b5.vast.log2_tries": {
+  "value": 47.6545219227,
+  "unit": "2^x tries",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.log2_tries (from analysis/block5/setups.csv [vendor=vast])"
+ },
+ "d64.b5.vast.dph": {
+  "value": 0.261666666667,
+  "unit": "$/h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.dph (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 91.0,
+  "ci_lo": 0.248333333333,
+  "ci_hi": 0.275
+ },
+ "d64.b5.vast.usd_per_2p40_in_task": {
+  "value": 0.119005461985,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.usd_per_2p40_in_task (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 84.0,
+  "ci_lo": 0.111895885202,
+  "ci_hi": 0.126123773142
+ },
+ "d64.b5.vast.usd_per_2p40_all_rented": {
+  "value": 0.151463777614,
+  "unit": "$ per 2^40 tries",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.usd_per_2p40_all_rented (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 91.0,
+  "ci_lo": 0.141849925894,
+  "ci_hi": 0.163645085319
+ },
+ "d64.b5.vast.usd_per_2p40_all_rented_tail_k1": {
+  "value": 0.171694844249,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.usd_per_2p40_all_rented_tail_k1 (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 91.0,
+  "ci_lo": 0.160626567809,
+  "ci_hi": 0.185519896131
+ },
+ "d64.b5.vast.usd_per_2p40_all_rented_tail_k2": {
+  "value": 0.191925910883,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.usd_per_2p40_all_rented_tail_k2 (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 91.0,
+  "ci_lo": 0.179397743373,
+  "ci_hi": 0.207571376354
+ },
+ "d64.b5.vast.matches_per_usd_in_task": {
+  "value": 33.6119026242,
+  "unit": "matches/$ (expected, at the run's D)",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.matches_per_usd_in_task (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 84.0,
+  "ci_lo": 31.7148773808,
+  "ci_hi": 35.7475164774
+ },
+ "d64.b5.vast.matches_per_usd_all_rented_tail_k1": {
+  "value": 23.2971468508,
+  "unit": "matches/$ (expected, at the run's D)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.matches_per_usd_all_rented_tail_k1 (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 91.0,
+  "ci_lo": 21.5610297516,
+  "ci_hi": 24.9024806702
+ },
+ "d64.b5.vast.life_min_median": {
+  "value": 83.08292740183333,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.life_min_median (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 91.0,
+  "ci_lo": 67.71621073083334,
+  "ci_hi": 101.82309869933333
+ },
+ "d64.b5.vast.launch_yield": {
+  "value": 0.9230769230769231,
+  "unit": "fraction",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.launch_yield (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 91.0,
+  "note": "machines that ever returned a counted stat line / rented"
+ },
+ "d64.b5.vast.matches_observed": {
+  "value": 836.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.matches_observed (from analysis/block5/setups.csv [vendor=vast])"
+ },
+ "d64.b5.vast.match_ratio": {
+  "value": 1.03730288292,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.vast.match_ratio (from analysis/block5/setups.csv [vendor=vast])",
+  "n": 836.0,
+  "ci_lo": 0.968169966374,
+  "ci_hi": 1.11006887812
+ },
+ "d64.b5.all.machines_rented": {
+  "value": 175.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.all.machines_rented (from analysis/block5/setups.csv [vendor=all])"
+ },
+ "d64.b5.all.machines_searching": {
+  "value": 135.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.all.machines_searching (from analysis/block5/setups.csv [vendor=all])"
+ },
+ "d64.b5.all.machines_bid": {
+  "value": 18.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.all.machines_bid (from analysis/block5/setups.csv [vendor=all])"
+ },
+ "d64.b5.all.rate": {
+  "value": 29.3589645145,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.all.rate (from analysis/block5/setups.csv [vendor=all])",
+  "n": 135.0,
+  "ci_lo": 29.3332529541,
+  "ci_hi": 29.3781492846,
+  "note": "median over searching machines; 95% bootstrap over machines"
+ },
+ "d64.b5.all.log2_tries": {
+  "value": 48.5558311029,
+  "unit": "2^x tries",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.all.log2_tries (from analysis/block5/setups.csv [vendor=all])"
+ },
+ "d64.b5.all.dph": {
+  "value": 0.15,
+  "unit": "$/h",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.all.dph (from analysis/block5/setups.csv [vendor=all])",
+  "n": 175.0,
+  "ci_lo": 0.15,
+  "ci_hi": 0.212502222222
+ },
+ "d64.b5.all.usd_per_2p40_in_task": {
+  "value": 0.0997696324046,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.all.usd_per_2p40_in_task (from analysis/block5/setups.csv [vendor=all])",
+  "n": 135.0,
+  "ci_lo": 0.0773780349062,
+  "ci_hi": 0.108207878316
+ },
+ "d64.b5.all.usd_per_2p40_all_rented": {
+  "value": 0.125274949587,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.all.usd_per_2p40_all_rented (from analysis/block5/setups.csv [vendor=all])",
+  "n": 175.0,
+  "ci_lo": 0.115876265235,
+  "ci_hi": 0.135219122182
+ },
+ "d64.b5.all.usd_per_2p40_all_rented_tail_k1": {
+  "value": 0.153405603902,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.all.usd_per_2p40_all_rented_tail_k1 (from analysis/block5/setups.csv [vendor=all])",
+  "n": 175.0,
+  "ci_lo": 0.142717476272,
+  "ci_hi": 0.165470197287
+ },
+ "d64.b5.all.usd_per_2p40_all_rented_tail_k2": {
+  "value": 0.181536258217,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.all.usd_per_2p40_all_rented_tail_k2 (from analysis/block5/setups.csv [vendor=all])",
+  "n": 175.0,
+  "ci_lo": 0.168929093155,
+  "ci_hi": 0.196755803994
+ },
+ "d64.b5.all.matches_per_usd_in_task": {
+  "value": 40.0923598052,
+  "unit": "matches/$ (expected, at the run's D)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.all.matches_per_usd_in_task (from analysis/block5/setups.csv [vendor=all])",
+  "n": 135.0,
+  "ci_lo": 36.96588513,
+  "ci_hi": 51.694256708
+ },
+ "d64.b5.all.matches_per_usd_all_rented_tail_k1": {
+  "value": 26.0746667544,
+  "unit": "matches/$ (expected, at the run's D)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.all.matches_per_usd_all_rented_tail_k1 (from analysis/block5/setups.csv [vendor=all])",
+  "n": 175.0,
+  "ci_lo": 24.1735373837,
+  "ci_hi": 28.0274014401
+ },
+ "d64.b5.all.life_min_median": {
+  "value": 91.55683550033334,
+  "unit": "min",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.all.life_min_median (from analysis/block5/setups.csv [vendor=all])",
+  "n": 175.0,
+  "ci_lo": 69.5769544165,
+  "ci_hi": 104.99019685183333
+ },
+ "d64.b5.all.matches_observed": {
+  "value": 1537.0,
+  "unit": "matches",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.all.matches_observed (from analysis/block5/setups.csv [vendor=all])"
+ },
+ "d64.b5.all.match_ratio": {
+  "value": 1.02106191217,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.all.match_ratio (from analysis/block5/setups.csv [vendor=all])",
+  "n": 1537.0,
+  "ci_lo": 0.970647831795,
+  "ci_hi": 1.0734152869
+ },
+ "d64.b5.vast_over_salad.intask": {
+  "value": 1.889892612693345,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.vast_over_salad.intask (from analysis/block5/setups.csv)",
+  "ci_lo": 1.7647757279592726,
+  "ci_hi": 2.023879879424149,
+  "note": "ratio of two independent bootstrap estimates, delta method on the log scale; uses Salad's assumed list price"
+ },
+ "d64.b5.vast_over_salad.tail": {
+  "value": 1.2974824200047133,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: b5.vast_over_salad.tail (from analysis/block5/setups.csv)",
+  "ci_lo": 1.1283793696928506,
+  "ci_hi": 1.491927870570278,
+  "note": "ratio of two independent bootstrap estimates, delta method on the log scale; uses Salad's assumed list price; tails assumed"
+ },
+ "d64.b5.vast_over_salad.rate": {
+  "value": 0.9321253090785999,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.vast_over_salad.rate (from analysis/block5/setups.csv)",
+  "ci_lo": 0.8998746088942751,
+  "ci_hi": 0.9877718780073825,
+  "note": "crude interval from the two CIs' ends"
+ },
+ "d64.k.5080.K18.N1024.rate": {
+  "value": 29.4456181129,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K18.N1024.rate (from analysis/block3/setups.csv [run=bdb212])",
+  "n": 3.0,
+  "ci_lo": 29.3855371901,
+  "ci_hi": 29.5466662934,
+  "note": "N=1024, M=256; 3 machines"
+ },
+ "d64.k.5080.K18.N1024.usd_per_2p40_in_task": {
+  "value": 0.0626576773436,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K18.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=bdb212])",
+  "n": 3.0,
+  "ci_lo": 0.0584192206148,
+  "ci_hi": 0.0653221471951
+ },
+ "d64.k.5080.K18.N1024.matches_per_usd_in_task_D52": {
+  "value": 1021.42311546,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K18.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=bdb212])",
+  "n": 3.0,
+  "ci_lo": 979.759587646,
+  "ci_hi": 1095.52985005
+ },
+ "d64.k.5080.K18.N1024.match_ratio": {
+  "value": 1.13391236599,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K18.N1024.match_ratio (from analysis/block3/setups.csv [run=bdb212])",
+  "n": 169.0,
+  "ci_lo": 0.969397311219,
+  "ci_hi": 1.3183467822
+ },
+ "d64.k.5080.K20.N1024.rate": {
+  "value": 29.5877068305,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K20.N1024.rate (from analysis/block3/setups.csv [run=f34b19])",
+  "n": 3.0,
+  "ci_lo": 29.3907118093,
+  "ci_hi": 29.6031983332,
+  "note": "N=1024, M=1024; 3 machines"
+ },
+ "d64.k.5080.K20.N1024.usd_per_2p40_in_task": {
+  "value": 0.0567807763128,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K20.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=f34b19])",
+  "n": 3.0,
+  "ci_lo": 0.056174332296,
+  "ci_hi": 0.0650882711797
+ },
+ "d64.k.5080.K20.N1024.matches_per_usd_in_task_D52": {
+  "value": 4508.56815676,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K20.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=f34b19])",
+  "n": 3.0,
+  "ci_lo": 3933.12028972,
+  "ci_hi": 4557.24152894
+ },
+ "d64.k.5080.K20.N1024.match_ratio": {
+  "value": 1.02084147585,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K20.N1024.match_ratio (from analysis/block3/setups.csv [run=f34b19])",
+  "n": 647.0,
+  "ci_lo": 0.943686341108,
+  "ci_hi": 1.1026237092
+ },
+ "d64.k.5080.K22.N1024.rate": {
+  "value": 29.3663707002,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N1024.rate (from analysis/block3/setups.csv [run=69e8bf])",
+  "n": 3.0,
+  "ci_lo": 29.3423742559,
+  "ci_hi": 29.4223819838,
+  "note": "N=1024, M=4096; 3 machines"
+ },
+ "d64.k.5080.K22.N1024.usd_per_2p40_in_task": {
+  "value": 0.0661957550619,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=69e8bf])",
+  "n": 3.0,
+  "ci_lo": 0.0636750161579,
+  "ci_hi": 0.067306001342
+ },
+ "d64.k.5080.K22.N1024.matches_per_usd_in_task_D52": {
+  "value": 15469.2698806,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=69e8bf])",
+  "n": 3.0,
+  "ci_lo": 15214.0965082,
+  "ci_hi": 16081.6606228
+ },
+ "d64.k.5080.K22.N1024.match_ratio": {
+  "value": 1.0144500674,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N1024.match_ratio (from analysis/block3/setups.csv [run=69e8bf])",
+  "n": 2275.0,
+  "ci_lo": 0.973188215693,
+  "ci_hi": 1.05701165953
+ },
+ "d64.k.5080.K24.N1024.rate": {
+  "value": 29.4704142092,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K24.N1024.rate (from analysis/block3/setups.csv [run=cf952b])",
+  "n": 3.0,
+  "ci_lo": 29.207622326,
+  "ci_hi": 29.5675563672,
+  "note": "N=1024, M=16384; 3 machines"
+ },
+ "d64.k.5080.K24.N1024.usd_per_2p40_in_task": {
+  "value": 0.0615899601705,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K24.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=cf952b])",
+  "n": 3.0,
+  "ci_lo": 0.0575794112431,
+  "ci_hi": 0.0738955290349
+ },
+ "d64.k.5080.K24.N1024.matches_per_usd_in_task_D52": {
+  "value": 66504.3456541,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K24.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=cf952b])",
+  "n": 3.0,
+  "ci_lo": 55429.6051939,
+  "ci_hi": 71136.5384183
+ },
+ "d64.k.5080.K24.N1024.match_ratio": {
+  "value": 0.991398426158,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K24.N1024.match_ratio (from analysis/block3/setups.csv [run=cf952b])",
+  "n": 8376.0,
+  "ci_lo": 0.970279386122,
+  "ci_hi": 1.01286130689
+ },
+ "d64.k.5080.K26.N1024.rate": {
+  "value": 29.3360155377,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K26.N1024.rate (from analysis/block3/setups.csv [run=d5b839])",
+  "n": 3.0,
+  "ci_lo": 29.1101799031,
+  "ci_hi": 29.4610972563,
+  "note": "N=1024, M=65536; 3 machines"
+ },
+ "d64.k.5080.K26.N1024.usd_per_2p40_in_task": {
+  "value": 0.0676033091112,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K26.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=d5b839])",
+  "n": 3.0,
+  "ci_lo": 0.0619889964489,
+  "ci_hi": 0.0790589887282
+ },
+ "d64.k.5080.K26.N1024.matches_per_usd_in_task_D52": {
+  "value": 242355.000301,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K26.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=d5b839])",
+  "n": 3.0,
+  "ci_lo": 207237.662201,
+  "ci_hi": 264304.972472
+ },
+ "d64.k.5080.K26.N1024.match_ratio": {
+  "value": 0.998127458047,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K26.N1024.match_ratio (from analysis/block3/setups.csv [run=d5b839])",
+  "n": 23809.0,
+  "ci_lo": 0.98548883869,
+  "ci_hi": 1.0108876793
+ },
+ "d64.k.3090.K18.N1024.rate": {
+  "value": 28.9913708044,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K18.N1024.rate (from analysis/block3/setups.csv [run=804542])",
+  "n": 3.0,
+  "ci_lo": 28.9645951814,
+  "ci_hi": 29.0736820978,
+  "note": "N=1024, M=256; 3 machines"
+ },
+ "d64.k.3090.K18.N1024.usd_per_2p40_in_task": {
+  "value": 0.0515071603858,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K18.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=804542])",
+  "n": 3.0,
+  "ci_lo": 0.0486507387584,
+  "ci_hi": 0.0524720308678
+ },
+ "d64.k.3090.K18.N1024.matches_per_usd_in_task_D52": {
+  "value": 1242.54568725,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K18.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=804542])",
+  "n": 3.0,
+  "ci_lo": 1219.6974072,
+  "ci_hi": 1315.49903729
+ },
+ "d64.k.3090.K18.N1024.match_ratio": {
+  "value": 0.921489514424,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K18.N1024.match_ratio (from analysis/block3/setups.csv [run=804542])",
+  "n": 102.0,
+  "ci_lo": 0.751364573732,
+  "ci_hi": 1.11862539791
+ },
+ "d64.k.3090.K20.N1024.rate": {
+  "value": 29.1008591624,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K20.N1024.rate (from analysis/block3/setups.csv [run=f98263])",
+  "n": 3.0,
+  "ci_lo": 29.0020266014,
+  "ci_hi": 29.1909874717,
+  "note": "N=1024, M=1024; 3 machines"
+ },
+ "d64.k.3090.K20.N1024.usd_per_2p40_in_task": {
+  "value": 0.0477428485932,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K20.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=f98263])",
+  "n": 3.0,
+  "ci_lo": 0.0448515032186,
+  "ci_hi": 0.0511281281591
+ },
+ "d64.k.3090.K20.N1024.matches_per_usd_in_task_D52": {
+  "value": 5362.05960774,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K20.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=f98263])",
+  "n": 3.0,
+  "ci_lo": 5007.02860083,
+  "ci_hi": 5707.72396974
+ },
+ "d64.k.3090.K20.N1024.match_ratio": {
+  "value": 1.05995274538,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K20.N1024.match_ratio (from analysis/block3/setups.csv [run=f98263])",
+  "n": 490.0,
+  "ci_lo": 0.968167601564,
+  "ci_hi": 1.15809389457
+ },
+ "d64.k.3090.K22.N1024.rate": {
+  "value": 29.0609746681,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K22.N1024.rate (from analysis/block3/setups.csv [run=f53865])",
+  "n": 3.0,
+  "ci_lo": 28.7574987495,
+  "ci_hi": 29.1083385456,
+  "note": "N=1024, M=4096; 3 machines"
+ },
+ "d64.k.3090.K22.N1024.usd_per_2p40_in_task": {
+  "value": 0.049081153046,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K22.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=f53865])",
+  "n": 3.0,
+  "ci_lo": 0.04749597519,
+  "ci_hi": 0.0605717486266
+ },
+ "d64.k.3090.K22.N1024.matches_per_usd_in_task_D52": {
+  "value": 20863.4055325,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K22.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=f53865])",
+  "n": 3.0,
+  "ci_lo": 16905.5710495,
+  "ci_hi": 21559.7215533
+ },
+ "d64.k.3090.K22.N1024.match_ratio": {
+  "value": 0.972829468377,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K22.N1024.match_ratio (from analysis/block3/setups.csv [run=f53865])",
+  "n": 1630.0,
+  "ci_lo": 0.92617020207,
+  "ci_hi": 1.02123057269
+ },
+ "d64.k.3090.K24.N1024.rate": {
+  "value": 28.9557356682,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K24.N1024.rate (from analysis/block3/setups.csv [run=3ea80e])",
+  "n": 3.0,
+  "ci_lo": 28.8307204699,
+  "ci_hi": 29.1590687578,
+  "note": "N=1024, M=16384; 3 machines"
+ },
+ "d64.k.3090.K24.N1024.usd_per_2p40_in_task": {
+  "value": 0.0527952502276,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K24.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=3ea80e])",
+  "n": 3.0,
+  "ci_lo": 0.0458548728451,
+  "ci_hi": 0.0575742351417
+ },
+ "d64.k.3090.K24.N1024.matches_per_usd_in_task_D52": {
+  "value": 77582.7367489,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K24.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=3ea80e])",
+  "n": 3.0,
+  "ci_lo": 71142.9338126,
+  "ci_hi": 89325.2940388
+ },
+ "d64.k.3090.K24.N1024.match_ratio": {
+  "value": 1.0078604347,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K24.N1024.match_ratio (from analysis/block3/setups.csv [run=3ea80e])",
+  "n": 6939.0,
+  "ci_lo": 0.984284563614,
+  "ci_hi": 1.03185839732
+ },
+ "d64.k.3090.K26.N1024.rate": {
+  "value": 28.7648367979,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K26.N1024.rate (from analysis/block3/setups.csv [run=c358c8])",
+  "n": 3.0,
+  "ci_lo": 28.6880313772,
+  "ci_hi": 28.8609304574,
+  "note": "N=1024, M=65536; 3 machines"
+ },
+ "d64.k.3090.K26.N1024.usd_per_2p40_in_task": {
+  "value": 0.0602644418602,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K26.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=c358c8])",
+  "n": 3.0,
+  "ci_lo": 0.0563811675122,
+  "ci_hi": 0.0635597051887
+ },
+ "d64.k.3090.K26.N1024.matches_per_usd_in_task_D52": {
+  "value": 271868.443385,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K26.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=c358c8])",
+  "n": 3.0,
+  "ci_lo": 257773.379398,
+  "ci_hi": 290593.485785
+ },
+ "d64.k.3090.K26.N1024.match_ratio": {
+  "value": 0.999833150237,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.K26.N1024.match_ratio (from analysis/block3/setups.csv [run=c358c8])",
+  "n": 22296.0,
+  "ci_lo": 0.986751798689,
+  "ci_hi": 1.01304458694
+ },
+ "d64.k.5090.K22.N1024.rate": {
+  "value": 30.1660077109,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K22.N1024.rate (from analysis/block3/setups.csv [run=dc1d25])",
+  "n": 3.0,
+  "ci_lo": 30.1065374471,
+  "ci_hi": 30.186068475,
+  "note": "N=1024, M=4096; 3 machines"
+ },
+ "d64.k.5090.K22.N1024.usd_per_2p40_in_task": {
+  "value": 0.0633817409465,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K22.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=dc1d25])",
+  "n": 3.0,
+  "ci_lo": 0.0625065130527,
+  "ci_hi": 0.0660490381172
+ },
+ "d64.k.5090.K22.N1024.matches_per_usd_in_task_D52": {
+  "value": 16156.0724699,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K22.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=dc1d25])",
+  "n": 3.0,
+  "ci_lo": 15503.6322888,
+  "ci_hi": 16382.2928202
+ },
+ "d64.k.5090.K22.N1024.match_ratio": {
+  "value": 0.998742860732,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K22.N1024.match_ratio (from analysis/block3/setups.csv [run=dc1d25])",
+  "n": 3564.0,
+  "ci_lo": 0.966219724691,
+  "ci_hi": 1.03208165982
+ },
+ "d64.k.5090.K24.N1024.rate": {
+  "value": 30.2777625619,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K24.N1024.rate (from analysis/block3/setups.csv [run=099b4c])",
+  "n": 3.0,
+  "ci_lo": 29.8501204391,
+  "ci_hi": 30.4263687618,
+  "note": "N=1024, M=16384; 3 machines"
+ },
+ "d64.k.5090.K24.N1024.usd_per_2p40_in_task": {
+  "value": 0.0586573720235,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K24.N1024.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=099b4c])",
+  "n": 3.0,
+  "ci_lo": 0.052916081666,
+  "ci_hi": 0.0788961313286
+ },
+ "d64.k.5090.K24.N1024.matches_per_usd_in_task_D52": {
+  "value": 69829.2449644,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K24.N1024.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=099b4c])",
+  "n": 3.0,
+  "ci_lo": 51916.3605493,
+  "ci_hi": 77405.5801383
+ },
+ "d64.k.5090.K24.N1024.match_ratio": {
+  "value": 1.00449302328,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5090.K24.N1024.match_ratio (from analysis/block3/setups.csv [run=099b4c])",
+  "n": 15621.0,
+  "ci_lo": 0.988801839616,
+  "ci_hi": 1.02037082607
+ },
+ "d64.k.5080.K22.N64.rate": {
+  "value": 29.3959618507,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N64.rate (from analysis/block3/setups.csv [run=be4647])",
+  "n": 3.0,
+  "ci_lo": 29.3783961859,
+  "ci_hi": 29.4458182506,
+  "note": "N=64, M=65536; 3 machines"
+ },
+ "d64.k.5080.K22.N64.usd_per_2p40_in_task": {
+  "value": 0.0648518420665,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N64.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=be4647])",
+  "n": 3.0,
+  "ci_lo": 0.0626489857669,
+  "ci_hi": 0.0656462781222
+ },
+ "d64.k.5080.K22.N64.matches_per_usd_in_task_D52": {
+  "value": 15789.8367628,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N64.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=be4647])",
+  "n": 3.0,
+  "ci_lo": 15598.7518149,
+  "ci_hi": 16345.0371537
+ },
+ "d64.k.5080.K22.N64.match_ratio": {
+  "value": 1.00031236367,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N64.match_ratio (from analysis/block3/setups.csv [run=be4647])",
+  "n": 2307.0,
+  "ci_lo": 0.959905815903,
+  "ci_hi": 1.0419826994
+ },
+ "d64.k.5080.K22.N16384.rate": {
+  "value": 29.5609367046,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N16384.rate (from analysis/block3/setups.csv [run=f988a0])",
+  "n": 3.0,
+  "ci_lo": 29.322730466,
+  "ci_hi": 29.7317568487,
+  "note": "N=16384, M=256; 3 machines"
+ },
+ "d64.k.5080.K22.N16384.usd_per_2p40_in_task": {
+  "value": 0.0578442156896,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N16384.usd_per_2p40_in_task (from analysis/block3/setups.csv [run=f988a0])",
+  "n": 3.0,
+  "ci_lo": 0.0513851879765,
+  "ci_hi": 0.068228709947
+ },
+ "d64.k.5080.K22.N16384.matches_per_usd_in_task_D52": {
+  "value": 17702.7207957,
+  "unit": "matches/$ (expected, D=52)",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N16384.matches_per_usd_in_task_D52 (from analysis/block3/setups.csv [run=f988a0])",
+  "n": 3.0,
+  "ci_lo": 15008.3447393,
+  "ci_hi": 19927.9216506
+ },
+ "d64.k.5080.K22.N16384.match_ratio": {
+  "value": 1.02859387555,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.K22.N16384.match_ratio (from analysis/block3/setups.csv [run=f988a0])",
+  "n": 2435.0,
+  "ci_lo": 0.98814068389,
+  "ci_hi": 1.07027804618
+ },
+ "d64.k.5080.ratio_2p26_over_2p22.block3": {
+  "value": 0.9791792136864156,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.ratio_2p26_over_2p22.block3 (from analysis/block3/setups.csv)",
+  "n": 6.0,
+  "note": "one 3-machine run each; noise sd per run ~0.09 log2"
+ },
+ "d64.k.5080.salad.K22.fleet44.rate": {
+  "value": 29.3879997694,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.salad.K22.fleet44.rate (from analysis/block4/setups.csv [66-machine rung, salad])",
+  "n": 44.0,
+  "ci_lo": 29.3673666512,
+  "ci_hi": 29.4345307929
+ },
+ "d64.k.5080.salad.K26.fleet51.rate": {
+  "value": 29.4384577793,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.salad.K26.fleet51.rate (from analysis/block5/setups.csv [salad])",
+  "n": 51.0,
+  "ci_lo": 29.3767147138,
+  "ci_hi": 29.472847928
+ },
+ "d64.k.5080.salad.ratio_2p26_over_2p22.largen": {
+  "value": 1.0355936397823031,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.salad.ratio_2p26_over_2p22.largen (from analysis/block4+5/setups.csv)",
+  "n": 95.0,
+  "ci_lo": 0.9607173324786517,
+  "ci_hi": 1.075853230565573,
+  "note": "51 Salad machines at K=2^26 (D=64) over 44 at K=2^22 (D=52); crude interval from the two CIs' ends"
+ },
+ "d64.k.5080.vast.K22.fleet20.rate": {
+  "value": 29.4307550408,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.vast.K22.fleet20.rate (from analysis/block4/setups.csv [66-machine rung, vast])",
+  "n": 20.0,
+  "ci_lo": 29.3975551403,
+  "ci_hi": 29.5317847975
+ },
+ "d64.k.5080.vast.K26.fleet84.rate": {
+  "value": 29.3370535992,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.vast.K26.fleet84.rate (from analysis/block5/setups.csv [vast])",
+  "n": 84.0,
+  "ci_lo": 29.3206438193,
+  "ci_hi": 29.3589645145
+ },
+ "d64.k.5080.vast.ratio_2p26_over_2p22.largen": {
+  "value": 0.9371153580636917,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.vast.ratio_2p26_over_2p22.largen (from analysis/block4+5/setups.csv)",
+  "n": 104.0,
+  "ci_lo": 0.8638537686586716,
+  "ci_hi": 0.9736056019542583,
+  "note": "confounded: different hosts, different hour, D=64 vs D=52"
+ },
+ "d64.k.5080.machines.ratio_2p26_over_2p22": {
+  "value": 0.9596477498734702,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5080.machines.ratio_2p26_over_2p22 (from analysis/all/machines.csv [card=RTX 5080, K=2^22 vs 2^26])",
+  "n": 343.0,
+  "ci_lo": 0.9423884608557264,
+  "ci_hi": 0.9772231325933032,
+  "note": "205 machines at 2^22 vs 138 at 2^26, Welch; machines within a run are not independent"
+ },
+ "d64.k.3090.ratio_2p26_over_2p22": {
+  "value": 0.8144297289113338,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.ratio_2p26_over_2p22 (from analysis/block3/setups.csv)",
+  "n": 6.0,
+  "ci_lo": 0.7472655049052794,
+  "ci_hi": 1.074325901707829,
+  "note": "one 3-machine run each; lo/hi below from the CIs' ends"
+ },
+ "d64.k.3090.machines.ratio_2p26_over_le2p24": {
+  "value": 0.8932746415548615,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.machines.ratio_2p26_over_le2p24 (from analysis/all/machines.csv [card=RTX 3090, K<=2^24 vs K=2^26])",
+  "n": 27.0,
+  "ci_lo": 0.8176393016441322,
+  "ci_hi": 0.9759065930911673,
+  "note": "24 machines (Salad+Vast, K 2^18..2^24) vs 3 Salad machines at 2^26; Welch, runs not independent"
+ },
+ "d64.k.3090.drop_2p26_vs_2p22": {
+  "value": 0.1855702710886662,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.drop_2p26_vs_2p22 (from analysis/block3/setups.csv)"
+ },
+ "d64.k.3090.ratio_2p26_over_replicates": {
+  "value": 0.8857822432647379,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.3090.ratio_2p26_over_replicates (from analysis/block2+3/setups.csv)",
+  "note": "vs the two block-2 Salad 3090 runs (K=2^22) as extra replicates"
+ },
+ "d64.k.5090.ratio_2p24_over_2p22": {
+  "value": 1.0805417760923706,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.5090.ratio_2p24_over_2p22 (from analysis/block3/setups.csv)",
+  "n": 6.0
+ },
+ "d64.k.rule.threshold": {
+  "value": 0.8,
+  "unit": "x of the K=2^22 rate",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: k.rule.threshold (from brief: pre-registered before block-3 data)"
+ },
+ "d64.k.rule.result_5080": {
+  "value": 0.9791792136864156,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: k.rule.result_5080 (from analysis/block3/setups.csv)"
+ },
+ "d64.split.N16384_M256.rate": {
+  "value": 29.5609367046,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.N16384_M256.rate (from analysis/block3/setups.csv)",
+  "n": 3.0,
+  "ci_lo": 29.322730466,
+  "ci_hi": 29.7317568487
+ },
+ "d64.split.N16384_M256.over_ref": {
+  "value": 1.144379853231466,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.N16384_M256.over_ref (from analysis/block3/setups.csv)",
+  "note": "vs the N=1024, M=4096 run"
+ },
+ "d64.split.N1024_M4096.rate": {
+  "value": 29.3663707002,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.N1024_M4096.rate (from analysis/block3/setups.csv)",
+  "n": 3.0,
+  "ci_lo": 29.3423742559,
+  "ci_hi": 29.4223819838
+ },
+ "d64.split.N1024_M4096.over_ref": {
+  "value": 1.0,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.N1024_M4096.over_ref (from analysis/block3/setups.csv)",
+  "note": "vs the N=1024, M=4096 run"
+ },
+ "d64.split.N64_M65536.rate": {
+  "value": 29.3959618507,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.N64_M65536.rate (from analysis/block3/setups.csv)",
+  "n": 3.0,
+  "ci_lo": 29.3783961859,
+  "ci_hi": 29.4458182506
+ },
+ "d64.split.N64_M65536.over_ref": {
+  "value": 1.0207228191378606,
+  "unit": "x",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.N64_M65536.over_ref (from analysis/block3/setups.csv)",
+  "note": "vs the N=1024, M=4096 run"
+ },
+ "d64.split.range_log2": {
+  "value": 0.1945660043999986,
+  "unit": "log2 units",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.range_log2 (from analysis/block3/setups.csv)"
+ },
+ "d64.split.range_in_run_sds": {
+  "value": 2.120632387673079,
+  "unit": "sd of a 3-machine median",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: split.range_in_run_sds (from analysis/block3+all/machines.csv)"
+ },
+ "d64.mpd_slope.5080": {
+  "value": 0.9831751114159843,
+  "unit": "log2(matches/$) per log2 K",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: mpd_slope.5080 (from analysis/block3/setups.csv [N=1024, salad])",
+  "n": 5.0,
+  "ci_lo": 0.9348433326584755,
+  "ci_hi": 1.0315068901734932,
+  "note": "1.0 = matches per $ proportional to K at a fixed D; Salad price assumed"
+ },
+ "d64.mpd_slope.3090": {
+  "value": 0.9700904246348628,
+  "unit": "log2(matches/$) per log2 K",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: mpd_slope.3090 (from analysis/block3/setups.csv [N=1024, salad])",
+  "n": 5.0,
+  "ci_lo": 0.9179136258181071,
+  "ci_hi": 1.0222672234516186,
+  "note": "1.0 = matches per $ proportional to K at a fixed D; Salad price assumed"
+ },
+ "d64.scale.n1.machines_alive": {
+  "value": 1.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.machines_alive (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 24.0,
+  "note": "median over steady minutes"
+ },
+ "d64.scale.n1.log2_aggregate": {
+  "value": 29.4531098397,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.log2_aggregate (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 24.0
+ },
+ "d64.scale.n1.log2_per_machine": {
+  "value": 29.4531098397,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.log2_per_machine (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 24.0
+ },
+ "d64.scale.n1.efficiency": {
+  "value": 0.997167478569,
+  "unit": "aggregate / (n x single-machine reference)",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.efficiency (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 24.0,
+  "note": "reference is ONE Salad machine's rate (run with 1 machine); "
+ },
+ "d64.scale.n1.tick_s_p50_scheduled": {
+  "value": 6.402,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.tick_s_p50_scheduled (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 55.0
+ },
+ "d64.scale.n1.tick_s_p95_scheduled": {
+  "value": 8.7911,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.tick_s_p95_scheduled (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 55.0
+ },
+ "d64.scale.n1.up_s_p50": {
+  "value": 2.65299999714,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.up_s_p50 (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 52.0
+ },
+ "d64.scale.n1.up_s_p95": {
+  "value": 3.25819997787,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.up_s_p95 (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 52.0
+ },
+ "d64.scale.n1.down_s_p50": {
+  "value": 2.198,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.down_s_p50 (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 51.0
+ },
+ "d64.scale.n1.down_s_p95": {
+  "value": 3.153,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.down_s_p95 (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 51.0
+ },
+ "d64.scale.n1.pass_s_p50": {
+  "value": 0.193,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n1.pass_s_p50 (from analysis/block4/scaling.csv [run=6dfe66])",
+  "n": 802.0
+ },
+ "d64.scale.n4.machines_alive": {
+  "value": 4.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.machines_alive (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 19.0,
+  "note": "median over steady minutes"
+ },
+ "d64.scale.n4.log2_aggregate": {
+  "value": 31.574762029,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.log2_aggregate (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 19.0
+ },
+ "d64.scale.n4.log2_per_machine": {
+  "value": 29.574762029,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.log2_per_machine (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 19.0
+ },
+ "d64.scale.n4.efficiency": {
+  "value": 1.08489838848,
+  "unit": "aggregate / (n x single-machine reference)",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.efficiency (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 19.0,
+  "note": "reference is ONE Salad machine's rate (run with 1 machine); "
+ },
+ "d64.scale.n4.tick_s_p50_scheduled": {
+  "value": 8.962,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.tick_s_p50_scheduled (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 54.0
+ },
+ "d64.scale.n4.tick_s_p95_scheduled": {
+  "value": 12.9987,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.tick_s_p95_scheduled (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 54.0
+ },
+ "d64.scale.n4.up_s_p50": {
+  "value": 1.86449992657,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.up_s_p50 (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 186.0
+ },
+ "d64.scale.n4.up_s_p95": {
+  "value": 4.09800004959,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.up_s_p95 (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 186.0
+ },
+ "d64.scale.n4.down_s_p50": {
+  "value": 2.652,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.down_s_p50 (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 399.0
+ },
+ "d64.scale.n4.down_s_p95": {
+  "value": 3.1352,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.down_s_p95 (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 399.0
+ },
+ "d64.scale.n4.pass_s_p50": {
+  "value": 0.248,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n4.pass_s_p50 (from analysis/block4/scaling.csv [run=ac29f4])",
+  "n": 756.0
+ },
+ "d64.scale.n16.machines_alive": {
+  "value": 16.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.machines_alive (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 22.0,
+  "note": "median over steady minutes"
+ },
+ "d64.scale.n16.log2_aggregate": {
+  "value": 33.4088253388,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.log2_aggregate (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 22.0
+ },
+ "d64.scale.n16.log2_per_machine": {
+  "value": 29.4088253388,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.log2_per_machine (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 22.0
+ },
+ "d64.scale.n16.efficiency": {
+  "value": 0.967023755591,
+  "unit": "aggregate / (n x single-machine reference)",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.efficiency (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 22.0,
+  "note": "reference is ONE Salad machine's rate (run with 1 machine); "
+ },
+ "d64.scale.n16.tick_s_p50_scheduled": {
+  "value": 18.293,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.tick_s_p50_scheduled (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 53.0
+ },
+ "d64.scale.n16.tick_s_p95_scheduled": {
+  "value": 27.7594,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.tick_s_p95_scheduled (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 53.0
+ },
+ "d64.scale.n16.up_s_p50": {
+  "value": 2.79699993134,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.up_s_p50 (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 785.0
+ },
+ "d64.scale.n16.up_s_p95": {
+  "value": 5.2609998703,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.up_s_p95 (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 785.0
+ },
+ "d64.scale.n16.down_s_p50": {
+  "value": 2.576,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.down_s_p50 (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 2817.0
+ },
+ "d64.scale.n16.down_s_p95": {
+  "value": 3.007,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.down_s_p95 (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 2817.0
+ },
+ "d64.scale.n16.pass_s_p50": {
+  "value": 0.4,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n16.pass_s_p50 (from analysis/block4/scaling.csv [run=a71c6a])",
+  "n": 696.0
+ },
+ "d64.scale.n62.machines_alive": {
+  "value": 62.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.machines_alive (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 19.0,
+  "note": "median over steady minutes"
+ },
+ "d64.scale.n62.log2_aggregate": {
+  "value": 35.3602031761,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.log2_aggregate (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 19.0
+ },
+ "d64.scale.n62.log2_per_machine": {
+  "value": 29.406006865713124,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.log2_per_machine (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 19.0
+ },
+ "d64.scale.n62.efficiency": {
+  "value": 0.976399773524,
+  "unit": "aggregate / (n x single-machine reference)",
+  "basis": "estimated",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.efficiency (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 19.0,
+  "note": "reference is ONE Salad machine's rate (run with 1 machine); kind estimated: no one-machine reference of this exact setup"
+ },
+ "d64.scale.n62.tick_s_p50_scheduled": {
+  "value": 43.3115,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.tick_s_p50_scheduled (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 36.0
+ },
+ "d64.scale.n62.tick_s_p95_scheduled": {
+  "value": 101.26825,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.tick_s_p95_scheduled (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 36.0
+ },
+ "d64.scale.n62.up_s_p50": {
+  "value": 4.32699990273,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.up_s_p50 (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 2941.0
+ },
+ "d64.scale.n62.up_s_p95": {
+  "value": 5.83599996567,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.up_s_p95 (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 2941.0
+ },
+ "d64.scale.n62.down_s_p50": {
+  "value": 2.466,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.down_s_p50 (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 10306.0
+ },
+ "d64.scale.n62.down_s_p95": {
+  "value": 3.595,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.down_s_p95 (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 10306.0
+ },
+ "d64.scale.n62.pass_s_p50": {
+  "value": 0.399,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n62.pass_s_p50 (from analysis/block4/scaling.csv [run=c0e1d6])",
+  "n": 707.0
+ },
+ "d64.scale.n94.machines_alive": {
+  "value": 94.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.machines_alive (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 12.0,
+  "note": "median over steady minutes"
+ },
+ "d64.scale.n94.log2_aggregate": {
+  "value": 35.9663759407,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.log2_aggregate (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 12.0
+ },
+ "d64.scale.n94.log2_per_machine": {
+  "value": 29.41178708902236,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.log2_per_machine (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 12.0
+ },
+ "d64.scale.n94.efficiency": {
+  "value": 0.980338708392,
+  "unit": "aggregate / (n x single-machine reference)",
+  "basis": "estimated",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.efficiency (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 12.0,
+  "note": "reference is ONE Salad machine's rate (run with 1 machine); kind estimated: no one-machine reference of this exact setup"
+ },
+ "d64.scale.n94.tick_s_p50_scheduled": {
+  "value": 58.353,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.tick_s_p50_scheduled (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 27.0
+ },
+ "d64.scale.n94.tick_s_p95_scheduled": {
+  "value": 141.6954,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.tick_s_p95_scheduled (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 27.0
+ },
+ "d64.scale.n94.up_s_p50": {
+  "value": 4.12800002098,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.up_s_p50 (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 4001.0
+ },
+ "d64.scale.n94.up_s_p95": {
+  "value": 6.06900000572,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.up_s_p95 (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 4001.0
+ },
+ "d64.scale.n94.down_s_p50": {
+  "value": 2.022,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.down_s_p50 (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 21284.0
+ },
+ "d64.scale.n94.down_s_p95": {
+  "value": 2.96885,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.down_s_p95 (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 21284.0
+ },
+ "d64.scale.n94.pass_s_p50": {
+  "value": 1.028,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n94.pass_s_p50 (from analysis/block4/scaling.csv [run=61816f])",
+  "n": 627.0
+ },
+ "d64.scale.n115.machines_alive": {
+  "value": 115.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.machines_alive (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 48.0,
+  "note": "median over steady minutes"
+ },
+ "d64.scale.n115.log2_aggregate": {
+  "value": 36.1636570152,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.log2_aggregate (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 48.0
+ },
+ "d64.scale.n115.log2_per_machine": {
+  "value": 29.318166964255628,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.log2_per_machine (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 48.0
+ },
+ "d64.scale.n115.efficiency": {
+  "value": 0.950169311834,
+  "unit": "aggregate / (n x single-machine reference)",
+  "basis": "estimated",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.efficiency (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 48.0,
+  "note": "kind estimated: no one-machine reference of this exact setup"
+ },
+ "d64.scale.n115.tick_s_p50_scheduled": {
+  "value": 73.405,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.tick_s_p50_scheduled (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 85.0
+ },
+ "d64.scale.n115.tick_s_p95_scheduled": {
+  "value": 97.6016,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.tick_s_p95_scheduled (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 85.0
+ },
+ "d64.scale.n115.up_s_p50": {
+  "value": 4.96199989319,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.up_s_p50 (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 20106.0
+ },
+ "d64.scale.n115.up_s_p95": {
+  "value": 6.26400011778,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.up_s_p95 (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 20106.0
+ },
+ "d64.scale.n115.down_s_p50": {
+  "value": 1.935,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.down_s_p50 (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 106220.0
+ },
+ "d64.scale.n115.down_s_p95": {
+  "value": 2.876,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.down_s_p95 (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 106220.0
+ },
+ "d64.scale.n115.pass_s_p50": {
+  "value": 1.883,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.n115.pass_s_p50 (from analysis/block5/scaling.csv [run=6d3cc4])",
+  "n": 2086.0
+ },
+ "d64.scale.loglog_slope": {
+  "value": 0.979233768409204,
+  "unit": "log2 aggregate per log2 n",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.loglog_slope (from analysis/block4+5/scaling.csv)",
+  "n": 6.0,
+  "ci_lo": 0.9483309170804394,
+  "ci_hi": 1.0101366197379686,
+  "note": "1.0 = linear"
+ },
+ "d64.scale.per_machine_loss_1_to_115": {
+  "value": 0.08929410706212915,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.per_machine_loss_1_to_115 (from analysis/block4+5/scaling.csv)",
+  "note": "single machine vs fleet of 115 (mixed providers); one machine is one draw, per-machine sd ~0.12 log2 (8%)"
+ },
+ "d64.scale.tick_p50_slope": {
+  "value": 0.567293047741073,
+  "unit": "s per machine",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.tick_p50_slope (from analysis/block4+5/scaling.csv)",
+  "n": 6.0,
+  "ci_lo": 0.5220336692141517,
+  "ci_hi": 0.6125524262679943,
+  "note": "OLS of the laptop loop's median scheduled tick on machines alive"
+ },
+ "d64.scale.tick_p50_intercept": {
+  "value": 7.179488343267781,
+  "unit": "s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.tick_p50_intercept (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.scale.tick_p50_r2": {
+  "value": 0.9967080591079227,
+  "unit": "R^2",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: scale.tick_p50_r2 (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.scale.tick_p50_at135": {
+  "value": 83.76404978831263,
+  "unit": "s",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: scale.tick_p50_at135 (from analysis/block4+5/scaling.csv)",
+  "note": "straight-line extrapolation of the fit to 135 machines"
+ },
+ "d64.scale.tick_p50_at300": {
+  "value": 177.3674026655897,
+  "unit": "s",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: scale.tick_p50_at300 (from analysis/block4+5/scaling.csv)",
+  "note": "straight-line extrapolation; untested"
+ },
+ "d64.scale.up_s_p50.min": {
+  "value": 1.86449992657,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.up_s_p50.min (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.scale.up_s_p50.max": {
+  "value": 4.96199989319,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.up_s_p50.max (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.scale.down_s_p50.min": {
+  "value": 1.935,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.down_s_p50.min (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.scale.down_s_p50.max": {
+  "value": 2.652,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.down_s_p50.max (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.scale.pass_s_p50.min": {
+  "value": 0.193,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.pass_s_p50.min (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.scale.pass_s_p50.max": {
+  "value": 1.883,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: scale.pass_s_p50.max (from analysis/block4+5/scaling.csv)",
+  "n": 6.0
+ },
+ "d64.b4.max.machines_rented": {
+  "value": 113.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.max.machines_rented (from analysis/block4/setups.csv [run=61816f])",
+  "note": "rented incl. dead launches; the steady-state alive median is scale.n94"
+ },
+ "d64.b4.6dfe66.machines": {
+  "value": 1.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.6dfe66.machines (from analysis/block4/setups.csv [run=6dfe66])"
+ },
+ "d64.b4.6dfe66.machines_searching": {
+  "value": 1.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.6dfe66.machines_searching (from analysis/block4/setups.csv [run=6dfe66])"
+ },
+ "d64.b4.6dfe66.match_ratio": {
+  "value": 0.997428376801,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b4.6dfe66.match_ratio (from analysis/block4/setups.csv)",
+  "n": 1045.0,
+  "ci_lo": 0.937863013046,
+  "ci_hi": 1.05978509496
+ },
+ "d64.b4.ac29f4.machines": {
+  "value": 5.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.ac29f4.machines (from analysis/block4/setups.csv [run=ac29f4])"
+ },
+ "d64.b4.ac29f4.machines_searching": {
+  "value": 5.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.ac29f4.machines_searching (from analysis/block4/setups.csv [run=ac29f4])"
+ },
+ "d64.b4.ac29f4.match_ratio": {
+  "value": 1.00418943215,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b4.ac29f4.match_ratio (from analysis/block4/setups.csv)",
+  "n": 4158.0,
+  "ci_lo": 0.973896219153,
+  "ci_hi": 1.03518530488
+ },
+ "d64.b4.a71c6a.machines": {
+  "value": 17.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.a71c6a.machines (from analysis/block4/setups.csv [run=a71c6a])"
+ },
+ "d64.b4.a71c6a.machines_searching": {
+  "value": 16.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.a71c6a.machines_searching (from analysis/block4/setups.csv [run=a71c6a])"
+ },
+ "d64.b4.a71c6a.match_ratio": {
+  "value": 0.999248151731,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b4.a71c6a.match_ratio (from analysis/block4/setups.csv)",
+  "n": 15448.0,
+  "ci_lo": 0.983552079797,
+  "ci_hi": 1.01513195021
+ },
+ "d64.b4.c0e1d6.machines": {
+  "value": 66.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.c0e1d6.machines (from analysis/block4/setups.csv [run=c0e1d6])"
+ },
+ "d64.b4.c0e1d6.machines_searching": {
+  "value": 64.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.c0e1d6.machines_searching (from analysis/block4/setups.csv [run=c0e1d6])"
+ },
+ "d64.b4.c0e1d6.match_ratio": {
+  "value": 1.00602817495,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b4.c0e1d6.match_ratio (from analysis/block4/setups.csv)",
+  "n": 59220.0,
+  "ci_lo": 0.997941683988,
+  "ci_hi": 1.0141639027
+ },
+ "d64.b4.61816f.machines": {
+  "value": 113.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.61816f.machines (from analysis/block4/setups.csv [run=61816f])"
+ },
+ "d64.b4.61816f.machines_searching": {
+  "value": 101.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.61816f.machines_searching (from analysis/block4/setups.csv [run=61816f])"
+ },
+ "d64.b4.61816f.match_ratio": {
+  "value": 0.999295102564,
+  "unit": "observed/expected",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b4.61816f.match_ratio (from analysis/block4/setups.csv)",
+  "n": 79381.0,
+  "ci_lo": 0.992355452885,
+  "ci_hi": 1.00627123125
+ },
+ "d64.proj.H_N": {
+  "value": 7.5091756722781335,
+  "unit": "harmonic number H_1024",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: proj.H_N (from sum_{k=1}^{1024} 1/k)",
+  "note": "exact sum"
+ },
+ "d64.proj.sd_over_mean": {
+  "value": 0.1707976862089796,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: proj.sd_over_mean (from Gumbel limit of the max of N exponentials)",
+  "note": "sd of the tries-to-all-solved over its mean, N=2^10"
+ },
+ "d64.proj.M2p12.tries_expected_formula": {
+  "value": 54.90865454305382,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.tries_expected_formula (from (2^D/M) H_N)",
+  "note": "equal group sizes; the quantity in 2^x tries"
+ },
+ "d64.proj.M2p12.tries_expected_numeric": {
+  "value": 54.90865454238792,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.tries_expected_numeric (from numerical integral of 1-(1-e^{-lam t})^N)",
+  "note": "agrees with the formula to ~1e-4 in log2"
+ },
+ "d64.proj.M2p12.tries_all_solved": {
+  "value": 54.90865454305382,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.tries_all_solved (from (2^D/M) H_N)",
+  "ci_lo": 54.492609443358525,
+  "ci_hi": 55.407044248710235,
+  "note": "interval = 2.5%/97.5% quantiles of the random completion time, not a measurement error; assumes equal M, independent draws"
+ },
+ "d64.proj.M2p12.tries_median_all_solved": {
+  "value": 54.86756503252313,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.tries_median_all_solved (from quantile of (1-e^{-lam t})^N)"
+ },
+ "d64.proj.M2p12.tries_50pct_solved": {
+  "value": 51.4712336270551,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.tries_50pct_solved (from -ln(1-f)/lam)",
+  "note": "expected fraction solved = f"
+ },
+ "d64.proj.M2p12.cost_frac_50pct_vs_all": {
+  "value": 0.09230669394496378,
+  "unit": "fraction of the all-solved expectation",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.cost_frac_50pct_vs_all (from -ln(1-f)/H_N)"
+ },
+ "d64.proj.M2p12.tries_90pct_solved": {
+  "value": 53.20325447269972,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.tries_90pct_solved (from -ln(1-f)/lam)",
+  "note": "expected fraction solved = f"
+ },
+ "d64.proj.M2p12.cost_frac_90pct_vs_all": {
+  "value": 0.30663619996194436,
+  "unit": "fraction of the all-solved expectation",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.cost_frac_90pct_vs_all (from -ln(1-f)/H_N)"
+ },
+ "d64.proj.M2p12.tries_99pct_solved": {
+  "value": 54.20325447269972,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.tries_99pct_solved (from -ln(1-f)/lam)",
+  "note": "expected fraction solved = f"
+ },
+ "d64.proj.M2p12.cost_frac_99pct_vs_all": {
+  "value": 0.6132723999238886,
+  "unit": "fraction of the all-solved expectation",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.cost_frac_99pct_vs_all (from -ln(1-f)/H_N)"
+ },
+ "d64.proj.M2p12.card_hours": {
+  "value": 13643.336092153282,
+  "unit": "card-hours (RTX 5080)",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.card_hours (from tries / (2^rate per card) / 3600)",
+  "ci_lo": 10225.358027259044,
+  "ci_hi": 19273.066889476,
+  "note": "per-card rate 2^29.359 tries/s, block 5, 135 searching machines, both providers"
+ },
+ "d64.proj.M2p12.wall_hours_135": {
+  "value": 101.06174883076505,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.wall_hours_135 (from card-hours / 135)",
+  "ci_lo": 75.74339279451144,
+  "ci_hi": 142.76345844056294,
+  "note": "assumes 135 cards searching all the time and a linear fleet; block 5 reached ~115 alive"
+ },
+ "d64.proj.M2p12.wall_days_135": {
+  "value": 4.210906201281877,
+  "unit": "days",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.wall_days_135 (from card-hours / 135 / 24)",
+  "ci_lo": 3.15597469977131,
+  "ci_hi": 5.948477435023456
+ },
+ "d64.proj.M2p12.usd_in_task": {
+  "value": 3068.6728048015543,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.usd_in_task (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 2299.897758558902,
+  "ci_hi": 4334.91748860978,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p12.usd_rented_tail": {
+  "value": 4718.385679614091,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.usd_rented_tail (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 3536.31857771902,
+  "ci_hi": 6665.361184340335,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p12.usd_in_task_salad": {
+  "value": 1936.7875273759955,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.usd_in_task_salad (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 1451.5764880658069,
+  "ci_hi": 2735.9756670722795,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p12.usd_rented_tail_salad": {
+  "value": 4070.127221993936,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.usd_rented_tail_salad (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 3050.4641812142545,
+  "ci_hi": 5749.607989447815,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p12.usd_in_task_price_ci": {
+  "value": 3068.6728048015543,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.usd_in_task_price_ci (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 2379.9613738447883,
+  "ci_hi": 3328.2128584676957,
+  "note": "interval = the price estimate's 95% bootstrap interval, tries held at the expectation"
+ },
+ "d64.proj.M2p12.usd_rented_tail_price_ci": {
+  "value": 4718.385679614091,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p12.usd_rented_tail_price_ci (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 4389.6447010022775,
+  "ci_hi": 5089.463418694057,
+  "note": "interval = the price estimate's 95% bootstrap interval, tries held at the expectation"
+ },
+ "d64.proj.M2p16.tries_expected_formula": {
+  "value": 50.90865454305382,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.tries_expected_formula (from (2^D/M) H_N)",
+  "note": "equal group sizes; the quantity in 2^x tries"
+ },
+ "d64.proj.M2p16.tries_expected_numeric": {
+  "value": 50.90865454238792,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.tries_expected_numeric (from numerical integral of 1-(1-e^{-lam t})^N)",
+  "note": "agrees with the formula to ~1e-4 in log2"
+ },
+ "d64.proj.M2p16.tries_all_solved": {
+  "value": 50.90865454305382,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.tries_all_solved (from (2^D/M) H_N)",
+  "ci_lo": 50.492609443358525,
+  "ci_hi": 51.407044248710235,
+  "note": "interval = 2.5%/97.5% quantiles of the random completion time, not a measurement error; assumes equal M, independent draws"
+ },
+ "d64.proj.M2p16.tries_median_all_solved": {
+  "value": 50.86756503252313,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.tries_median_all_solved (from quantile of (1-e^{-lam t})^N)"
+ },
+ "d64.proj.M2p16.tries_50pct_solved": {
+  "value": 47.4712336270551,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.tries_50pct_solved (from -ln(1-f)/lam)",
+  "note": "expected fraction solved = f"
+ },
+ "d64.proj.M2p16.cost_frac_50pct_vs_all": {
+  "value": 0.09230669394496378,
+  "unit": "fraction of the all-solved expectation",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.cost_frac_50pct_vs_all (from -ln(1-f)/H_N)"
+ },
+ "d64.proj.M2p16.tries_90pct_solved": {
+  "value": 49.20325447269972,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.tries_90pct_solved (from -ln(1-f)/lam)",
+  "note": "expected fraction solved = f"
+ },
+ "d64.proj.M2p16.cost_frac_90pct_vs_all": {
+  "value": 0.30663619996194436,
+  "unit": "fraction of the all-solved expectation",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.cost_frac_90pct_vs_all (from -ln(1-f)/H_N)"
+ },
+ "d64.proj.M2p16.tries_99pct_solved": {
+  "value": 50.20325447269972,
+  "unit": "2^x tries",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.tries_99pct_solved (from -ln(1-f)/lam)",
+  "note": "expected fraction solved = f"
+ },
+ "d64.proj.M2p16.cost_frac_99pct_vs_all": {
+  "value": 0.6132723999238886,
+  "unit": "fraction of the all-solved expectation",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.cost_frac_99pct_vs_all (from -ln(1-f)/H_N)"
+ },
+ "d64.proj.M2p16.card_hours": {
+  "value": 852.7085057595801,
+  "unit": "card-hours (RTX 5080)",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.card_hours (from tries / (2^rate per card) / 3600)",
+  "ci_lo": 639.0848767036903,
+  "ci_hi": 1204.56668059225,
+  "note": "per-card rate 2^29.359 tries/s, block 5, 135 searching machines, both providers"
+ },
+ "d64.proj.M2p16.wall_hours_135": {
+  "value": 6.316359301922816,
+  "unit": "h",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.wall_hours_135 (from card-hours / 135)",
+  "ci_lo": 4.733962049656965,
+  "ci_hi": 8.922716152535184,
+  "note": "assumes 135 cards searching all the time and a linear fleet; block 5 reached ~115 alive"
+ },
+ "d64.proj.M2p16.wall_days_135": {
+  "value": 0.2631816375801173,
+  "unit": "days",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.wall_days_135 (from card-hours / 135 / 24)",
+  "ci_lo": 0.19724841873570687,
+  "ci_hi": 0.371779839688966
+ },
+ "d64.proj.M2p16.usd_in_task": {
+  "value": 191.79205030009715,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_in_task (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 143.74360990993137,
+  "ci_hi": 270.93234303811124,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p16.usd_rented_tail": {
+  "value": 294.8991049758807,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_rented_tail (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 221.01991110743876,
+  "ci_hi": 416.58507402127094,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p16.usd_in_task_salad": {
+  "value": 121.04922046099972,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_in_task_salad (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 90.72353050411293,
+  "ci_hi": 170.99847919201747,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p16.usd_rented_tail_salad": {
+  "value": 254.382951374621,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_rented_tail_salad (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 190.6540113258909,
+  "ci_hi": 359.35049934048845,
+  "note": "interval = completion-time spread only; the price's own interval is in usd_unit_*; Salad price and tails assumed"
+ },
+ "d64.proj.M2p16.usd_in_task_price_ci": {
+  "value": 191.79205030009715,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_in_task_price_ci (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 148.74758586529927,
+  "ci_hi": 208.01330365423098,
+  "note": "interval = the price estimate's 95% bootstrap interval, tries held at the expectation"
+ },
+ "d64.proj.M2p16.usd_rented_tail_price_ci": {
+  "value": 294.8991049758807,
+  "unit": "$",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_rented_tail_price_ci (from tries/2^40 x $ per 2^40 (block 5))",
+  "ci_lo": 274.35279381264235,
+  "ci_hi": 318.09146366837854,
+  "note": "interval = the price estimate's 95% bootstrap interval, tries held at the expectation"
+ },
+ "d64.proj.ratio_M16_over_M12_cost": {
+  "value": 16.0,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.ratio_M16_over_M12_cost (from ratio of the two projections)"
+ },
+ "d64.proj.unit_usd_in_task": {
+  "value": 0.0997696324046,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: proj.unit_usd_in_task (from analysis/block5/setups.csv [card=all])",
+  "n": 135.0,
+  "ci_lo": 0.0773780349062,
+  "ci_hi": 0.108207878316
+ },
+ "d64.proj.unit_usd_rented_tail": {
+  "value": 0.153405603902,
+  "unit": "$ per 2^40 tries",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: proj.unit_usd_rented_tail (from analysis/block5/setups.csv [card=all])",
+  "n": 175.0,
+  "ci_lo": 0.142717476272,
+  "ci_hi": 0.165470197287
+ },
+ "d64.proj.rate_per_card": {
+  "value": 29.3589645145,
+  "unit": "2^x tries/s",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: proj.rate_per_card (from analysis/block5/setups.csv [card=all])",
+  "n": 135.0,
+  "ci_lo": 29.3332529541,
+  "ci_hi": 29.3781492846
+ },
+ "d64.proj.block5_log2_tries_over_M16_all_solved": {
+  "value": -2.352823440157671,
+  "unit": "log2",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: proj.block5_log2_tries_over_M16_all_solved (from block 5 tries vs the M=2^16 projection)",
+  "note": "block 5 stopped at 2^48.56 tries; the all-solved expectation is 2^50.91"
+ },
+ "d64.proj.unequal_sizes_over_equal": {
+  "value": 1.0834112878507007,
+  "unit": "x",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.unequal_sizes_over_equal (from numerical integral, M_g evenly spread over 3072..5120 vs all equal to the mean)",
+  "note": "shows the size of the correction when group sizes vary; zero for block 5 (all 65,536)"
+ },
+ "d64.cost.total_ledger": {
+  "value": 100.576,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.total_ledger (from programme.jsonl last 'end' record ledger.total)",
+  "note": "the lab's accounted spend: billed price x time + its own billing tail; Salad price assumed"
+ },
+ "d64.cost.cap": {
+  "value": 500.0,
+  "unit": "$",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: cost.cap (from programme.jsonl)"
+ },
+ "d64.cost.share_of_cap": {
+  "value": 0.201152,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: cost.share_of_cap (from programme.jsonl)"
+ },
+ "d64.cost.window_hours": {
+  "value": 4.870555555555556,
+  "unit": "h",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: cost.window_hours (from programme.jsonl first start .. last end)"
+ },
+ "d64.cost.smoke.ledger_delta": {
+  "value": 0.4051,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.smoke.ledger_delta (from programme.jsonl 'end' records, difference of consecutive ledger.total)",
+  "note": "invocation order was smoke, block 3, block 2, block 4, block 5"
+ },
+ "d64.cost.block3.ledger_delta": {
+  "value": 5.3607,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block3.ledger_delta (from programme.jsonl 'end' records, difference of consecutive ledger.total)",
+  "note": "invocation order was smoke, block 3, block 2, block 4, block 5"
+ },
+ "d64.cost.block2.ledger_delta": {
+  "value": 5.509900000000001,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block2.ledger_delta (from programme.jsonl 'end' records, difference of consecutive ledger.total)",
+  "note": "invocation order was smoke, block 3, block 2, block 4, block 5"
+ },
+ "d64.cost.block4.ledger_delta": {
+  "value": 31.570099999999996,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block4.ledger_delta (from programme.jsonl 'end' records, difference of consecutive ledger.total)",
+  "note": "invocation order was smoke, block 3, block 2, block 4, block 5"
+ },
+ "d64.cost.block5.ledger_delta": {
+  "value": 57.730199999999996,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.ledger_delta (from programme.jsonl 'end' records, difference of consecutive ledger.total)",
+  "note": "invocation order was smoke, block 3, block 2, block 4, block 5"
+ },
+ "d64.cost.block2.manifest_sum": {
+  "value": 5.50986194178222,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block2.manifest_sum (from runs/<id>/manifest.json fleet.spent_usd summed, 13 runs)",
+  "n": 13.0
+ },
+ "d64.cost.block3.manifest_sum": {
+  "value": 5.360693521008334,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block3.manifest_sum (from runs/<id>/manifest.json fleet.spent_usd summed, 14 runs)",
+  "n": 14.0
+ },
+ "d64.cost.block4.manifest_sum": {
+  "value": 31.57007564899324,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block4.manifest_sum (from runs/<id>/manifest.json fleet.spent_usd summed, 5 runs)",
+  "n": 5.0
+ },
+ "d64.cost.block5.manifest_sum": {
+  "value": 57.73019500247435,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.manifest_sum (from runs/<id>/manifest.json fleet.spent_usd summed, 1 runs)",
+  "n": 1.0
+ },
+ "d64.cost.smoke.manifest_sum": {
+  "value": 0.405141841375,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.smoke.manifest_sum (from runs/20261222-194103-4879c1/manifest.json)",
+  "n": 1.0
+ },
+ "d64.cost.cancelled_runs": {
+  "value": 2.0,
+  "unit": "runs",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: cost.cancelled_runs (from programme.jsonl 'cancel')"
+ },
+ "d64.cost.cancelled_spend": {
+  "value": 0.0,
+  "unit": "$",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: cost.cancelled_spend (from runs/<id>/manifest.json of the 2 cancelled runs)"
+ },
+ "d64.cost.manifest_sum_all": {
+  "value": 100.57596795563315,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.manifest_sum_all (from runs/*/manifest.json fleet.spent_usd, 36 run dirs, smoke counted once)"
+ },
+ "d64.cost.block5.salad": {
+  "value": 23.13642009008333,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.salad (from runs/20261222-224103-6d3cc4/manifest.json fleet.providers.salad)"
+ },
+ "d64.cost.block5.vast": {
+  "value": 34.59377491239102,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.vast (from runs/20261222-224103-6d3cc4/manifest.json fleet.providers.vast)"
+ },
+ "d64.cost.block5.rented_no_tail": {
+  "value": 47.14395748695186,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.rented_no_tail (from analysis/block5/summary.json runs[0])",
+  "note": "billed $/h x rent-to-end, no tail"
+ },
+ "d64.cost.block5.tail": {
+  "value": 10.586237515787037,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.tail (from analysis/block5/summary.json runs[0])",
+  "note": "one assumed billing tail per machine"
+ },
+ "d64.cost.block5.share_of_total": {
+  "value": 0.5739957345934851,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.share_of_total (from block 5 manifest / ledger total)"
+ },
+ "d64.cost.blocks_2_to_4_share_of_total": {
+  "value": 0.4260039467980313,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: cost.blocks_2_to_4_share_of_total (from manifests)"
+ },
+ "d64.cost.block5_budget": {
+  "value": 360.0,
+  "unit": "$",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: cost.block5_budget (from programme.jsonl launch b5 argv --budget)"
+ },
+ "d64.b5.machines_requested": {
+  "value": 165.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.machines_requested (from programme.jsonl launch b5 argv --machines)"
+ },
+ "d64.b4.max.machines_requested": {
+  "value": 165.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b4.max.machines_requested (from programme.jsonl launch b4-rtx5080-mmax argv --machines)"
+ },
+ "d64.b5.invalid_stat_lines": {
+  "value": 0.0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b5.invalid_stat_lines (from analysis/block5/summary.json runs[0] invalid_stat_lines)"
+ },
+ "d64.b5.matches_z": {
+  "value": 0.8171629976997418,
+  "unit": "sd",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_z (from (observed - expected) / sqrt(expected), Poisson)"
+ },
+ "d64.b5.matches_expected_per_group": {
+  "value": 1.4700152308214456,
+  "unit": "matches per group",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.matches_expected_per_group (from b5.matches_expected / b5.N)"
+ },
+ "d64.b5.stopping_bias": {
+  "value": 0.0006506180871828237,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: b5.stopping_bias (from 1 / observed matches (stopping-rule bias of the ratio))"
+ },
+ "d64.cost.block5.share_of_budget": {
+  "value": 0.16036165278465098,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: cost.block5.share_of_budget (from block 5 manifest spend / block 5 budget)"
+ },
+ "d64.assume.salad_tail_s": {
+  "value": 1860.0,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: assume.salad_tail_s (from analysis/block5/summary.json assumptions.billing_tail_s.salad)"
+ },
+ "d64.assume.vast_tail_s": {
+  "value": 600.0,
+  "unit": "s",
+  "basis": "assumed",
+  "source": "research/21-d64-measurement/facts.json: assume.vast_tail_s (from analysis/block5/summary.json assumptions.billing_tail_s.vast)"
+ },
+ "d64.all.line_outlier1.p_adjusted": {
+  "value": 0.0304252049286,
+  "unit": "p",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: all.line_outlier1.p_adjusted (from analysis/all/checks.csv check=dispersion_line (Sidak-adjusted))"
+ },
+ "d64.all.line_outlier1.lines": {
+  "value": 121.0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.line_outlier1.lines (from analysis/all/checks.csv check=dispersion_line detail)"
+ },
+ "d64.all.line_outlier2.p_adjusted": {
+  "value": 0.0439171806642,
+  "unit": "p",
+  "basis": "derived",
+  "source": "research/21-d64-measurement/facts.json: all.line_outlier2.p_adjusted (from analysis/all/checks.csv check=dispersion_line (Sidak-adjusted))"
+ },
+ "d64.all.line_outlier2.lines": {
+  "value": 129.0,
+  "unit": "lines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: all.line_outlier2.lines (from analysis/all/checks.csv check=dispersion_line detail)"
+ },
+ "d64.b2.measure_max_s": {
+  "value": 1200.0,
+  "unit": "s",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: b2.measure_max_s (from programme.jsonl launch argv --grid measure_max_s=1200 (block 2 runs))"
+ },
+ "d64.k.3090.salad_vs_vast_split.ratio_machines_le2p24": {
+  "value": 24.0,
+  "unit": "machines",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: k.3090.salad_vs_vast_split.ratio_machines_le2p24 (from machine_rate.3090.*.K_le_2p24 n summed (the pool behind k.3090.machines.ratio_2p26_over_le2p24))"
+ },
+ "d64.cost.window_start_end_utc": {
+  "value": 0.0,
+  "unit": "see note",
+  "basis": "measured",
+  "source": "research/21-d64-measurement/facts.json: cost.window_start_end_utc (from programme.jsonl first 'start' and last 'end')",
+  "note": "2026-12-22T19:40:01 to 2026-12-23T00:32:15 UTC"
+ },
+ "d64.proj.M2p16.usd_in_task_price_ci_rel_lo": {
+  "value": -0.22443299587989274,
+  "unit": "fraction",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_in_task_price_ci_rel_lo (from proj.M2p16.usd_in_task_price_ci / proj.M2p16.usd_in_task - 1)"
+ },
+ "d64.proj.M2p16.usd_in_task_price_ci_rel_hi": {
+  "value": 0.08457729780119894,
+  "unit": "fraction",
+  "basis": "projected",
+  "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_in_task_price_ci_rel_hi (from proj.M2p16.usd_in_task_price_ci / proj.M2p16.usd_in_task - 1)"
+ }
+}

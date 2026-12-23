@@ -1,0 +1,164 @@
+<section id="s8">
+<h2><span class="secno">8</span> Costs</h2>
+<p>The campaign's accounted spend is [[my.spend.total|u2]], [[my.spend.share|pct0]] of the [[my.cap.total|u0]] approved in four caps ({{ref:t-cost}}). No cap was exceeded and no run ended with a machine left running. The figure is the lab's own accounting: billed or listed hourly price times rental time, plus an assumed billing tail per machine. It is not an invoice total. Bandwidth is not in it (offers above $0.02/GB were not rented).</p>
+
+{{TABLE t-cost | Accounted spend by phase (A). "Assumed tails" is the part of the accounted figure that is billing after the delete, where the sources separate it.
+<thead><tr><th class="l">Phase</th><th>Cap, $</th><th>Accounted, $</th><th>Share of cap</th><th>Assumed tails, $</th><th class="l">Largest item</th></tr></thead>
+<tbody>
+<tr><td class="l">1. Proof of concept</td><td class="n">[[rp.cap.p1|i]]</td><td class="n">[[rp.p1.spend|2]]</td><td class="n">[[my.share.p1|pct0]]</td><td class="n" rowspan="2">[[rp.audit.tails|2]], of which Salad [[rp.audit.salad_tail|2]]</td><td class="l">The D = 56 run, [[r12.P1-D56.accounted_usd|u2]]</td></tr>
+<tr><td class="l">2. Vendors, kernels, hardware</td><td class="n">[[rp.cap.p2|i]]</td><td class="n">[[rp.p2.spend|2]]</td><td class="n">[[my.share.p2|pct0]]</td><td class="l">Runs D1 to D5, [[my.p2.druns|u2]]; all probes and validation runs together [[my.p2.probes|u2]]</td></tr>
+<tr><td class="l">3. Slow D = 56 endings</td><td class="n">[[it2.cap_usd|i]]</td><td class="n">[[it2.total_usd|2]]</td><td class="n">[[my.share.p3|pct0]]</td><td class="n">not separated</td><td class="l">E2, 48 Vast machines, [[it2.E2.usd|u2]]</td></tr>
+<tr><td class="l">4. D = 64 measurement</td><td class="n">[[d64.cost.cap|i]]</td><td class="n">[[d64.cost.total_ledger|2]]</td><td class="n">[[d64.cost.share_of_cap|pct0]]</td><td class="n">[[my.p4.tail|2]]</td><td class="l">Block 5, [[d64.cost.block5.ledger_delta|u2]] (Salad [[d64.cost.block5.salad|u2]], Vast [[d64.cost.block5.vast|u2]])</td></tr>
+<tr class="tot"><td class="l">Campaign</td><td class="n">[[my.cap.total|i]]</td><td class="n">[[my.spend.total|2]]</td><td class="n">[[my.spend.share|pct0]]</td><td class="n"></td><td class="l"></td></tr>
+</tbody>
+}}
+
+<p>Three qualifications apply. First, the tails: in phases 1 and 2, [[rp.audit.tails|u2]] of [[rp.audit.total|u2]] is assumed tail, and for short Salad runs the tail is most of the accounted cost ([[my.tailshare.D1|pct0]] of D1, a quarter of D2, D4 and D5). In phase 4 the tails are [[my.p4.tail|u2]] of [[d64.cost.total_ledger|u2]]. Whether Salad bills for 1,860&nbsp;s after a delete, for less or for more has not been checked against Salad's billing page. Second, the watcher droplet of phase 1 and 2 ([[rp.watcher1.usd|u2]]) is in the phase-1 figure; the second droplet, which ran for about ten hours across phases 3 and 4, is in no ledger (about [[my.watcher2.usd|u2]] at the same hourly price; E). Third, the phase-1 figure is the ledger's; the runs' own manifests sum to [[bd.M02|u2]].</p>
+</section>
+
+<section id="s9">
+<h2><span class="secno">9</span> Decisions</h2>
+<p>{{ref:t-dec}} lists the decisions that shaped the campaign and who took them. "Owner" is the person the work was done for; "coordinator" is the agent session that ran a phase under the owner's mandate and recorded each ruling with its reason and its cost if wrong; "rule" is a decision made by a criterion fixed before the data existed.</p>
+
+{{TABLE t-dec | Decisions, in order. Times are UTC.
+<thead><tr><th class="l">When</th><th class="l">Decision</th><th class="l">By</th><th class="l">Basis</th></tr></thead>
+<tbody>
+<tr><td class="l">21 Dec, 13:57</td><td class="l">Build live tasks to the approved design; $100 cap on live spend; at most five agents</td><td class="l">Owner</td><td class="l">Design specification of 21 December</td></tr>
+<tr><td class="l">21 Dec</td><td class="l">Run experiments in parallel to shorten the waiting time; start live runs before the last reviews close</td><td class="l">Owner; coordinator for each launch</td><td class="l">Each early launch recorded with what it risked (at most a re-run)</td></tr>
+<tr><td class="l">21 Dec</td><td class="l">Treat the benchmark as a benchmark: an agent stopped by API safeguards is re-dispatched once with a narrower brief</td><td class="l">Owner</td><td class="l">"we are only doing 2048 modmult as a benchmark for general experiments"</td></tr>
+<tr><td class="l">21 Dec, about 16:30 and 16:45</td><td class="l">Replace chain mode by a rotating <i>v</i>; <i>v</i> must never repeat; rotate mode is the proof of concept; cancel the chain-mode D = 56 run</td><td class="l">Owner</td><td class="l">Mid-run analysis of runs 1 and 5: the round trip was costing a factor of three to four at D = 52</td></tr>
+<tr><td class="l">21 Dec</td><td class="l">Let run 1 finish as the chain-mode baseline</td><td class="l">Coordinator</td><td class="l">The owner had asked how much rotation improves run time; cost about $3</td></tr>
+<tr><td class="l">21 Dec, about 18:15</td><td class="l">Second $100 for vendor support, kernels and hardware; existing three providers only</td><td class="l">Owner</td><td class="l">Phase-2 plan</td></tr>
+<tr><td class="l">21 Dec, 18:30</td><td class="l">Twelve hours of unattended running; phase 2 starts beside the D = 56 run, with separate ledgers</td><td class="l">Owner; coordinator</td><td class="l">The deadline made the plan's time frames binding</td></tr>
+<tr><td class="l">21 Dec</td><td class="l">Read the providers' terms before any run larger than a probe; no container image published to a public registry</td><td class="l">Coordinator</td><td class="l">An outward-facing act needs the owner</td></tr>
+<tr><td class="l">21 Dec, about 18:55</td><td class="l">Vast may be used at any scale within the budgets</td><td class="l">Owner</td><td class="l">The owner wrote to Vast and reported the workload approved</td></tr>
+<tr><td class="l">21 Dec</td><td class="l">Vast bids, unverified hosts and the slow-host memo are opt-in or advisory; defaults unchanged</td><td class="l">Coordinator</td><td class="l">Measured in D1 to D3 before being relied on</td></tr>
+<tr><td class="l">22 Dec</td><td class="l">Merge the live-tasks work (pull request 28) after an audit of phases 1 and 2 from raw data</td><td class="l">Owner</td><td class="l">Suite of [[rp.suite|i]] tests passing; type and lint checks clean</td></tr>
+<tr><td class="l">22 Dec</td><td class="l">Investigate the slow endings before any D = 64 work; cap $91</td><td class="l">Owner</td><td class="l">Audit synthesis: three runs at the 97th to 99th percentile</td></tr>
+<tr><td class="l">22 Dec</td><td class="l">D = 64 as a measurement programme (approach A), $500, one 16-hour window, Salad and Vast together; proceed without further input</td><td class="l">Owner</td><td class="l">Design specification of 22 December</td></tr>
+<tr><td class="l">22 Dec, 19:07</td><td class="l">No defect; D = 64 planned at 1.0 × E[<i>W</i>]; the gate to phase 4 is open</td><td class="l">Rule</td><td class="l">Phase-3 decision table, row 1 (Section 6.5)</td></tr>
+<tr><td class="l">22 Dec, before block 3</td><td class="l">Block 5 uses the largest <i>K</i> at which the RTX 5080 keeps 0.8 of its rate: <i>K</i> = 2<sup>26</sup></td><td class="l">Rule</td><td class="l">Pre-registered ruling; measured ratio [[d64.k.rule.result_5080|2]]</td></tr>
+<tr><td class="l">22 Dec</td><td class="l">Drop the exhaustive offline re-check of listed matches</td><td class="l">Coordinator</td><td class="l">The agent building it was stopped by safeguards; live checks and task verification stand in. Cost: the report must say so (Section 7.2)</td></tr>
+<tr><td class="l">23 Dec, 00:32</td><td class="l">End the programme at 4.9 h of 16</td><td class="l">Rule</td><td class="l">Block 5's stop rule (1,537 matches) fired; nothing else was planned</td></tr>
+<tr><td class="l">23 Dec</td><td class="l">Leave pull requests 29 (stat lines) and 30 (measurement programme) open</td><td class="l">Coordinator</td><td class="l">Standing rule: nothing merged or released without asking</td></tr>
+</tbody>
+}}
+</section>
+
+<section id="s10">
+<h2><span class="secno">10</span> What is not known</h2>
+<ol class="open">
+<li><span class="runin">What Salad bills.</span> Every Salad cost rests on its batch list price and on an assumed 1,860&nbsp;s of billing after a delete. Salad has no spend API. The check is to read the Billing and Usage page for two named runs (<code>20261221-195857-f9f1d7</code>, <code>20261221-180908-dacfb4</code>). It decides the ranking of the Salad cards and the size of the provider difference once tails are counted.</li>
+<li><span class="runin">Matches the GPU does not report.</span> No check can see them; they are bounded by the match ratios, to ±[[d64.b5.match_ratio_half_width|pct0]] at D&nbsp;=&nbsp;64 and ±[[my.d52.halfwidth|pct1]] at D&nbsp;=&nbsp;52. The GPU lookup has not been compared with the CPU on a full-size table directly, the phase-4 matches were not exhaustively re-checked offline, and three of block 5's [[d64.b5.matches_observed|i]] matches were not among those the referee re-checked, for a reason the files do not give.</li>
+<li><span class="runin">Solved groups against the law.</span> Block 5 ended [[d64.b5.solved_z|1]] standard deviations above expectation. Pooling the final counts of the [[my.solved.n|i]] programme runs in which the count is informative (not saturated, not capped) gives [[my.solved.obs|i]] solved against [[my.solved.exp|1]] expected, a ratio of [[my.solved.ratio|3]] and +[[my.solved.z|2]] standard deviations (two-sided P = [[my.solved.p|2]]; D, computed for this report from the programme's analysis files). This is short of significance and the match counts over the same tries show nothing ([[d64.all.D52.match_ratio|3]]), but [[my.solved.pos|i]] of the [[my.solved.n|i]] runs lean the same way. A bias of about 1% in the solved-group count, or in its expectation, is not excluded.</li>
+<li><span class="runin">The earlier excess.</span> Phase 3 did not find a mechanism for the [[st.q.P1.ratio|2]] to [[st.q.D4.ratio|2]] times mean work of P1, D4 and D5; it found that the excess does not recur when every try is measured. The end-phase statistic moved from [[st.E1-D56_all|2]] to [[it2.end.pooled|2]] of the bulk rate between the two sets of runs, and that swing is itself unexplained.</li>
+<li><span class="runin">In-task rate below probe rate.</span> A task sustains [[rp.gap.lo|i]] to [[rp.gap.hi|i]]% of the rate the same box shows in a short benchmark at the task's own start. The cause is not known; if it is the live loop's per-launch overhead, removing it would be worth as much as the <code>shoup</code> kernel.</li>
+<li><span class="runin">Single-box kernel results.</span> The key-check schedules were chosen from one box per architecture. The RTX&nbsp;4080 and 5090 were not re-measured with them, and the <code>fence</code> index was not measured on the newest architecture.</li>
+<li><span class="runin">Large tables.</span> The RTX&nbsp;3090's loss of 10 to 20% at <i>K</i> = 2<sup>26</sup> has no tested cause. Whether groups of 2<sup>8</sup> keys run faster than larger ones is suggested by one run. Nothing above 2<sup>26</sup> was built.</li>
+<li><span class="runin">Fleets beyond 115 machines.</span> Linear scaling is shown to 115. The loop's tick already takes more than twice its interval there, Salad's quota is [[rp.v.salad.quota|i]] replicas, and the market supplied [[d64.b4.max.machines_rented|i]] of [[d64.b4.max.machines_requested|i]] machines asked. RunPod was not used at scale.</li>
+<li><span class="runin">Machine lifetimes.</span> Lifetimes and involuntary endings were measured in runs of at most [[rp.runs.maxh|1]] hours; cost per try over days rests on an extrapolation.</li>
+<li><span class="runin">Replay.</span> The referee accepts a claim for any epoch, and <i>v<sub>e</sub></i> is a public function of the key seed. The four D&nbsp;=&nbsp;56 runs of phases 1 and 2 shared one key seed, so one run's solutions would have been accepted in another. Nothing suggests this happened, and phases 3 and 4 used a fresh seed per run, but the design does not prevent precomputation.</li>
+<li><span class="runin">A remaining loss window.</span> Lines written by a task after the loop's last read of its outbox are lost if the provider restarts the container. Phase 3 saw no loss in [[it2.deliv.incarnations|i]] incarnations.</li>
+<li><span class="runin">Salad behaviour not yet seen.</span> A container that exits on its own, a class hold on a real capacity stall, and the stop at a zero balance.</li>
+</ol>
+<p>Four matters wait on the owner: the Salad billing check; a request to Salad for a larger replica quota if fleets above 50 Salad machines are wanted; pull requests 29 and 30; and whether to solve all groups at D&nbsp;=&nbsp;64, which Section 7.7 puts within the existing cap for groups of 2<sup>16</sup> keys.</p>
+</section>
+
+<section id="appA" class="appendix">
+<h2><span class="secno">A</span> Run register</h2>
+<p>Every rented run of the campaign. Run ids are the lab's job ids (date, time of submission, six hex digits). The raw directory of each run is in the run worktree named in Appendix C.</p>
+
+<h3><span class="secno">A.1</span> End-to-end runs of phases 1 and 2</h3>
+<p>All eleven: image <code>nvidia/cuda:12.8.1-base-ubuntu24.04</code>, prime seed 1, key seed 1, 4,096 chains per task, rotate epoch 30&nbsp;s where the mode is rotate. Fleets, kernels and results are in {{ref:t-runs1}} and {{ref:t-runs2}}.</p>
+{{TABLE t-reg12 | Parameters of the end-to-end runs of phases 1 and 2 (M).
+{{T:reg12}}
+}}
+
+<h3><span class="secno">A.2</span> Probes, tiny live runs and validation runs of phases 1 and 2</h3>
+<p>Parsed from the spend ledger. A probe is a static run of the GPU probe on one machine; a tiny live run is D&nbsp;=&nbsp;40 with 64 groups of 64 keys. "Completed" means the ledger records no cancellation or failure. Card and provider are as the ledger row states them; a blank means the row does not say.</p>
+{{TABLE t-regsmall | Probes and small runs of phases 1 and 2 (spend A).
+{{T:regsmall}}
+}}
+
+<h3><span class="secno">A.3</span> Phase 3</h3>
+<p>All four: D&nbsp;=&nbsp;56, rotate, 1,024 groups of 3,072 to 5,120 keys, prime seed 1, tasks of 2<sup>40</sup> tries, one stat line per epoch, code at commit <code>6cf3d44</code>.</p>
+{{TABLE t-reg3 | Phase 3 runs (budget M; spend A).
+{{T:reg3}}
+}}
+
+<h3><span class="secno">A.4</span> Phase 4</h3>
+<p>All 36 launches, in the order the blocks ran. Code at commit <code>638173a</code>, lab version 0.15.1. Ratios are omitted where fewer than 30 matches were found.</p>
+{{TABLE t-reg4 | Phase 4 runs (tries and matches M; expected and ratio D; spend A).
+{{T:reg4}}
+}}
+</section>
+
+<section id="appB" class="appendix">
+<h2><span class="secno">B</span> Where the sources disagree</h2>
+<p>The audited fact base takes precedence over the two phase reports, as its own synthesis directs; for phase 4 the generated facts file takes precedence over the working ledger. {{ref:t-dis}} lists each disagreement found, the value used here and why.</p>
+{{TABLE t-dis | Source disagreements and the value used.
+<thead><tr><th class="l">Quantity</th><th class="l">One source</th><th class="l">Another source</th><th class="l">Used here, and why</th></tr></thead>
+<tbody>
+<tr><td class="l">D2 time to goal</td><td class="l">81.0 min (phase-2 report; loop clock)</td><td class="l">[[st.L1-D2|1]] min (audit; goal clock)</td><td class="l">[[st.L1-D2|1]]. The report set a loop-clock figure beside goal-clock figures for other runs</td></tr>
+<tr><td class="l">Speed-up P1 to D2</td><td class="l">"3.9×, 81 against 313 min" (phase-2 report)</td><td class="l">[[pf.attr.P1-D56->D2.run.TOTAL|1]]× on one clock; [[pf.attr.P1->D2.luck_free|1]]× (performance) or [[my.speedup.stats|1]]× (statistics) with chance removed</td><td class="l">All three, labelled. The two chance-free figures use different methods (time to search E[<i>W</i>]; simulation with ramp)</td></tr>
+<tr><td class="l">Work of P1, D2, D4, D5 over the mean</td><td class="l">[[r12.P1-D56.tries_over_EW|2]], [[r12.D2.tries_over_EW|2]], [[r12.D4.tries_over_EW|2]], [[r12.D5.tries_over_EW|2]] (performance: tries searched)</td><td class="l">[[st.q.P1.ratio|2]], [[st.q.D2.ratio|2]], [[st.q.D4.ratio|2]], [[st.q.D5.ratio|2]] (statistics: effective tries, calibrated per run)</td><td class="l">The first in the run tables (it is the tries the fleet did); the second for the excess finding, as the synthesis directs</td></tr>
+<tr><td class="l">Combined probability of the four run times</td><td class="l">[[pf.luck.d56.fisher|p]] (performance, uncalibrated)</td><td class="l">[[st.L2|p]] (statistics, calibrated)</td><td class="l">Both given (Section 6.1)</td></tr>
+<tr><td class="l">Matches lost to the delivery defect</td><td class="l">[[bd.B01|i]] (build analysis; solve-time margin of 30 s)</td><td class="l">[[rp.lost.total|i]] (statistics; line-by-line comparison)</td><td class="l">[[rp.lost.total|i]], the exact method</td></tr>
+<tr><td class="l">Effect of the lost matches</td><td class="l">"lengthened those runs" (phase-2 report)</td><td class="l">0 s realised in every run (audit)</td><td class="l">0 s: no lost match was on a run's last group</td></tr>
+<tr><td class="l">End phases</td><td class="l">"not systematically slow" (phase-2 report; nine runs pooled, five without reconstructable tries)</td><td class="l">[[st.E1-D56_all|2]] of bulk rate in the four D = 56 runs (audit)</td><td class="l">The audit's figure as the finding; phase 3 as its resolution</td></tr>
+<tr><td class="l">P1 work</td><td class="l">204.5 × 10<sup>12</sup> verified tries, 1.43 × the mean (phase-1 report)</td><td class="l">[[r12.P1-D56.tries_searched_mid|t]] searched, [[r12.P1-D56.tries_over_EW|2]] × (audit)</td><td class="l">Searched tries: 20 attempts cut off at the goal also searched</td></tr>
+<tr><td class="l">Fleet rate of D2</td><td class="l">33.7 G tries/s (phase-2 report; sum of every machine's median)</td><td class="l">[[r12.D2.agg_rate_G_per_s_goal_clock|g]] tries/s mean over the goal clock (audit)</td><td class="l">The mean; the sum assumes every machine ever rented ran at once</td></tr>
+<tr><td class="l">Constant of E[<i>W</i>]</td><td class="l">1.988 × 10<sup>−3</sup> × 2<sup><i>D</i></sup> (phase reports; simulation)</td><td class="l">[[rp.model.c|sci]] × 2<sup><i>D</i></sup> (audit; exact)</td><td class="l">The exact value; 0.1% apart</td></tr>
+<tr><td class="l">"Search-alone prediction" of run time</td><td class="l">11,217 s for P1, 3,922 s for D2 (phase reports)</td><td class="l">[[st.M7|apct1]] low by construction (audit)</td><td class="l">Not used. It assumes equal groups of the mean size and an inflated fleet rate</td></tr>
+<tr><td class="l">Kernel gains</td><td class="l"><code>shoup</code> on the 4090 "+27%"; <code>eo</code> live on the 5080 "+37%" (phase reports; single boxes)</td><td class="l">[[pf.kernel.shoup_vs_eo.RTX4090|1]]% over three boxes; [[pf.kernel.eo_vs_mont32.RTX5080|1]]% paired (audit)</td><td class="l">Paired medians</td></tr>
+<tr><td class="l">Vast against Salad, same card</td><td class="l">1.5 to 1.9 × (phase-2 report, probes)</td><td class="l">1.3 to 1.7 × (audit, D = 56 runs)</td><td class="l">The audit's for phase 2. Phase 4 measured it again: 1.5 to 2.0 × in-task in block 2, [[d64.b5.vast_over_salad.intask|2]] × in block 5, [[d64.b5.vast_over_salad.tail|2]] × with dead launches and tails</td></tr>
+<tr><td class="l">Machine counts</td><td class="l">Run 3 "22 rented"; D2 "58 rents"; D3 "5 preempted"; scale run "1,060 messages" (phase reports)</td><td class="l">21; 56 machines (58 rent decisions); 6; 1,042 (audit)</td><td class="l">The audit's counts</td></tr>
+<tr><td class="l">Hardware pairs probed</td><td class="l">"10 card × vendor pairs" (phase-2 report, text)</td><td class="l">11 rows in the same report's table and in the probe report</td><td class="l">11</td></tr>
+<tr><td class="l">Phase-1 spend</td><td class="l">[[rp.p1.spend|u2]] (ledger rows)</td><td class="l">[[bd.M02|u2]] (runs' manifests plus watcher)</td><td class="l">The ledger's, which the cap was held against</td></tr>
+<tr><td class="l">Money of phases 1 and 2</td><td class="l">[[rp.audit.total|u2]] accounted</td><td class="l">Machine time [[rp.audit.machine|u2]] plus tails [[rp.audit.tails|u2]] (same synthesis)</td><td class="l">The accounted total. Its two stated parts add to $0.08 more; the synthesis does not reconcile them</td></tr>
+<tr><td class="l">Cost of the Salad boot failure</td><td class="l">about $0.05 (ledger)</td><td class="l">[[rp.salad.bootbug_usd|u3]] (build analysis)</td><td class="l">Neither is used in a total beyond the ledger's own</td></tr>
+<tr><td class="l">Largest fleet of block 4</td><td class="l">"94 of 165" (programme ledger)</td><td class="l">[[d64.b4.max.machines_rented|i]] rented, [[d64.b4.61816f.machines_searching|i]] searching, 94 alive at the steady median (facts file)</td><td class="l">All three, named</td></tr>
+<tr><td class="l">Live latency with fleet size</td><td class="l">"stays flat" (programme ledger)</td><td class="l">Up path grows from [[d64.scale.up_s_p50.min|1]] to [[d64.scale.up_s_p50.max|1]] s; only the down path is flat (facts file)</td><td class="l">The facts file</td></tr>
+<tr><td class="l">RTX 3090 at <i>K</i> = 2<sup>26</sup></td><td class="l">[[d64.k.3090.drop_2p26_vs_2p22|pct0]] slower (the pair of three-machine runs)</td><td class="l">[[my.k3090.pool_drop|pct0]] slower (against all other 3090 machines)</td><td class="l">Both: "10 to 20%"</td></tr>
+<tr><td class="l">Matches re-checked live in block 5</td><td class="l">[[d64.b5.live_checked|i]]</td><td class="l">[[d64.b5.matches_observed|i]] listed</td><td class="l">Both; the difference of three is unexplained in the files</td></tr>
+</tbody>
+}}
+</section>
+
+<section id="appC" class="appendix">
+<h2><span class="secno">C</span> Sources and traceability</h2>
+<p>This page is generated. <code>facts.py</code> collects [[my.nfacts|i]] facts from the sources below, each with value, unit, kind and source; the text and tables print [[my.nused|i]] numbers from them through named placeholders, and the figures draw from the same files. <code>facts.json</code> beside this report holds every fact, and <code>facts_used.json</code> every printed number with the fact it came from. Paths are relative to the laboratory repository's worktrees directory.</p>
+{{TABLE t-src | Sources.
+<thead><tr><th class="l">Phase</th><th class="l">Source</th><th class="l">Used for</th></tr></thead>
+<tbody>
+<tr><td class="l">1, 2</td><td class="l"><code>hit-stats/.superpowers/handoff-2026-12-22/facts/</code>: <code>SYNTHESIS.md</code>; <code>stats</code>, <code>perf</code>, <code>build</code> each with <code>claims.csv</code>, <code>findings.md</code>, <code>data/</code></td><td class="l">Canonical audited numbers: runs, rates, costs, the model, the delivery defect, corrections</td></tr>
+<tr><td class="l">1, 2</td><td class="l"><code>measure/research/20-live-tasks/</code>: <code>phase1-report.md</code>, <code>phase2-report.md</code>, <code>phase2-plan.md</code>, <code>spend.md</code>, <code>run0.md</code>, <code>run1-run5-midrun.md</code>, <code>hardware-probes.md</code>, <code>hardware-research.md</code>, <code>probe-analysis.md</code>, <code>vendor-research.md</code>, <code>vendor-terms.md</code></td><td class="l">Narrative, the spend ledger, probes, vendor work; superseded by the audit where they differ</td></tr>
+<tr><td class="l">1, 2</td><td class="l"><code>live-tasks/.superpowers/sdd/2026-12-21-live-tasks-powchain/progress.md</code>; design specification <code>2026-12-21-live-tasks-powchain-design.md</code></td><td class="l">Decisions, rulings and their times</td></tr>
+<tr><td class="l">3</td><td class="l"><code>hit-stats/.superpowers/handoff-2026-12-22/item2/</code>: <code>run-plan.md</code>, <code>analysis-operationalised.md</code>, <code>analysis-summary.md</code>, <code>VERDICT.md</code>, <code>ledger.md</code>; <code>HANDOFF.md</code></td><td class="l">Pre-registration, measures, results, verdict, spend</td></tr>
+<tr><td class="l">4</td><td class="l"><code>measure/research/21-d64-measurement/</code>: <code>facts.json</code>, <code>derive_facts.py</code>, <code>report.md</code></td><td class="l">Programme facts with intervals</td></tr>
+<tr><td class="l">4</td><td class="l"><code>d64-run/programme.jsonl</code>; <code>d64-run/programme/analysis/all/</code>: <code>summary.json</code>, <code>machines.csv</code>, <code>matches_t.csv</code>, <code>solved_groups_t.csv</code></td><td class="l">Per-run parameters and results, the figures of Section 7, the pooled solved-group check</td></tr>
+<tr><td class="l">4</td><td class="l"><code>measure/.superpowers/sdd/2026-12-22-powchain-d64-measurement/progress.md</code>; design specification <code>2026-12-22-powchain-d64-measurement-design.md</code></td><td class="l">Design, rulings, the build, deviations</td></tr>
+</tbody>
+}}
+<p>Raw run directories: <code>powchain-probe</code>, <code>powchain-run5</code>, <code>rotate-run</code>, <code>d-run</code>, <code>d2-run</code>, <code>d4-run</code>, <code>d5-run</code>, <code>hw-probe</code> (phases 1 and 2), <code>e-run</code> (phase 3), <code>d64-run</code> (phase 4). This report did not re-derive results from raw logs except where stated (the pooled solved-group check of Section 10).</p>
+</section>
+
+<section id="appD" class="appendix">
+<h2><span class="secno">D</span> Notation</h2>
+{{TABLE t-not | Symbols.
+<thead><tr><th class="l">Symbol</th><th class="l">Meaning</th></tr></thead>
+<tbody>
+<tr><td class="l"><i>D</i></td><td class="l">Difficulty: a try matches a given key with probability 2<sup>−<i>D</i></sup></td></tr>
+<tr><td class="l"><i>N</i>, <i>M</i>, <i>m<sub>g</sub></i></td><td class="l">Number of groups; keys per group when equal; keys in group <i>g</i></td></tr>
+<tr><td class="l"><i>K</i></td><td class="l">Total keys, Σ <i>m<sub>g</sub></i> (= <i>N</i> × <i>M</i> for equal groups)</td></tr>
+<tr><td class="l"><i>T</i></td><td class="l">Tries done by the whole fleet</td></tr>
+<tr><td class="l"><i>X</i>(<i>T</i>), <i>S</i>(<i>T</i>)</td><td class="l">Matches and solved groups after <i>T</i> tries</td></tr>
+<tr><td class="l"><i>W</i>, E[<i>W</i>]</td><td class="l">Tries at which the last group is solved; its mean</td></tr>
+<tr><td class="l"><i>H<sub>N</sub></i></td><td class="l">Harmonic number, 1 + 1/2 + … + 1/<i>N</i></td></tr>
+<tr><td class="l"><i>v</i>, <i>v<sub>e</sub></i></td><td class="l">The shared base value; its value in epoch <i>e</i> (rotate mode)</td></tr>
+<tr><td class="l"><i>n̄</i>, <i>φ</i>, <i>r</i>, <i>d</i>, <i>ε</i></td><td class="l">Mean machines rented; share of rented time searching; per-card rate; mean billed $/h; searched share of billed time</td></tr>
+<tr><td class="l">P1; D1 to D5; E1 to E4</td><td class="l">The phase-1 D = 56 run; the end-to-end runs of phase 2; the runs of phase 3</td></tr>
+<tr><td class="l">M, D, E, A, P</td><td class="l">Kinds of quantity: measured, derived, estimated, assumed, projected</td></tr>
+</tbody>
+}}
+</section>

@@ -1,0 +1,29 @@
+{
+  "slug": "research-note",
+  "search": "{title}: the full campaign report set as a sell-side research note. A masthead and serif headline, a front page with the summary findings as bullets beside a key-data column, numbered Exhibits (charts and tables in one sequence) with Source lines, a running header, a dense two-column body where the width allows, and the caveats and provenance moved to a disclosures-style back section. Source Sans 3 text, deep blue and greys.",
+  "labels": {
+    "figure": "Exhibit",
+    "table": "Exhibit",
+    "section": "Section",
+    "appendix": "Appendix"
+  },
+  "charts": {
+    "frame": "axes",
+    "ticks": "none",
+    "grid": "value",
+    "labels": "direct",
+    "legend": "top",
+    "table": "details",
+    "tablePosition": "end",
+    "tableSummary": "Data",
+    "xTitle": "center",
+    "yTitle": "top",
+    "fontSize": 13,
+    "pointRadius": 3.5,
+    "colorMap": {
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3
+    }
+  }
+}

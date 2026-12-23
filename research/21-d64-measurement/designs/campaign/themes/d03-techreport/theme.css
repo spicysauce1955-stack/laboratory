@@ -1,0 +1,257 @@
+/* d03 techreport: a formal technical report, LAB-TR-2026-21. Ported from designs/d03-techreport.html.
+   IBM Plex Sans (text) and IBM Plex Sans Condensed (tables, running head, charts); greyscale with
+   one dark blue; ruled tables captioned above, gridded figures captioned below. */
+:root { color-scheme: light dark; }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+:root {
+  --tr-repno: "LAB-TR-2026-21";
+  --bg: light-dark(#ffffff, #141515);
+  --ink: light-dark(#1b1b1b, #e3e3e1);
+  --ink2: light-dark(#5a5a5a, #a9a9a6);
+  --blue: light-dark(#1d3e6c, #8eb2e3);
+  --rule: light-dark(#1b1b1b, #cfcfcc);
+  --row: light-dark(#dcdcdc, #333433);
+  --head: var(--bg);
+  --cond: "IBM Plex Sans Condensed", "IBM Plex Sans", "Arial Narrow", Arial, sans-serif;
+  --rh-h: 30px;
+
+  /* charts.js */
+  --c-bg: var(--bg);
+  --c-ink: var(--ink);
+  --c-ink-2: var(--ink2);
+  --c-grid: light-dark(#e6e6e6, #2a2b2b);
+  --c-axis: light-dark(#707070, #8a8a87);
+  --c-rule: var(--rule);
+  --c-hover: light-dark(rgba(0, 0, 0, .04), rgba(255, 255, 255, .06));
+  --c-tip-bg: var(--bg);
+  --c-tip-border: light-dark(#bdbdbd, #4a4b4b);
+  --c-font: var(--cond);
+  --c-font-size: 13px;
+  --c-tick-size: 12.5px;
+  --c-line-width: 1.5px;
+  --c-observed-width: 1.5px;
+  --c-observed: var(--blue);
+  --c-expected: light-dark(#4a4a4a, #b5b5b2);
+  --c-band: light-dark(#e1e1e1, #343534);
+  --c-ref: light-dark(#707070, #8a8a87);
+  --c-hist: light-dark(#c4c4c4, #555654);
+  /* greyscale and blues only; shapes and dashes carry identity as well (charts.js) */
+  --series-1: light-dark(#1d3e6c, #8eb2e3);
+  --series-2: light-dark(#8a8a8a, #8d8d8a);
+  --series-3: light-dark(#1b1b1b, #e3e3e1);
+  --series-4: light-dark(#5f84bb, #5579ab);
+  --series-5: light-dark(#5a5a5a, #b9b9b6);
+  --series-6: light-dark(#9fb6d6, #34557f);
+  --series-7: light-dark(#b4b4b4, #5f5f5d);
+  --series-8: light-dark(#34567f, #c6d6ee);
+}
+html { background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font-family: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; font-size: 16.5px; line-height: 1.55;
+  font-variant-numeric: lining-nums; -webkit-text-size-adjust: 100%; }
+i, em { font-style: italic; }
+strong, b { font-weight: 600; }
+sup, sub { font-size: max(12px, .72em); line-height: 0; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font-family: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: max(12px, .86em); overflow-wrap: anywhere; }
+p, li, dd, td, th, figcaption { overflow-wrap: break-word; }
+p { margin: 0 0 .85em; }
+
+/* ---------------------------------------------------------------- running header */
+.tr-rh { position: sticky; top: 0; z-index: 20; background: var(--head); border-bottom: 1px solid var(--row);
+  font-family: var(--cond); font-size: 12.5px; line-height: 19px; color: var(--ink2); }
+.tr-rh-in { max-width: 42rem; margin: 0 auto; padding: 5px 16px; display: flex; justify-content: space-between;
+  gap: 1rem; min-width: 0; }
+.tr-rh-no { flex: none; }
+.tr-rh-sec { flex: 0 1 auto; min-width: 0; text-align: right; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.tr-rh-sec .tr-rh-num { margin-right: .6em; }
+.tr-repno:empty::before { content: var(--tr-repno); }
+
+.tr-page { max-width: 42rem; margin: 0 auto; padding: 0 16px 5rem; min-width: 0; }
+
+/* ---------------------------------------------------------------- title page */
+.tr-cover { padding: 2.6rem 0 1.6rem; border-bottom: 1px solid var(--rule); margin-bottom: 2rem; }
+.tr-cover-org { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .3rem 1rem;
+  font-size: .9rem; color: var(--ink2); padding-bottom: .7rem; border-bottom: 1px solid var(--rule);
+  margin-bottom: 2.4rem; }
+.tr-cover-kind { font-weight: 600; color: var(--ink); }
+.c-doc-title { font-size: 2.15rem; font-weight: 600; line-height: 1.15; margin: 0 0 .7rem; color: var(--ink); }
+.c-doc-subtitle { font-size: 1.12rem; line-height: 1.45; margin: 0 0 2rem; color: var(--ink); max-width: 36rem; }
+.tr-cover-tables { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 1.6rem;
+  align-items: start; }
+.tr-dc-title { font-size: .92rem; font-weight: 600; margin: 0 0 .35rem; color: var(--ink); }
+.tr-dc { width: 100%; border-collapse: collapse; font-family: var(--cond); font-size: .9rem; line-height: 1.4; }
+.tr-dc th, .tr-dc td { text-align: left; vertical-align: top; padding: .3rem .6rem .3rem 0; border-top: 1px solid var(--row); }
+.tr-dc tr:first-child th, .tr-dc tr:first-child td { border-top: 1.5px solid var(--rule); }
+.tr-dc tr:last-child th, .tr-dc tr:last-child td { border-bottom: 1.5px solid var(--rule); }
+.tr-dc th { font-weight: 500; color: var(--ink2); white-space: nowrap; width: 1%; }
+.tr-dc td { padding-right: 0; }
+.tr-lead { display: none; }
+.tr-cover .c-scroll { overflow: visible; }
+
+/* ---------------------------------------------------------------- front headings (unnumbered) */
+.tr-fh, h1.c-h.c-unnumbered { font-size: 1.3rem; font-weight: 600; color: var(--blue); margin: 2.2rem 0 .7rem;
+  line-height: 1.25; padding: 0; border: 0; }
+h2.c-h.c-unnumbered { font-size: 1.07rem; font-weight: 600; margin: 1.8rem 0 .5rem; color: var(--ink); }
+.c-sec-unnumbered > h1.c-h { margin-top: 0; }
+
+/* ---------------------------------------------------------------- numbered headings */
+.c-h, .tr-fh, .c-figure, .c-tablefig, .c-eq, .c-fn { scroll-margin-top: calc(var(--rh-h) + 14px); }
+.c-h { line-height: 1.25; }
+.c-h .c-secnum { display: inline-block; min-width: 2.1em; }
+h1.c-h { font-size: 1.42rem; font-weight: 600; color: var(--blue); margin: 4.2rem 0 1rem;
+  padding-top: 1rem; border-top: 1.5px solid var(--rule); }
+h1.c-h .c-secnum { min-width: 1.6em; }
+h2.c-h { font-size: 1.1rem; font-weight: 600; margin: 2.4rem 0 .6rem; padding-top: .8rem;
+  border-top: 1px solid var(--row); color: var(--ink); }
+h2.c-h .c-secnum { min-width: 2.7em; }
+h3.c-h { font-size: 1rem; font-weight: 500; font-style: italic; margin: 1.6rem 0 .45rem; }
+h3.c-h .c-secnum { min-width: 3.3em; font-style: normal; }
+h1.c-h + h2.c-h, h1.c-h + .c-section > h2.c-h { border-top: 0; padding-top: 0; margin-top: 1.4rem; }
+h2.c-h + .c-section > h3.c-h, h2.c-h + h3.c-h { margin-top: 1rem; }
+
+/* findings: the section's lead sentence */
+.c-finding { margin: 0 0 .95em; font-weight: 500; }
+
+/* appendices: lettered, each a part of its own */
+.c-sec-appendix > h1.c-h { font-size: 1.42rem; color: var(--blue); margin: 4.6rem 0 1rem; padding-top: 1rem;
+  border-top: 1.5px solid var(--rule); }
+.c-appendix > h2.c-h { font-size: 1.3rem; color: var(--blue); margin: 3rem 0 .9rem; padding-top: .9rem;
+  border-top: 1px solid var(--rule); }
+.c-appendix > h2.c-h .c-secnum { display: block; min-width: 0; font-size: .9rem; font-weight: 500;
+  color: var(--ink2); margin-bottom: .15rem; }
+.c-appendix > h2.c-h .c-secnum::before { content: "Appendix "; }
+.c-sec-appendix > h1.c-h + .c-section > h2.c-h { margin-top: 1.6rem; }
+
+/* ---------------------------------------------------------------- prose */
+.c-list { padding-left: 1.4rem; margin: 0 0 1em; }
+.c-list li { margin: .3rem 0; }
+.c-note { margin: 1.1rem 0 1.3rem; padding: 0; font-size: .9rem; line-height: 1.5; color: var(--ink2); }
+.c-note > :first-child::before { content: "Note. "; font-weight: 600; color: var(--ink); }
+.c-note > ul:first-child::before, .c-note > ol:first-child::before { content: none; }
+.c-note p { margin: 0 0 .5em; }
+.c-note .c-list { margin-bottom: .5em; }
+.c-note strong { color: var(--ink); }
+.c-pow { font-size: max(12px, .72em); }
+
+/* ---------------------------------------------------------------- equations */
+.c-eq { display: grid; grid-template-columns: minmax(0, 1fr) 3em; align-items: center; gap: 0; margin: .7rem 0 1rem; }
+.c-eq-body { text-align: center; overflow-x: auto; overflow-y: hidden; padding: .1em 0; }
+.c-eq-num { text-align: right; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.c-eq.c-eq-unnumbered { grid-template-columns: minmax(0, 1fr); }
+.c-eq .katex-display { margin: 0; }
+.c-eq .katex { font-size: 1.08em; }
+.katex { font-size: 1.04em; }
+
+/* ---------------------------------------------------------------- tables */
+.c-tablefig { margin: 1.6rem 0 1.8rem; min-width: 0; position: relative; }
+.c-tab-caption { font-size: .92rem; line-height: 1.42; margin: 0 0 .45rem; }
+.c-tab-label { font-weight: 600; }
+.c-tab-label::after { content: "."; }
+.c-tab-source { font-size: .84rem; line-height: 1.45; color: var(--ink2); margin: .45rem 0 0; overflow-wrap: anywhere; }
+.c-tab-source::before { content: "Source: "; }
+.c-table { width: 100%; border-collapse: separate; border-spacing: 0; font-family: var(--cond);
+  font-size: .93rem; line-height: 1.38; font-variant-numeric: lining-nums tabular-nums; }
+.c-table th { font-weight: 600; text-align: left; vertical-align: bottom; padding: .42rem .75rem .38rem 0;
+  border-top: 1.5px solid var(--rule); border-bottom: 1px solid var(--rule); background: var(--bg); }
+.c-table td { padding: .34rem .75rem .34rem 0; vertical-align: top; border-bottom: 1px solid var(--row); }
+.c-table tbody tr:last-child td { border-bottom: 1.5px solid var(--rule); }
+.c-table th:last-child, .c-table td:last-child { padding-right: 0; }
+.c-table .c-num { text-align: right; white-space: nowrap; }
+.c-table th.c-num { white-space: normal; }
+.c-table td:first-child, .c-table th:first-child { padding-left: 0; }
+/* a table that fits its page keeps its head in view under the running header */
+.c-tablefig .c-scroll.tr-fit { overflow: visible; }
+.c-tablefig .c-scroll.tr-fit thead th { position: sticky; top: calc(var(--rh-h) - 1px); z-index: 2; }
+.c-tablefig .c-scroll.tr-box { max-height: calc(100vh - var(--rh-h) - 40px); overflow: auto;
+  border-bottom: 1px solid var(--row); }
+.c-tablefig .c-scroll.tr-box thead th { position: sticky; top: 0; z-index: 2; }
+.c-table code { font-size: .9em; }
+/* tables wider than the text column widen to the page, as a turned page would in print */
+.c-tablefig.tr-wide { margin-left: var(--tr-wide-ml, 0); width: var(--tr-wide-w, auto); }
+
+/* short numeric tables take their own width, as in print */
+.c-tablefig.tr-auto .c-table { width: auto; }
+.c-tablefig.tr-auto .c-table th, .c-tablefig.tr-auto .c-table td { padding-right: 2.2rem; }
+.c-tablefig.tr-auto .c-table th:last-child, .c-tablefig.tr-auto .c-table td:last-child { padding-right: 0; }
+
+/* key figures: a ruled table */
+.tr-kf { margin: 1rem 0 1.6rem; }
+.tr-kf-table td.c-kf-quantity { white-space: nowrap; }
+.tr-kf-table td.c-kf-basis { color: var(--ink2); font-style: italic; font-size: 13.5px; }
+
+/* ---------------------------------------------------------------- figures */
+.c-figure { margin: 1.8rem 0 2.1rem; min-width: 0; }
+.c-chart { margin: 0; }
+.c-fig-caption { font-size: .92rem; line-height: 1.47; margin: .65rem 0 0; color: var(--ink); }
+.c-fig-label-cap { font-weight: 600; }
+.c-fig-label-cap::after { content: "."; }
+.c-fig-title-text.tr-stop::after, .c-fig-headline.tr-stop::after { content: "."; }
+.c-fig-headline { margin: 0; }
+.c-fig-source { font-size: .84rem; line-height: 1.45; color: var(--ink2); margin: .3rem 0 0; overflow-wrap: anywhere; }
+.c-data { margin: .45rem 0 0; font-size: .86rem; }
+.c-data > summary { font-family: var(--cond); color: var(--ink2); font-size: .86rem; }
+.c-data > summary:hover { color: var(--blue); }
+.c-data .c-table { font-size: .86rem; }
+.c-data .c-table thead th { position: sticky; top: 0; z-index: 1; }
+.c-data .c-scroll { margin-top: .4rem; }
+.c-svg .c-axis-title { fill: var(--ink); }
+.c-svg .c-facet-title { font-weight: 600; }
+.c-svg .c-direct-label, .c-svg .c-annot, .c-svg .c-ref-label { fill: var(--ink); }
+.c-svg .c-band { fill: var(--c-band); }
+.c-svg .c-line.c-expected { stroke-width: 1.3px; }
+.c-svg .c-bar { shape-rendering: crispEdges; }
+.c-svg .c-timeline-bar { rx: 0; ry: 0; }
+.c-legend { font-family: var(--cond); font-size: 13px; color: var(--ink); }
+.c-key-rect { border-radius: 0; }
+.c-tip { font-family: var(--cond); }
+
+/* ---------------------------------------------------------------- front lists (genre.js) */
+.tr-front { margin: 0; }
+.tr-front:empty { display: none; }
+.tr-toc { list-style: none; margin: 0 0 1rem; padding: 0; font-size: .98rem; }
+.tr-toc li { margin: 0; padding: .12rem 0; }
+.tr-toc a { color: var(--ink); display: flex; column-gap: .45em; align-items: baseline; }
+.tr-toc a:hover { color: var(--blue); text-decoration: none; }
+.tr-toc a:hover .tr-t { text-decoration: underline; }
+.tr-toc .tr-n { flex: none; min-width: 1.7em; color: var(--blue); }
+.tr-toc .tr-t { min-width: 0; }
+.tr-toc .t1 { margin-top: .4rem; font-weight: 500; }
+.tr-toc .t2 { padding-left: 2.1em; }
+.tr-toc .t2 .tr-n { min-width: 2.3em; }
+.tr-toc .t3 { padding-left: 4.8em; font-size: .95rem; }
+.tr-toc .t3 .tr-n { min-width: 3.1em; }
+.tr-toc .tr-app .tr-n { min-width: 5.9em; }
+.tr-lists { list-style: none; margin: 0 0 1rem; padding: 0; font-size: .95rem; }
+.tr-lists li { padding: .1rem 0; }
+.tr-lists a { color: var(--ink); display: flex; column-gap: .45em; align-items: baseline; }
+.tr-lists a:hover { color: var(--blue); text-decoration: none; }
+.tr-lists a:hover .tr-t { text-decoration: underline; }
+.tr-lists .tr-n { flex: none; min-width: 5em; color: var(--blue); }
+.tr-lists .tr-t { min-width: 0; }
+
+/* ---------------------------------------------------------------- footnotes, end */
+.c-footnotes { margin-top: 3rem; padding-top: .6rem; border-top: 1px solid var(--rule); font-size: .88rem; }
+.c-footnotes ol { padding-left: 1.4rem; }
+.c-fn-ref a { text-decoration: none; }
+.tr-eod { margin-top: 3.4rem; padding-top: .6rem; border-top: 1px solid var(--rule); font-size: .86rem;
+  color: var(--ink2); display: flex; justify-content: space-between; flex-wrap: wrap; gap: .3rem 1rem; }
+.tr-eod-date:not(:empty)::before { content: ", "; }
+
+@media (max-width: 620px) {
+  body { font-size: 16px; }
+  .tr-cover { padding-top: 1.8rem; }
+  .tr-cover-org { margin-bottom: 1.6rem; }
+  .tr-cover-tables { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; }
+  .c-doc-title { font-size: 1.8rem; }
+  h1.c-h, .c-sec-appendix > h1.c-h { font-size: 1.3rem; margin-top: 3.2rem; }
+  .c-eq { grid-template-columns: minmax(0, 1fr) 2.4em; }
+  .tr-toc .t2 { padding-left: 1.2em; }
+  .tr-toc .t3 { padding-left: 2.4em; }
+  .tr-lists .tr-n { min-width: 4.9em; }
+  .tr-kf-table td.c-kf-quantity { white-space: normal; }
+}

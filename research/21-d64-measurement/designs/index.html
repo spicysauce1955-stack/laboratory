@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Report design candidates</title>
+<meta name="claude:search" content="A chooser showing ten candidate designs for one measurement report, each rendering the same sample content and charts. Pick a design from the row of numbered names and it opens below at full width. Plain black-on-white page with a single row of choices.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#141414);--ink:light-dark(#111,#eee);--mute:light-dark(#5a5a5a,#a8a8a8);--rule:light-dark(#d4d4d4,#3a3a3a);--sel:light-dark(#111,#eee);--selink:light-dark(#fff,#111)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Source Sans 3",system-ui,sans-serif;display:flex;flex-direction:column;overflow-x:clip}
+header{padding:12px max(16px,2vw) 10px;border-bottom:1px solid var(--rule)}
+h1{font-size:18px;font-weight:600;margin:0 0 2px}
+p{margin:0;color:var(--mute);font-size:15px}
+nav{display:flex;gap:6px;overflow-x:auto;padding:10px 0 2px;scrollbar-width:thin}
+nav button{flex:none;font:inherit;font-size:15px;min-height:40px;padding:6px 12px;border:1px solid var(--rule);background:transparent;color:var(--ink);cursor:pointer;border-radius:2px}
+nav button[aria-pressed=true]{background:var(--sel);color:var(--selink);border-color:var(--sel)}
+nav button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+#line{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;padding-top:8px;font-size:15px}
+#line a{color:var(--ink)}
+#desc{color:var(--mute)}
+iframe{flex:1;width:100%;border:0;background:#fff;min-height:480px}
+</style>
+</head>
+<body>
+<header>
+<h1>Report design candidates</h1>
+<p>Ten designs, each showing the same sample of the report with real data. Tell me the number you want and I will build the whole report in it.</p>
+<nav id="nav" aria-label="Designs"></nav>
+<div id="line"><span id="desc"></span><a id="open" href="#">Open on its own</a></div>
+</header>
+<iframe id="view" title="Design preview"></iframe>
+<script>
+{
+const D=[
+["d01","1 Journal article","d01-journal.html","Physics-journal preprint: one serif column, numbered equations, booktabs tables, framed figures with inward ticks."],
+["d02","2 Tufte handout","d02-tufte.html","Tufte handout: wide margin with sidenotes and margin figures, a sparkline in the text, small multiples."],
+["d03","3 Technical report","d03-techreport.html","Government-lab technical report: report number, document control, contents, nomenclature, sources under every figure."],
+["d04","4 Swiss grid","d04-swiss.html","Swiss grid: 12-column layout, the 1.021 set very large once, black, white and one red."],
+["d05","5 Datasheet","d05-datasheet.html","Instrument datasheet: specification tables with expected, observed and 95% bounds; gridded characteristic plots."],
+["d06","6 Lab notebook","d06-labnotebook.html","Lab notebook: signed-off conclusion first, then time-stamped entries per block with aim, parameters, result, decision."],
+["d07","7 Research note","d07-research-note.html","Investment-bank research note: key-data sidebar, summary bullets, numbered exhibits with sources, risks."],
+["d08","8 Statistics bulletin","d08-bulletin.html","Official statistics bulletin: main points, findings as headings, a data table you can open under every chart."],
+["d09","9 Newspaper data desk","d09-datadesk.html","Newspaper data desk: headline states the finding; wide annotated charts whose titles state each finding."],
+["d10","10 Interactive article","d10-explorable.html","Interactive article: a minute slider replays block 5 on both charts; equations, footnotes, methods appendix."]];
+const nav=document.getElementById('nav'),view=document.getElementById('view'),desc=document.getElementById('desc'),open=document.getElementById('open');
+nav.innerHTML=D.map(d=>`<button type="button" id="b-${d[0]}" data-id="${d[0]}" aria-pressed="false">${d[1]}</button>`).join('');
+function theme(){try{const t=document.documentElement.dataset.theme;const r=view.contentDocument&&view.contentDocument.documentElement;if(r){if(t)r.dataset.theme=t;else delete r.dataset.theme}}catch(e){}}
+function show(id){const d=D.find(x=>x[0]===id)||D[0];for(const b of nav.children)b.setAttribute('aria-pressed',b.dataset.id===d[0]);view.src=d[2];open.href=d[2];desc.textContent=d[3];const b=document.getElementById('b-'+d[0]);if(b)b.scrollIntoView({block:'nearest',inline:'nearest'})}
+nav.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(location.hash!=='#'+b.dataset.id)location.hash=b.dataset.id;else show(b.dataset.id)});
+addEventListener('hashchange',()=>show(location.hash.slice(1)));
+view.addEventListener('load',theme);
+new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+show(location.hash.slice(1));
+}
+</script>
+</body>
+</html>

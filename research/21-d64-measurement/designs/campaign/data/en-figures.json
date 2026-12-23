@@ -1,0 +1,192 @@
+[
+ {
+  "id": "EN-F1",
+  "type": "histogram",
+  "dataset": "en_law_hist",
+  "title": "Law of the work to solve all 1,024 groups, and where the eight runs fell",
+  "headline": "The law is skewed to the right: its 99th percentile is 1.59 × E[W], and three earlier runs fell between 1.4 and 1.6.",
+  "caption": "Observed: number of the eight D=56 runs per 0.1-wide bin of W/E[W]. Expected: number out of eight under the law for key_seed 1's group sizes (W = max of 1,024 exponential waits); E1–E4's laws differ by at most 0.13% at the 2.5% and 97.5% quantiles.",
+  "source": "Data: item2/analysis/group_sizes.json; en_wew",
+  "x": {
+   "label": "W / E[W]",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Runs",
+   "scale": "linear"
+  },
+  "roles": {
+   "bin_lo": "bin_lo",
+   "bin_hi": "bin_hi",
+   "count": "runs",
+   "expected": "expected_runs"
+  },
+  "filter": [],
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "EN-F2",
+  "type": "interval_dots",
+  "dataset": "en_detection_bins",
+  "title": "Matches found against expected, by groups open",
+  "headline": "With every try measured, detection was 0.99–1.02 in every bin and 1.016 [1.000, 1.032] with ≤ 50 groups open: no late shortfall.",
+  "caption": "Ratio of matches found to tries × K / 2^56, with exact Poisson 95% intervals. E1–E4: every stat line of every attempt, pooled (12,179 lines with ≤ 50 open). P1–D5: the fact base's verified tasks only, the only tries then measured.",
+  "source": "Data: item2/analysis/analyse_item2.py re-run; facts/stats/data/detection_by_bin.csv",
+  "x": {
+   "label": "Observed / expected",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Groups open"
+  },
+  "roles": {
+   "label": "bin",
+   "value": "ratio",
+   "lo": "lo",
+   "hi": "hi",
+   "group": "series",
+   "reference": 1
+  },
+  "filter": [],
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "EN-F3",
+  "type": "interval_dots",
+  "dataset": "en_detection_runs",
+  "title": "Matches found against expected with ≤ 50 groups open, per run",
+  "headline": "Each run's late-phase detection interval contains 1 (1.012–1.019).",
+  "caption": "Observed / expected matches in stat lines whose span midpoint had ≤ 50 groups open; exact Poisson 95% intervals; n = 2,562–4,181 lines per run.",
+  "source": "Data: item2/analysis/analyse_item2.py re-run on `e-run/runs/20261222-*`",
+  "x": {
+   "label": "Observed / expected",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Run"
+  },
+  "roles": {
+   "label": "run",
+   "value": "ratio",
+   "lo": "lo",
+   "hi": "hi",
+   "reference": 1
+  },
+  "filter": [],
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "EN-F4",
+  "type": "interval_dots",
+  "dataset": "en_wew",
+  "title": "Work to solve every group, W/E[W], for the eight D=56 runs",
+  "headline": "Three of the four earlier runs sat at the 97th–99th percentile; the four pre-registered runs E1–E4 needed 0.77–1.06 × E[W].",
+  "caption": "Dot: W/E[W] (n = 1 run each). Bar: the law's central 95% range for that run's group sizes. P1–D5 use the fact base's calibrated effective tries (partly estimated: 4–26% of tries); E1–E4 use measured tries at the last group's first hit.",
+  "source": "Data: facts/stats/data/luck_runtime_quantiles.csv; item2/analysis/analyse_item2.py re-run on `e-run/runs/20261222-*`",
+  "x": {
+   "label": "W / E[W]",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Run"
+  },
+  "roles": {
+   "label": "run",
+   "value": "w_over_ew",
+   "lo": "law_lo",
+   "hi": "law_hi",
+   "group": "basis",
+   "reference": 1
+  },
+  "filter": [],
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "EN-F5",
+  "type": "interval_dots",
+  "dataset": "en_endphase",
+  "title": "Solution rate with ≤ 50 groups open, relative to each run's bulk rate",
+  "headline": "The earlier runs ended at 0.85 of their bulk rate; E1–E4 ended at 1.26, faster, not slower.",
+  "caption": "50 solutions per run (200 pooled). Exposure between solutions in units of expected first hits, calibrated per run on solutions 2–974. Earlier runs: fact base (tries partly estimated). E1–E4: pre-registered measure; no decision rule used it.",
+  "source": "Data: facts/stats/data/endphase_bins.csv, facts/stats/claims.csv E1-D56_all; item2/analysis/analyse_item2.py re-run",
+  "x": {
+   "label": "Rate relative to bulk",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Run"
+  },
+  "roles": {
+   "label": "run",
+   "value": "ratio",
+   "lo": "lo",
+   "hi": "hi",
+   "group": "series",
+   "reference": 1
+  },
+  "filter": [],
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "EN-F6",
+  "type": "interval_dots",
+  "dataset": "en_rate_bins",
+  "title": "Solution rate relative to bulk, by groups open (exploratory for E1–E4)",
+  "headline": "The earlier runs slowed from 11–50 groups open on (0.89, 0.93, 0.42); E1–E4 ran at 1.07–1.64 × their bulk rate in the same bins.",
+  "caption": "Pooled over four runs per series; Gamma 95% intervals given the per-run calibration. The >200 bin is near 1 by construction (it holds most of the calibration span). E1–E4 by bin was not pre-registered.",
+  "source": "Data: facts/stats/data/endphase_bins.csv; build_en.py on e-run/runs",
+  "x": {
+   "label": "Rate relative to bulk",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Groups open"
+  },
+  "roles": {
+   "label": "bin",
+   "value": "ratio",
+   "lo": "lo",
+   "hi": "hi",
+   "group": "series",
+   "reference": 1
+  },
+  "filter": [],
+  "reference": null,
+  "annotations": []
+ },
+ {
+  "id": "EN-F7",
+  "type": "timeseries_band",
+  "dataset": "en_solved_t",
+  "title": "Groups solved through time, E1–E4, against the law given the measured tries",
+  "headline": "All four runs stayed close to the law given their measured tries: 91% of points inside the pointwise band, the largest excursion −3.25 sd (E1, early).",
+  "caption": "Observed: groups with a delivered hit, at the earliest hit's worker time (as measure 4). Expected and pointwise 95% band (expected ± 1.96 sd): the law applied to each run's measured tries curve (estimated tails 1.2–1.5% of W). Points are serially correlated; the band is not a test.",
+  "source": "Data: `e-run/runs/20261222-*/live/log.jsonl` via item2/analysis/analyse_item2.py",
+  "x": {
+   "col": "minute",
+   "label": "Minutes since version 0",
+   "scale": "linear"
+  },
+  "y": {
+   "label": "Groups solved",
+   "scale": "linear",
+   "min": 0,
+   "max": 1024
+  },
+  "roles": {
+   "observed": "observed",
+   "expected": "expected",
+   "lo": "band_lo",
+   "hi": "band_hi",
+   "facet": "run"
+  },
+  "filter": [],
+  "reference": null,
+  "annotations": []
+ }
+]

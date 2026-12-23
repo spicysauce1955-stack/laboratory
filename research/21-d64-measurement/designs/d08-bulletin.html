@@ -1,0 +1,897 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D=64 throughput measurement</title>
+<meta name="claude:search" content="A D=64 throughput measurement laid out as an official statistics bulletin: release line, main points, numbered sections whose headings state the findings, and figures with a label, a finding title, a source line and a Show the data table. Plain and accessible, generous spacing, Noto Sans, dark teal with orange only where two series need telling apart.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,400;0,600;0,700;1,400&family=Noto+Serif:ital@1&display=swap">
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#ffffff,#161a1d);
+  --ink:light-dark(#1b1f22,#e6e9eb);
+  --ink2:light-dark(#4d555b,#b2babf);
+  --ink3:light-dark(#646d73,#949da3);
+  --rule:light-dark(#b9c0c4,#434b51);
+  --hair:light-dark(#e2e6e8,#2c3337);
+  --teal:light-dark(#0b5d69,#5ec4d0);
+  --orange:light-dark(#b4521b,#f2a066);
+  --wash:light-dark(rgba(11,93,105,.13),rgba(94,196,208,.20));
+  --expl:light-dark(#2f3539,#c9ced2);
+  --link:light-dark(#0b5d69,#7fd3dd);
+  --focus:light-dark(#f2c200,#f2c200);
+  --panel:light-dark(#f3f5f6,#1f2427);
+  --sans:"Noto Sans",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+  --mathf:"Noto Serif",Georgia,"Times New Roman",serif;
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.6 var(--sans)}
+.wrap{max-width:1020px;margin:0 auto;padding:28px 32px 64px}
+.col{max-width:760px}
+@media (max-width:600px){.wrap{padding:18px 16px 48px}body{font-size:17px}}
+p{margin:0 0 1em}
+sup,sub{font-size:.72em;line-height:0}
+a{color:var(--link);text-underline-offset:.15em}
+a:focus-visible,summary:focus-visible,.chartbox:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.m{font-family:var(--mathf);font-style:italic;font-size:1.03em}
+
+/* header */
+.kind{font-size:17px;color:var(--ink2);margin:0 0 6px}
+h1{font-size:42px;line-height:1.15;font-weight:700;margin:0 0 14px;letter-spacing:-.01em}
+.lede{font-size:21px;line-height:1.5;color:var(--ink);margin:0 0 24px}
+@media (max-width:600px){h1{font-size:32px}.lede{font-size:19px}}
+.release{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 32px;margin:0 0 32px;padding:18px 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);font-size:16px;line-height:1.5}
+.release div{min-width:0}
+.release dt{font-weight:700;margin:0}
+.release dd{margin:0}
+@media (max-width:600px){.release{grid-template-columns:minmax(0,1fr)}}
+
+/* contents */
+.toc h2{font-size:22px;margin:0 0 8px}
+.toc ol{margin:0 0 8px;padding-left:1.6em}
+.toc li{margin:4px 0}
+
+/* sections */
+section{margin-top:52px}
+h2{font-size:28px;line-height:1.25;font-weight:700;margin:0 0 18px}
+h3{font-size:21px;line-height:1.3;font-weight:700;margin:32px 0 10px}
+@media (max-width:600px){h2{font-size:24px}}
+.mp ul{padding-left:1.2em;margin:0}
+.mp li{margin:0 0 14px}
+.back{font-size:16px;margin:28px 0 0}
+
+/* figures */
+.fig{margin:32px 0 36px;max-width:860px}
+.fig figcaption{margin:0 0 10px}
+.fig-label{display:block;font-size:17px;font-weight:600;color:var(--ink2)}
+.fig-title{display:block;font-size:21px;line-height:1.35;font-weight:700;margin:2px 0 4px}
+.fig-sub{display:block;font-size:17px;line-height:1.45;color:var(--ink2)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 22px;font-size:15px;color:var(--ink);margin:12px 0 4px}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.legend svg{display:block;overflow:visible;flex:none}
+.chartbox{position:relative;margin-top:6px}
+.chart{width:100%;overflow:hidden;touch-action:pan-y}
+.chart svg{display:block;font-family:var(--sans)}
+.tip{position:absolute;top:0;left:0;pointer-events:none;background:var(--bg);border:1px solid var(--rule);padding:8px 10px;font-size:14px;line-height:1.45;min-width:170px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tip b{font-weight:700}
+.tip .k{display:inline-block;width:10px;height:3px;vertical-align:middle;margin-right:6px}
+.hint{font-size:15px;color:var(--ink3);margin:6px 0 0}
+.source{font-size:16px;color:var(--ink);margin:12px 0 0}
+.notes{font-size:16px;color:var(--ink2);margin:10px 0 0}
+.notes p{margin:0}
+.notes ol{margin:2px 0 0;padding-left:1.4em}
+details{margin:16px 0 0;font-size:16px}
+summary{cursor:pointer;color:var(--link);font-weight:600;padding:4px 0;width:max-content;max-width:100%}
+summary:hover{text-decoration:underline}
+details[open] summary{margin-bottom:8px}
+
+/* svg marks */
+.tk{font-size:14px;fill:var(--ink2);font-variant-numeric:tabular-nums}
+.at{font-size:15px;fill:var(--ink)}
+.lab{font-size:14px;fill:var(--ink)}
+.labm{font-size:14px;fill:var(--ink2)}
+.lab-i{font-size:14px;fill:var(--ink2);font-style:italic}
+.grid{stroke:var(--hair);stroke-width:1}
+.axis{stroke:var(--ink3);stroke-width:1}
+.band{fill:var(--wash);stroke:none}
+.exp{fill:none;stroke:var(--expl);stroke-width:1.5}
+.obs{fill:none;stroke:var(--teal);stroke-width:2.25;stroke-linejoin:round;stroke-linecap:round}
+.ldr{stroke:var(--ink3);stroke-width:1;fill:none}
+.guide{stroke:var(--ink2);stroke-width:1}
+.dot-o{fill:var(--teal);stroke:var(--bg);stroke-width:2}
+.dot-e{fill:var(--expl);stroke:var(--bg);stroke-width:2}
+.bar-sa{fill:var(--teal)}
+.bar-va{fill:var(--orange)}
+.wh{stroke:var(--ink);stroke-width:1.5;fill:none}
+.perf{stroke:var(--expl);stroke-width:1.5;fill:none}
+.meas{stroke:var(--teal);stroke-width:2;fill:none}
+.pt{fill:var(--teal);stroke:var(--bg);stroke-width:2}
+
+/* tables */
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tw.tall{max-height:26em;overflow:auto;border-bottom:1px solid var(--rule)}
+table{border-collapse:collapse;width:100%;font-size:16px;line-height:1.45}
+caption{text-align:left;font-weight:700;font-size:17px;padding:0 0 8px;caption-side:top}
+th,td{padding:8px 16px 8px 0;text-align:left;vertical-align:top}
+th:last-child,td:last-child{padding-right:0}
+thead th{font-weight:700;border-bottom:2px solid var(--ink);vertical-align:bottom}
+tbody th{font-weight:400}
+tbody td,tbody th{border-bottom:1px solid var(--hair)}
+.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.q{color:var(--ink2)}
+.na{font-style:italic;color:var(--ink2)}
+table.dt{font-size:15px}
+table.dt caption{font-size:15px;font-weight:600}
+.tw.tall thead th{position:sticky;top:0;background:var(--bg)}
+.tbl{margin:32px 0 36px;max-width:860px}
+.tbl .label{font-size:17px;font-weight:600;color:var(--ink2);margin:0}
+.tbl .title{font-size:21px;font-weight:700;line-height:1.35;margin:2px 0 12px}
+.tbl table{min-width:540px}
+.tbl.params table,.tbl.fit table{min-width:0}
+.tbl tbody td:first-child{white-space:nowrap}
+.tbl td:last-child{min-width:9em}
+.tbl.params tbody th{width:34%}
+
+/* method */
+.eqs{margin:8px 0 18px;padding:0;list-style:none}
+.eqs li{margin:0 0 16px}
+.eq{display:block;margin:6px 0 0 1.2em;font-size:19px;overflow-x:auto;padding:2px 0}
+dl.facts{margin:0 0 1em}
+footer{margin-top:64px;padding-top:16px;border-top:1px solid var(--rule);font-size:16px;color:var(--ink2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="col">
+  <p class="kind">Statistical bulletin</p>
+  <h1>D=64 throughput measurement</h1>
+  <p class="lede">Matches and solved groups against the expected law, cost per unit of work by card and provider, and scaling with table size and machine count.</p>
+  <dl class="release">
+    <div><dt>Release date:</dt><dd>23 December 2026</dd></div>
+    <div><dt>Coverage:</dt><dd>Blocks smoke to 5</dd></div>
+    <div><dt>Programme window:</dt><dd>2026-12-22 19:40 to 2026-12-23 00:32 UTC (4.9 h used of a 16 h window)</dd></div>
+    <div><dt>Status:</dt><dd>Complete; code in pull request #30 (not merged)</dd></div>
+  </dl>
+</header>
+
+<nav class="toc col" aria-labelledby="toc-h" id="contents">
+  <h2 id="toc-h">Table of contents</h2>
+  <ol>
+    <li><a href="#main-points">Main points</a></li>
+    <li><a href="#matches">Matches followed the expected law</a></li>
+    <li><a href="#groups">Solved groups came out above expectation, within chance for one run</a></li>
+    <li><a href="#cost">The cheapest cost was $0.053 per 2<sup>40</sup> tries, on RTX 3090 cards on Salad</a></li>
+    <li><a href="#scaling">Aggregate rate scaled with slope 0.979 from 1 to 115 machines</a></li>
+    <li><a href="#run">Five blocks ran inside one window, for $100.58 of a $500 cap</a></li>
+    <li><a href="#know">Things you need to know about this release</a></li>
+  </ol>
+</nav>
+
+<section id="main-points" class="col mp">
+  <h2>1. Main points</h2>
+  <ul>
+    <li>At D=64 the matches follow the expected law, and the law is tight enough to plan with; the decision is to stop early and plan from the law.</li>
+    <li>Solving every group with <span class="m">N</span> = 2<sup>10</sup> groups of <span class="m">M</span> = 2<sup>16</sup> keys costs about $192 (in-task) to $295 (with dead launches and billing tails) and about 6.3 h on 135 RTX 5080 cards; with <span class="m">M</span> = 2<sup>12</sup> it costs 16 times as much, $3,069 to $4,718 and 4.2 days, far over the $500 cap.</li>
+    <li>The main run (block 5) searched 2<sup>48.56</sup> tries in 99.6 minutes and found 1,537 matches against 1,505.3 expected: observed/expected 1.021 (95% interval 0.971 to 1.073).</li>
+    <li>Solved groups came out at 809 of 1,024 against 788.6 expected (95% band 762 to 815), +1.5 sd: above expectation, within chance for one run.</li>
+    <li>The cheapest cost was $0.053 per 2<sup>40</sup> tries, on RTX 3090 cards on Salad (Salad price assumed).</li>
+    <li>Aggregate rate scaled with slope 0.979 (0.948 to 1.010) from 1 to 115 machines, where 1 is linear.</li>
+    <li>The programme spent $100.58 of a $500 cap over 36 runs in 5 blocks.</li>
+  </ul>
+  <p class="back"><a href="#contents">Back to table of contents</a></p>
+</section>
+
+<section id="matches" class="col">
+  <h2>2. Matches followed the expected law</h2>
+  <p>The main run (block 5) searched 2<sup>48.56</sup> tries in 99.6 minutes and found 1,537 matches against 1,505.3 expected. Observed/expected was 1.021 (95% interval 0.971 to 1.073).</p>
+
+  <figure class="fig">
+    <figcaption>
+      <span class="fig-label">Figure 1:</span>
+      <span class="fig-title">Observed matches stayed inside the 95% band at all 104 minute marks</span>
+      <span class="fig-sub">Cumulative matches, observed and expected, with the 95% Poisson band, by minute since run start, block 5</span>
+    </figcaption>
+    <div class="legend" aria-hidden="true">
+      <span><svg width="24" height="12"><path d="M0 10H9V3H24" class="obs"/></svg>Observed</span>
+      <span><svg width="24" height="12"><line x1="0" x2="24" y1="6" y2="6" class="exp"/></svg>Expected</span>
+      <span><svg width="16" height="12"><rect width="16" height="12" class="band"/></svg>95% Poisson band</span>
+    </div>
+    <div class="chartbox" id="b1" tabindex="0" aria-describedby="h1"><div class="chart" id="c1"></div><div class="tip" hidden></div></div>
+    <p class="hint" id="h1">Hover, tap or use the arrow keys on the chart to read values by minute.</p>
+    <p class="source">Source: laboratory measurements, block 5</p>
+    <div class="notes"><p>Notes:</p><ol><li>The run stopped at 1,537 matches, 2<sup>48.56</sup> tries.</li><li>Expected = cumulative tries × <span class="m">K</span> / 2<sup>64</sup>, with <span class="m">K</span>&nbsp;=&nbsp;2<sup>26</sup>.</li></ol></div>
+    <details><summary>Show the data</summary>
+<div class="tw"><table class="dt">
+<caption>Figure 1 data: cumulative matches by minute since run start, block 5</caption>
+<thead><tr><th scope="col">Minute</th><th scope="col" class="n">Cumulative tries</th><th scope="col" class="n">Observed matches</th><th scope="col" class="n">Expected matches</th><th scope="col" class="n">95% band, lower</th><th scope="col" class="n">95% band, upper</th></tr></thead><tbody>
+<tr><td>1</td><td class="n">—</td><td class="n">0</td><td class="n">0.0</td><td class="n">0.0</td><td class="n">0.0</td></tr>
+<tr><td>2</td><td class="n">—</td><td class="n">0</td><td class="n">0.0</td><td class="n">0.0</td><td class="n">0.0</td></tr>
+<tr><td>3</td><td class="n">—</td><td class="n">0</td><td class="n">0.0</td><td class="n">0.0</td><td class="n">0.0</td></tr>
+<tr><td>4</td><td class="n">—</td><td class="n">0</td><td class="n">0.0</td><td class="n">0.0</td><td class="n">0.0</td></tr>
+<tr><td>5</td><td class="n">2<sup>38.465</sup></td><td class="n">3</td><td class="n">1.4</td><td class="n">0.0</td><td class="n">4.0</td></tr>
+<tr><td>6</td><td class="n">2<sup>40.367</sup></td><td class="n">8</td><td class="n">5.2</td><td class="n">1.0</td><td class="n">10.0</td></tr>
+<tr><td>7</td><td class="n">2<sup>41.351</sup></td><td class="n">11</td><td class="n">10.2</td><td class="n">4.0</td><td class="n">17.0</td></tr>
+<tr><td>8</td><td class="n">2<sup>41.944</sup></td><td class="n">16</td><td class="n">15.4</td><td class="n">8.0</td><td class="n">24.0</td></tr>
+<tr><td>9</td><td class="n">2<sup>42.517</sup></td><td class="n">25</td><td class="n">22.9</td><td class="n">14.0</td><td class="n">33.0</td></tr>
+<tr><td>10</td><td class="n">2<sup>42.997</sup></td><td class="n">35</td><td class="n">31.9</td><td class="n">21.0</td><td class="n">43.0</td></tr>
+<tr><td>11</td><td class="n">2<sup>43.409</sup></td><td class="n">45</td><td class="n">42.5</td><td class="n">30.0</td><td class="n">56.0</td></tr>
+<tr><td>12</td><td class="n">2<sup>43.757</sup></td><td class="n">58</td><td class="n">54.1</td><td class="n">40.0</td><td class="n">69.0</td></tr>
+<tr><td>13</td><td class="n">2<sup>44.059</sup></td><td class="n">72</td><td class="n">66.7</td><td class="n">51.0</td><td class="n">83.0</td></tr>
+<tr><td>14</td><td class="n">2<sup>44.324</sup></td><td class="n">94</td><td class="n">80.1</td><td class="n">63.0</td><td class="n">98.0</td></tr>
+<tr><td>15</td><td class="n">2<sup>44.553</sup></td><td class="n">107</td><td class="n">93.9</td><td class="n">75.0</td><td class="n">113.0</td></tr>
+<tr><td>16</td><td class="n">2<sup>44.746</sup></td><td class="n">121</td><td class="n">107.4</td><td class="n">88.0</td><td class="n">128.0</td></tr>
+<tr><td>17</td><td class="n">2<sup>44.918</sup></td><td class="n">132</td><td class="n">120.9</td><td class="n">100.0</td><td class="n">143.0</td></tr>
+<tr><td>18</td><td class="n">2<sup>45.075</sup></td><td class="n">144</td><td class="n">134.9</td><td class="n">113.0</td><td class="n">158.0</td></tr>
+<tr><td>19</td><td class="n">2<sup>45.218</sup></td><td class="n">157</td><td class="n">148.8</td><td class="n">125.0</td><td class="n">173.0</td></tr>
+<tr><td>20</td><td class="n">2<sup>45.348</sup></td><td class="n">175</td><td class="n">162.9</td><td class="n">138.0</td><td class="n">188.0</td></tr>
+<tr><td>21</td><td class="n">2<sup>45.468</sup></td><td class="n">182</td><td class="n">177.0</td><td class="n">151.0</td><td class="n">204.0</td></tr>
+<tr><td>22</td><td class="n">2<sup>45.577</sup></td><td class="n">195</td><td class="n">191.0</td><td class="n">164.0</td><td class="n">219.0</td></tr>
+<tr><td>23</td><td class="n">2<sup>45.679</sup></td><td class="n">208</td><td class="n">204.9</td><td class="n">177.0</td><td class="n">233.0</td></tr>
+<tr><td>24</td><td class="n">2<sup>45.774</sup></td><td class="n">228</td><td class="n">218.8</td><td class="n">190.0</td><td class="n">248.0</td></tr>
+<tr><td>25</td><td class="n">2<sup>45.864</sup></td><td class="n">241</td><td class="n">232.9</td><td class="n">203.0</td><td class="n">263.0</td></tr>
+<tr><td>26</td><td class="n">2<sup>45.949</sup></td><td class="n">262</td><td class="n">247.1</td><td class="n">217.0</td><td class="n">278.0</td></tr>
+<tr><td>27</td><td class="n">2<sup>46.03</sup></td><td class="n">278</td><td class="n">261.4</td><td class="n">230.0</td><td class="n">294.0</td></tr>
+<tr><td>28</td><td class="n">2<sup>46.106</sup></td><td class="n">295</td><td class="n">275.5</td><td class="n">243.0</td><td class="n">308.0</td></tr>
+<tr><td>29</td><td class="n">2<sup>46.179</sup></td><td class="n">308</td><td class="n">289.8</td><td class="n">257.0</td><td class="n">324.0</td></tr>
+<tr><td>30</td><td class="n">2<sup>46.246</sup></td><td class="n">323</td><td class="n">303.6</td><td class="n">270.0</td><td class="n">338.0</td></tr>
+<tr><td>31</td><td class="n">2<sup>46.31</sup></td><td class="n">332</td><td class="n">317.5</td><td class="n">283.0</td><td class="n">353.0</td></tr>
+<tr><td>32</td><td class="n">2<sup>46.372</sup></td><td class="n">343</td><td class="n">331.4</td><td class="n">296.0</td><td class="n">368.0</td></tr>
+<tr><td>33</td><td class="n">2<sup>46.431</sup></td><td class="n">350</td><td class="n">345.2</td><td class="n">309.0</td><td class="n">382.0</td></tr>
+<tr><td>34</td><td class="n">2<sup>46.483</sup></td><td class="n">361</td><td class="n">357.7</td><td class="n">321.0</td><td class="n">395.0</td></tr>
+<tr><td>35</td><td class="n">2<sup>46.538</sup></td><td class="n">370</td><td class="n">371.7</td><td class="n">334.0</td><td class="n">410.0</td></tr>
+<tr><td>36</td><td class="n">2<sup>46.592</sup></td><td class="n">382</td><td class="n">386.0</td><td class="n">348.0</td><td class="n">425.0</td></tr>
+<tr><td>37</td><td class="n">2<sup>46.644</sup></td><td class="n">400</td><td class="n">400.1</td><td class="n">361.0</td><td class="n">440.0</td></tr>
+<tr><td>38</td><td class="n">2<sup>46.695</sup></td><td class="n">410</td><td class="n">414.4</td><td class="n">375.0</td><td class="n">455.0</td></tr>
+<tr><td>39</td><td class="n">2<sup>46.742</sup></td><td class="n">431</td><td class="n">428.1</td><td class="n">388.0</td><td class="n">469.0</td></tr>
+<tr><td>40</td><td class="n">2<sup>46.788</sup></td><td class="n">453</td><td class="n">442.1</td><td class="n">401.0</td><td class="n">484.0</td></tr>
+<tr><td>41</td><td class="n">2<sup>46.836</sup></td><td class="n">470</td><td class="n">457.1</td><td class="n">416.0</td><td class="n">499.0</td></tr>
+<tr><td>42</td><td class="n">2<sup>46.886</sup></td><td class="n">483</td><td class="n">473.0</td><td class="n">431.0</td><td class="n">516.0</td></tr>
+<tr><td>43</td><td class="n">2<sup>46.932</sup></td><td class="n">499</td><td class="n">488.4</td><td class="n">446.0</td><td class="n">532.0</td></tr>
+<tr><td>44</td><td class="n">2<sup>46.978</sup></td><td class="n">512</td><td class="n">504.1</td><td class="n">461.0</td><td class="n">549.0</td></tr>
+<tr><td>45</td><td class="n">2<sup>47.022</sup></td><td class="n">525</td><td class="n">519.9</td><td class="n">476.0</td><td class="n">565.0</td></tr>
+<tr><td>46</td><td class="n">2<sup>47.068</sup></td><td class="n">544</td><td class="n">536.8</td><td class="n">492.0</td><td class="n">583.0</td></tr>
+<tr><td>47</td><td class="n">2<sup>47.111</sup></td><td class="n">568</td><td class="n">553.0</td><td class="n">507.0</td><td class="n">600.0</td></tr>
+<tr><td>48</td><td class="n">2<sup>47.153</sup></td><td class="n">592</td><td class="n">569.3</td><td class="n">523.0</td><td class="n">616.0</td></tr>
+<tr><td>49</td><td class="n">2<sup>47.194</sup></td><td class="n">613</td><td class="n">585.6</td><td class="n">539.0</td><td class="n">634.0</td></tr>
+<tr><td>50</td><td class="n">2<sup>47.234</sup></td><td class="n">624</td><td class="n">602.1</td><td class="n">554.0</td><td class="n">651.0</td></tr>
+<tr><td>51</td><td class="n">2<sup>47.273</sup></td><td class="n">640</td><td class="n">618.7</td><td class="n">570.0</td><td class="n">668.0</td></tr>
+<tr><td>52</td><td class="n">2<sup>47.31</sup></td><td class="n">656</td><td class="n">634.8</td><td class="n">586.0</td><td class="n">685.0</td></tr>
+<tr><td>53</td><td class="n">2<sup>47.348</sup></td><td class="n">673</td><td class="n">651.5</td><td class="n">602.0</td><td class="n">702.0</td></tr>
+<tr><td>54</td><td class="n">2<sup>47.383</sup></td><td class="n">682</td><td class="n">667.9</td><td class="n">618.0</td><td class="n">719.0</td></tr>
+<tr><td>55</td><td class="n">2<sup>47.419</sup></td><td class="n">699</td><td class="n">684.3</td><td class="n">634.0</td><td class="n">736.0</td></tr>
+<tr><td>56</td><td class="n">2<sup>47.452</sup></td><td class="n">727</td><td class="n">700.2</td><td class="n">649.0</td><td class="n">753.0</td></tr>
+<tr><td>57</td><td class="n">2<sup>47.484</sup></td><td class="n">741</td><td class="n">716.2</td><td class="n">664.0</td><td class="n">769.0</td></tr>
+<tr><td>58</td><td class="n">2<sup>47.518</sup></td><td class="n">760</td><td class="n">732.9</td><td class="n">680.0</td><td class="n">786.0</td></tr>
+<tr><td>59</td><td class="n">2<sup>47.55</sup></td><td class="n">775</td><td class="n">749.5</td><td class="n">696.0</td><td class="n">804.0</td></tr>
+<tr><td>60</td><td class="n">2<sup>47.578</sup></td><td class="n">793</td><td class="n">764.4</td><td class="n">711.0</td><td class="n">819.0</td></tr>
+<tr><td>61</td><td class="n">2<sup>47.607</sup></td><td class="n">805</td><td class="n">780.1</td><td class="n">726.0</td><td class="n">835.0</td></tr>
+<tr><td>62</td><td class="n">2<sup>47.637</sup></td><td class="n">821</td><td class="n">796.1</td><td class="n">741.0</td><td class="n">852.0</td></tr>
+<tr><td>63</td><td class="n">2<sup>47.666</sup></td><td class="n">843</td><td class="n">812.3</td><td class="n">757.0</td><td class="n">869.0</td></tr>
+<tr><td>64</td><td class="n">2<sup>47.696</sup></td><td class="n">856</td><td class="n">829.3</td><td class="n">773.0</td><td class="n">886.0</td></tr>
+<tr><td>65</td><td class="n">2<sup>47.724</sup></td><td class="n">874</td><td class="n">845.5</td><td class="n">789.0</td><td class="n">903.0</td></tr>
+<tr><td>66</td><td class="n">2<sup>47.752</sup></td><td class="n">893</td><td class="n">862.1</td><td class="n">805.0</td><td class="n">920.0</td></tr>
+<tr><td>67</td><td class="n">2<sup>47.778</sup></td><td class="n">907</td><td class="n">878.2</td><td class="n">821.0</td><td class="n">937.0</td></tr>
+<tr><td>68</td><td class="n">2<sup>47.804</sup></td><td class="n">924</td><td class="n">893.8</td><td class="n">836.0</td><td class="n">953.0</td></tr>
+<tr><td>69</td><td class="n">2<sup>47.829</sup></td><td class="n">933</td><td class="n">909.7</td><td class="n">851.0</td><td class="n">969.0</td></tr>
+<tr><td>70</td><td class="n">2<sup>47.856</sup></td><td class="n">950</td><td class="n">926.4</td><td class="n">867.0</td><td class="n">987.0</td></tr>
+<tr><td>71</td><td class="n">2<sup>47.882</sup></td><td class="n">964</td><td class="n">943.3</td><td class="n">884.0</td><td class="n">1,004.0</td></tr>
+<tr><td>72</td><td class="n">2<sup>47.907</sup></td><td class="n">983</td><td class="n">960.3</td><td class="n">900.0</td><td class="n">1,021.0</td></tr>
+<tr><td>73</td><td class="n">2<sup>47.933</sup></td><td class="n">1,002</td><td class="n">977.3</td><td class="n">916.0</td><td class="n">1,039.0</td></tr>
+<tr><td>74</td><td class="n">2<sup>47.957</sup></td><td class="n">1,010</td><td class="n">994.1</td><td class="n">933.0</td><td class="n">1,056.0</td></tr>
+<tr><td>75</td><td class="n">2<sup>47.982</sup></td><td class="n">1,021</td><td class="n">1,011.0</td><td class="n">949.0</td><td class="n">1,074.0</td></tr>
+<tr><td>76</td><td class="n">2<sup>48.005</sup></td><td class="n">1,040</td><td class="n">1,027.8</td><td class="n">965.0</td><td class="n">1,091.0</td></tr>
+<tr><td>77</td><td class="n">2<sup>48.029</sup></td><td class="n">1,059</td><td class="n">1,045.0</td><td class="n">982.0</td><td class="n">1,109.0</td></tr>
+<tr><td>78</td><td class="n">2<sup>48.053</sup></td><td class="n">1,079</td><td class="n">1,062.1</td><td class="n">999.0</td><td class="n">1,126.0</td></tr>
+<tr><td>79</td><td class="n">2<sup>48.076</sup></td><td class="n">1,095</td><td class="n">1,079.3</td><td class="n">1,015.0</td><td class="n">1,144.0</td></tr>
+<tr><td>80</td><td class="n">2<sup>48.099</sup></td><td class="n">1,108</td><td class="n">1,096.4</td><td class="n">1,032.0</td><td class="n">1,162.0</td></tr>
+<tr><td>81</td><td class="n">2<sup>48.12</sup></td><td class="n">1,127</td><td class="n">1,113.0</td><td class="n">1,048.0</td><td class="n">1,179.0</td></tr>
+<tr><td>82</td><td class="n">2<sup>48.142</sup></td><td class="n">1,148</td><td class="n">1,129.6</td><td class="n">1,064.0</td><td class="n">1,196.0</td></tr>
+<tr><td>83</td><td class="n">2<sup>48.163</sup></td><td class="n">1,163</td><td class="n">1,146.3</td><td class="n">1,080.0</td><td class="n">1,213.0</td></tr>
+<tr><td>84</td><td class="n">2<sup>48.184</sup></td><td class="n">1,178</td><td class="n">1,163.2</td><td class="n">1,097.0</td><td class="n">1,230.0</td></tr>
+<tr><td>85</td><td class="n">2<sup>48.204</sup></td><td class="n">1,200</td><td class="n">1,179.4</td><td class="n">1,113.0</td><td class="n">1,247.0</td></tr>
+<tr><td>86</td><td class="n">2<sup>48.224</sup></td><td class="n">1,225</td><td class="n">1,196.0</td><td class="n">1,129.0</td><td class="n">1,264.0</td></tr>
+<tr><td>87</td><td class="n">2<sup>48.243</sup></td><td class="n">1,242</td><td class="n">1,211.9</td><td class="n">1,144.0</td><td class="n">1,281.0</td></tr>
+<tr><td>88</td><td class="n">2<sup>48.262</sup></td><td class="n">1,262</td><td class="n">1,228.3</td><td class="n">1,160.0</td><td class="n">1,297.0</td></tr>
+<tr><td>89</td><td class="n">2<sup>48.282</sup></td><td class="n">1,276</td><td class="n">1,245.1</td><td class="n">1,176.0</td><td class="n">1,315.0</td></tr>
+<tr><td>90</td><td class="n">2<sup>48.301</sup></td><td class="n">1,295</td><td class="n">1,262.0</td><td class="n">1,193.0</td><td class="n">1,332.0</td></tr>
+<tr><td>91</td><td class="n">2<sup>48.32</sup></td><td class="n">1,304</td><td class="n">1,278.5</td><td class="n">1,209.0</td><td class="n">1,349.0</td></tr>
+<tr><td>92</td><td class="n">2<sup>48.339</sup></td><td class="n">1,323</td><td class="n">1,295.6</td><td class="n">1,225.0</td><td class="n">1,367.0</td></tr>
+<tr><td>93</td><td class="n">2<sup>48.358</sup></td><td class="n">1,339</td><td class="n">1,312.4</td><td class="n">1,242.0</td><td class="n">1,384.0</td></tr>
+<tr><td>94</td><td class="n">2<sup>48.377</sup></td><td class="n">1,359</td><td class="n">1,329.8</td><td class="n">1,259.0</td><td class="n">1,402.0</td></tr>
+<tr><td>95</td><td class="n">2<sup>48.395</sup></td><td class="n">1,373</td><td class="n">1,346.8</td><td class="n">1,275.0</td><td class="n">1,419.0</td></tr>
+<tr><td>96</td><td class="n">2<sup>48.413</sup></td><td class="n">1,398</td><td class="n">1,363.8</td><td class="n">1,292.0</td><td class="n">1,437.0</td></tr>
+<tr><td>97</td><td class="n">2<sup>48.431</sup></td><td class="n">1,417</td><td class="n">1,380.4</td><td class="n">1,308.0</td><td class="n">1,454.0</td></tr>
+<tr><td>98</td><td class="n">2<sup>48.449</sup></td><td class="n">1,434</td><td class="n">1,397.6</td><td class="n">1,325.0</td><td class="n">1,471.0</td></tr>
+<tr><td>99</td><td class="n">2<sup>48.467</sup></td><td class="n">1,449</td><td class="n">1,415.5</td><td class="n">1,342.0</td><td class="n">1,490.0</td></tr>
+<tr><td>100</td><td class="n">2<sup>48.485</sup></td><td class="n">1,469</td><td class="n">1,432.9</td><td class="n">1,359.0</td><td class="n">1,508.0</td></tr>
+<tr><td>101</td><td class="n">2<sup>48.502</sup></td><td class="n">1,487</td><td class="n">1,450.5</td><td class="n">1,376.0</td><td class="n">1,526.0</td></tr>
+<tr><td>102</td><td class="n">2<sup>48.52</sup></td><td class="n">1,503</td><td class="n">1,468.8</td><td class="n">1,394.0</td><td class="n">1,544.0</td></tr>
+<tr><td>103</td><td class="n">2<sup>48.538</sup></td><td class="n">1,517</td><td class="n">1,487.1</td><td class="n">1,412.0</td><td class="n">1,563.0</td></tr>
+<tr><td>104</td><td class="n">2<sup>48.556</sup></td><td class="n">1,537</td><td class="n">1,505.3</td><td class="n">1,430.0</td><td class="n">1,582.0</td></tr>
+</tbody></table></div>
+    </details>
+  </figure>
+
+  <p>Per-line dispersion (variance/mean) was 0.994 against 1 expected (<span class="m">p</span> = 0.68), and a time-rescaling test over 20 bins gave <span class="m">p</span> = 0.28 against uniform. At D=52, 26 runs pooled (2<sup>47.62</sup> tries, 260,761 matches) gave a ratio of 1.002 (0.998 to 1.006); all 26 runs’ intervals contain 1.</p>
+  <p>Matches were checked live (two per stat line) and at task verification, not re-checked exhaustively offline.</p>
+
+  <div class="tbl">
+    <p class="label">Table 1:</p>
+    <p class="title">Expected against observed, block 5 unless stated</p>
+    <div class="tw">
+      <table>
+        <thead><tr><th scope="col">Quantity</th><th scope="col" class="n">Expected</th><th scope="col" class="n">Observed</th><th scope="col">Ratio or test</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Matches</th><td class="n">1,505.3</td><td class="n">1,537</td><td>1.021 (0.971 to 1.073)</td></tr>
+          <tr><th scope="row">Solved groups of 1,024</th><td class="n">788.6<br><span class="q">(band 762 to 815)</span></td><td class="n">809</td><td>1.026 (0.993 to 1.061), +1.5 sd</td></tr>
+          <tr><th scope="row">Fraction solved at 1.47 expected matches per group</th><td class="n">77.0%</td><td class="n">79.0%</td><td class="q">—</td></tr>
+          <tr><th scope="row">Per-line dispersion (variance/mean)</th><td class="n">1</td><td class="n">0.994</td><td><span class="m">p</span> = 0.68</td></tr>
+          <tr><th scope="row">Time-rescaling test, 20 bins</th><td class="n">uniform</td><td class="n q">—</td><td><span class="m">p</span> = 0.28</td></tr>
+          <tr><th scope="row">Cumulative matches inside the 95% band</th><td class="n">104 of 104<br>minute marks</td><td class="n">104 of 104</td><td class="q">—</td></tr>
+          <tr><th scope="row">D=52, 26 runs pooled (2<sup>47.62</sup> tries, 260,761 matches)</th><td class="n">ratio 1</td><td class="n">1.002<br>(0.998 to 1.006)</td><td>all 26 runs’ intervals contain 1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="source">Source: laboratory measurements, blocks 2 and 5</p>
+  </div>
+  <p class="back"><a href="#contents">Back to table of contents</a></p>
+</section>
+
+<section id="groups" class="col">
+  <h2>3. Solved groups came out above expectation, within chance for one run</h2>
+  <p>A group is solved at its first match. Solved groups came out at 809 of 1,024 against 788.6 expected (95% band 762 to 815), +1.5 sd: above expectation, within chance for one run. At 1.47 expected matches per group, 79.0% of groups were solved against 77.0% expected.</p>
+
+  <figure class="fig">
+    <figcaption>
+      <span class="fig-label">Figure 2:</span>
+      <span class="fig-title">94.4% of the 20,106 stat-line points lie inside the pointwise band</span>
+      <span class="fig-sub">Solved groups of 1,024, observed and expected, with the pointwise 95% band, by minute since run start, block 5</span>
+    </figcaption>
+    <div class="legend" aria-hidden="true">
+      <span><svg width="24" height="12"><path d="M0 10H9V3H24" class="obs"/></svg>Observed</span>
+      <span><svg width="24" height="12"><line x1="0" x2="24" y1="6" y2="6" class="exp"/></svg>Expected</span>
+      <span><svg width="16" height="12"><rect width="16" height="12" class="band"/></svg>Pointwise 95% band</span>
+    </div>
+    <div class="chartbox" id="b2" tabindex="0" aria-describedby="h2"><div class="chart" id="c2"></div><div class="tip" hidden></div></div>
+    <p class="hint" id="h2">Hover, tap or use the arrow keys on the chart to read values by minute.</p>
+    <p class="source">Source: laboratory measurements, block 5</p>
+    <div class="notes"><p>Notes:</p><ol><li>All points outside the band are above it, between minutes 5 and 73.</li><li>The points are serially correlated, so this is a description, not a test.</li><li>Plotted at one point per 30&#8239;s, downsampled from the 20,106 stat-line points.</li></ol></div>
+    <details><summary>Show the data</summary>
+<div class="tw"><table class="dt">
+<caption>Figure 2 data: solved groups of 1,024, one point per 30 s, block 5</caption>
+<thead><tr><th scope="col">Minute</th><th scope="col" class="n">Cumulative tries</th><th scope="col" class="n">Observed groups</th><th scope="col" class="n">Expected groups</th><th scope="col" class="n">95% band, lower</th><th scope="col" class="n">95% band, upper</th></tr></thead><tbody>
+<tr><td>4.26</td><td class="n">2<sup>33.657</sup></td><td class="n">0</td><td class="n">0.0</td><td class="n">0.0</td><td class="n">0.5</td></tr>
+<tr><td>4.76</td><td class="n">2<sup>36.261</sup></td><td class="n">1</td><td class="n">0.3</td><td class="n">0.0</td><td class="n">1.4</td></tr>
+<tr><td>5.26</td><td class="n">2<sup>38.54</sup></td><td class="n">3</td><td class="n">1.5</td><td class="n">0.0</td><td class="n">3.8</td></tr>
+<tr><td>5.77</td><td class="n">2<sup>39.676</sup></td><td class="n">5</td><td class="n">3.2</td><td class="n">0.0</td><td class="n">6.7</td></tr>
+<tr><td>6.33</td><td class="n">2<sup>40.455</sup></td><td class="n">8</td><td class="n">5.5</td><td class="n">0.9</td><td class="n">10.0</td></tr>
+<tr><td>6.83</td><td class="n">2<sup>40.999</sup></td><td class="n">9</td><td class="n">8.0</td><td class="n">2.5</td><td class="n">13.5</td></tr>
+<tr><td>7.36</td><td class="n">2<sup>41.632</sup></td><td class="n">12</td><td class="n">12.3</td><td class="n">5.5</td><td class="n">19.2</td></tr>
+<tr><td>7.9</td><td class="n">2<sup>41.944</sup></td><td class="n">16</td><td class="n">15.3</td><td class="n">7.7</td><td class="n">22.9</td></tr>
+<tr><td>8.41</td><td class="n">2<sup>42.222</sup></td><td class="n">21</td><td class="n">18.5</td><td class="n">10.1</td><td class="n">26.8</td></tr>
+<tr><td>9.06</td><td class="n">2<sup>42.521</sup></td><td class="n">25</td><td class="n">22.7</td><td class="n">13.5</td><td class="n">31.9</td></tr>
+<tr><td>9.76</td><td class="n">2<sup>42.779</sup></td><td class="n">28</td><td class="n">27.1</td><td class="n">17.0</td><td class="n">37.1</td></tr>
+<tr><td>10.26</td><td class="n">2<sup>43.003</sup></td><td class="n">35</td><td class="n">31.6</td><td class="n">20.7</td><td class="n">42.4</td></tr>
+<tr><td>10.76</td><td class="n">2<sup>43.225</sup></td><td class="n">39</td><td class="n">36.7</td><td class="n">25.1</td><td class="n">48.4</td></tr>
+<tr><td>11.26</td><td class="n">2<sup>43.419</sup></td><td class="n">45</td><td class="n">41.9</td><td class="n">29.5</td><td class="n">54.3</td></tr>
+<tr><td>11.76</td><td class="n">2<sup>43.596</sup></td><td class="n">50</td><td class="n">47.2</td><td class="n">34.1</td><td class="n">60.4</td></tr>
+<tr><td>12.26</td><td class="n">2<sup>43.765</sup></td><td class="n">58</td><td class="n">53.0</td><td class="n">39.1</td><td class="n">66.9</td></tr>
+<tr><td>12.77</td><td class="n">2<sup>43.924</sup></td><td class="n">63</td><td class="n">59.0</td><td class="n">44.4</td><td class="n">73.6</td></tr>
+<tr><td>13.3</td><td class="n">2<sup>44.063</sup></td><td class="n">70</td><td class="n">64.7</td><td class="n">49.5</td><td class="n">80.0</td></tr>
+<tr><td>13.8</td><td class="n">2<sup>44.2</sup></td><td class="n">82</td><td class="n">71.0</td><td class="n">55.0</td><td class="n">86.9</td></tr>
+<tr><td>14.3</td><td class="n">2<sup>44.329</sup></td><td class="n">91</td><td class="n">77.3</td><td class="n">60.7</td><td class="n">93.9</td></tr>
+<tr><td>14.8</td><td class="n">2<sup>44.449</sup></td><td class="n">96</td><td class="n">83.7</td><td class="n">66.6</td><td class="n">100.9</td></tr>
+<tr><td>15.33</td><td class="n">2<sup>44.567</sup></td><td class="n">108</td><td class="n">90.6</td><td class="n">72.7</td><td class="n">108.4</td></tr>
+<tr><td>15.86</td><td class="n">2<sup>44.734</sup></td><td class="n">118</td><td class="n">101.1</td><td class="n">82.4</td><td class="n">119.8</td></tr>
+<tr><td>16.4</td><td class="n">2<sup>44.833</sup></td><td class="n">123</td><td class="n">107.9</td><td class="n">88.7</td><td class="n">127.2</td></tr>
+<tr><td>16.93</td><td class="n">2<sup>44.918</sup></td><td class="n">128</td><td class="n">114.1</td><td class="n">94.3</td><td class="n">133.8</td></tr>
+<tr><td>17.53</td><td class="n">2<sup>44.999</sup></td><td class="n">130</td><td class="n">120.3</td><td class="n">100.1</td><td class="n">140.5</td></tr>
+<tr><td>18.08</td><td class="n">2<sup>45.076</sup></td><td class="n">138</td><td class="n">126.4</td><td class="n">105.8</td><td class="n">147.1</td></tr>
+<tr><td>18.76</td><td class="n">2<sup>45.15</sup></td><td class="n">143</td><td class="n">132.6</td><td class="n">111.5</td><td class="n">153.6</td></tr>
+<tr><td>19.3</td><td class="n">2<sup>45.22</sup></td><td class="n">151</td><td class="n">138.7</td><td class="n">117.2</td><td class="n">160.2</td></tr>
+<tr><td>19.83</td><td class="n">2<sup>45.291</sup></td><td class="n">160</td><td class="n">145.2</td><td class="n">123.4</td><td class="n">167.1</td></tr>
+<tr><td>20.33</td><td class="n">2<sup>45.355</sup></td><td class="n">166</td><td class="n">151.3</td><td class="n">129.0</td><td class="n">173.5</td></tr>
+<tr><td>20.83</td><td class="n">2<sup>45.417</sup></td><td class="n">169</td><td class="n">157.4</td><td class="n">134.8</td><td class="n">180.0</td></tr>
+<tr><td>21.36</td><td class="n">2<sup>45.517</sup></td><td class="n">175</td><td class="n">167.7</td><td class="n">144.5</td><td class="n">190.9</td></tr>
+<tr><td>21.9</td><td class="n">2<sup>45.576</sup></td><td class="n">184</td><td class="n">174.1</td><td class="n">150.5</td><td class="n">197.7</td></tr>
+<tr><td>22.41</td><td class="n">2<sup>45.628</sup></td><td class="n">189</td><td class="n">179.9</td><td class="n">156.1</td><td class="n">203.8</td></tr>
+<tr><td>22.91</td><td class="n">2<sup>45.678</sup></td><td class="n">194</td><td class="n">185.6</td><td class="n">161.5</td><td class="n">209.8</td></tr>
+<tr><td>23.53</td><td class="n">2<sup>45.728</sup></td><td class="n">202</td><td class="n">191.4</td><td class="n">167.0</td><td class="n">215.9</td></tr>
+<tr><td>24.06</td><td class="n">2<sup>45.774</sup></td><td class="n">213</td><td class="n">197.1</td><td class="n">172.4</td><td class="n">221.8</td></tr>
+<tr><td>24.73</td><td class="n">2<sup>45.82</sup></td><td class="n">218</td><td class="n">202.8</td><td class="n">177.8</td><td class="n">227.8</td></tr>
+<tr><td>25.26</td><td class="n">2<sup>45.864</sup></td><td class="n">226</td><td class="n">208.4</td><td class="n">183.2</td><td class="n">233.7</td></tr>
+<tr><td>25.76</td><td class="n">2<sup>45.908</sup></td><td class="n">236</td><td class="n">214.1</td><td class="n">188.6</td><td class="n">239.6</td></tr>
+<tr><td>26.26</td><td class="n">2<sup>45.95</sup></td><td class="n">240</td><td class="n">219.7</td><td class="n">193.9</td><td class="n">245.4</td></tr>
+<tr><td>26.8</td><td class="n">2<sup>45.991</sup></td><td class="n">245</td><td class="n">225.3</td><td class="n">199.3</td><td class="n">251.3</td></tr>
+<tr><td>27.33</td><td class="n">2<sup>46.033</sup></td><td class="n">251</td><td class="n">231.2</td><td class="n">204.9</td><td class="n">257.4</td></tr>
+<tr><td>27.83</td><td class="n">2<sup>46.073</sup></td><td class="n">257</td><td class="n">236.8</td><td class="n">210.3</td><td class="n">263.2</td></tr>
+<tr><td>28.33</td><td class="n">2<sup>46.111</sup></td><td class="n">267</td><td class="n">242.2</td><td class="n">215.6</td><td class="n">268.9</td></tr>
+<tr><td>28.86</td><td class="n">2<sup>46.173</sup></td><td class="n">275</td><td class="n">251.6</td><td class="n">224.6</td><td class="n">278.6</td></tr>
+<tr><td>29.4</td><td class="n">2<sup>46.213</sup></td><td class="n">281</td><td class="n">257.6</td><td class="n">230.4</td><td class="n">284.8</td></tr>
+<tr><td>29.91</td><td class="n">2<sup>46.245</sup></td><td class="n">286</td><td class="n">262.6</td><td class="n">235.2</td><td class="n">290.0</td></tr>
+<tr><td>30.41</td><td class="n">2<sup>46.278</sup></td><td class="n">290</td><td class="n">267.8</td><td class="n">240.2</td><td class="n">295.3</td></tr>
+<tr><td>30.93</td><td class="n">2<sup>46.31</sup></td><td class="n">294</td><td class="n">272.9</td><td class="n">245.2</td><td class="n">300.7</td></tr>
+<tr><td>31.43</td><td class="n">2<sup>46.341</sup></td><td class="n">298</td><td class="n">277.9</td><td class="n">250.0</td><td class="n">305.8</td></tr>
+<tr><td>32.03</td><td class="n">2<sup>46.372</sup></td><td class="n">300</td><td class="n">283.1</td><td class="n">255.1</td><td class="n">311.2</td></tr>
+<tr><td>32.53</td><td class="n">2<sup>46.403</sup></td><td class="n">304</td><td class="n">288.2</td><td class="n">260.0</td><td class="n">316.4</td></tr>
+<tr><td>33.06</td><td class="n">2<sup>46.432</sup></td><td class="n">305</td><td class="n">293.1</td><td class="n">264.7</td><td class="n">321.4</td></tr>
+<tr><td>33.6</td><td class="n">2<sup>46.458</sup></td><td class="n">308</td><td class="n">297.7</td><td class="n">269.2</td><td class="n">326.1</td></tr>
+<tr><td>34.11</td><td class="n">2<sup>46.483</sup></td><td class="n">315</td><td class="n">302.0</td><td class="n">273.4</td><td class="n">330.6</td></tr>
+<tr><td>34.73</td><td class="n">2<sup>46.511</sup></td><td class="n">318</td><td class="n">306.9</td><td class="n">278.2</td><td class="n">335.7</td></tr>
+<tr><td>35.26</td><td class="n">2<sup>46.539</sup></td><td class="n">322</td><td class="n">311.9</td><td class="n">283.0</td><td class="n">340.7</td></tr>
+<tr><td>35.76</td><td class="n">2<sup>46.566</sup></td><td class="n">327</td><td class="n">316.8</td><td class="n">287.8</td><td class="n">345.8</td></tr>
+<tr><td>36.26</td><td class="n">2<sup>46.594</sup></td><td class="n">332</td><td class="n">321.8</td><td class="n">292.7</td><td class="n">350.9</td></tr>
+<tr><td>36.96</td><td class="n">2<sup>46.62</sup></td><td class="n">335</td><td class="n">326.7</td><td class="n">297.4</td><td class="n">355.9</td></tr>
+<tr><td>37.53</td><td class="n">2<sup>46.671</sup></td><td class="n">344</td><td class="n">336.2</td><td class="n">306.8</td><td class="n">365.7</td></tr>
+<tr><td>38.08</td><td class="n">2<sup>46.695</sup></td><td class="n">348</td><td class="n">340.9</td><td class="n">311.3</td><td class="n">370.4</td></tr>
+<tr><td>38.65</td><td class="n">2<sup>46.719</sup></td><td class="n">354</td><td class="n">345.4</td><td class="n">315.7</td><td class="n">375.0</td></tr>
+<tr><td>39.18</td><td class="n">2<sup>46.742</sup></td><td class="n">358</td><td class="n">350.0</td><td class="n">320.2</td><td class="n">379.7</td></tr>
+<tr><td>39.76</td><td class="n">2<sup>46.766</sup></td><td class="n">364</td><td class="n">354.6</td><td class="n">324.7</td><td class="n">384.4</td></tr>
+<tr><td>40.3</td><td class="n">2<sup>46.789</sup></td><td class="n">374</td><td class="n">359.1</td><td class="n">329.2</td><td class="n">389.1</td></tr>
+<tr><td>40.83</td><td class="n">2<sup>46.815</sup></td><td class="n">382</td><td class="n">364.4</td><td class="n">334.4</td><td class="n">394.4</td></tr>
+<tr><td>41.33</td><td class="n">2<sup>46.838</sup></td><td class="n">386</td><td class="n">369.1</td><td class="n">339.0</td><td class="n">399.3</td></tr>
+<tr><td>41.83</td><td class="n">2<sup>46.862</sup></td><td class="n">391</td><td class="n">373.8</td><td class="n">343.6</td><td class="n">404.0</td></tr>
+<tr><td>42.33</td><td class="n">2<sup>46.887</sup></td><td class="n">397</td><td class="n">379.2</td><td class="n">348.9</td><td class="n">409.5</td></tr>
+<tr><td>42.83</td><td class="n">2<sup>46.914</sup></td><td class="n">405</td><td class="n">384.6</td><td class="n">354.2</td><td class="n">415.0</td></tr>
+<tr><td>43.36</td><td class="n">2<sup>46.946</sup></td><td class="n">411</td><td class="n">391.5</td><td class="n">361.0</td><td class="n">422.0</td></tr>
+<tr><td>43.9</td><td class="n">2<sup>46.977</sup></td><td class="n">418</td><td class="n">398.0</td><td class="n">367.4</td><td class="n">428.6</td></tr>
+<tr><td>44.4</td><td class="n">2<sup>47.0</sup></td><td class="n">423</td><td class="n">402.9</td><td class="n">372.3</td><td class="n">433.6</td></tr>
+<tr><td>45.01</td><td class="n">2<sup>47.022</sup></td><td class="n">427</td><td class="n">407.7</td><td class="n">377.0</td><td class="n">438.4</td></tr>
+<tr><td>45.55</td><td class="n">2<sup>47.045</sup></td><td class="n">435</td><td class="n">412.6</td><td class="n">381.8</td><td class="n">443.4</td></tr>
+<tr><td>46.25</td><td class="n">2<sup>47.068</sup></td><td class="n">439</td><td class="n">417.8</td><td class="n">387.0</td><td class="n">448.6</td></tr>
+<tr><td>46.76</td><td class="n">2<sup>47.09</sup></td><td class="n">447</td><td class="n">422.6</td><td class="n">391.8</td><td class="n">453.5</td></tr>
+<tr><td>47.26</td><td class="n">2<sup>47.112</sup></td><td class="n">455</td><td class="n">427.4</td><td class="n">396.4</td><td class="n">458.3</td></tr>
+<tr><td>47.76</td><td class="n">2<sup>47.132</sup></td><td class="n">465</td><td class="n">432.0</td><td class="n">401.1</td><td class="n">463.0</td></tr>
+<tr><td>48.26</td><td class="n">2<sup>47.153</sup></td><td class="n">471</td><td class="n">436.8</td><td class="n">405.8</td><td class="n">467.8</td></tr>
+<tr><td>48.76</td><td class="n">2<sup>47.174</sup></td><td class="n">475</td><td class="n">441.5</td><td class="n">410.5</td><td class="n">472.6</td></tr>
+<tr><td>49.27</td><td class="n">2<sup>47.195</sup></td><td class="n">482</td><td class="n">446.2</td><td class="n">415.1</td><td class="n">477.3</td></tr>
+<tr><td>49.77</td><td class="n">2<sup>47.215</sup></td><td class="n">484</td><td class="n">450.8</td><td class="n">419.6</td><td class="n">481.9</td></tr>
+<tr><td>50.28</td><td class="n">2<sup>47.235</sup></td><td class="n">486</td><td class="n">455.5</td><td class="n">424.3</td><td class="n">486.6</td></tr>
+<tr><td>50.83</td><td class="n">2<sup>47.254</sup></td><td class="n">490</td><td class="n">460.0</td><td class="n">428.8</td><td class="n">491.2</td></tr>
+<tr><td>51.33</td><td class="n">2<sup>47.275</sup></td><td class="n">495</td><td class="n">464.7</td><td class="n">433.5</td><td class="n">496.0</td></tr>
+<tr><td>51.83</td><td class="n">2<sup>47.293</sup></td><td class="n">498</td><td class="n">469.1</td><td class="n">437.9</td><td class="n">500.4</td></tr>
+<tr><td>52.33</td><td class="n">2<sup>47.312</sup></td><td class="n">503</td><td class="n">473.5</td><td class="n">442.2</td><td class="n">504.8</td></tr>
+<tr><td>52.83</td><td class="n">2<sup>47.333</sup></td><td class="n">506</td><td class="n">478.6</td><td class="n">447.3</td><td class="n">509.9</td></tr>
+<tr><td>53.33</td><td class="n">2<sup>47.352</sup></td><td class="n">510</td><td class="n">483.0</td><td class="n">451.7</td><td class="n">514.3</td></tr>
+<tr><td>53.83</td><td class="n">2<sup>47.368</sup></td><td class="n">511</td><td class="n">486.9</td><td class="n">455.6</td><td class="n">518.3</td></tr>
+<tr><td>54.33</td><td class="n">2<sup>47.386</sup></td><td class="n">512</td><td class="n">491.3</td><td class="n">460.0</td><td class="n">522.7</td></tr>
+<tr><td>54.83</td><td class="n">2<sup>47.406</sup></td><td class="n">518</td><td class="n">496.1</td><td class="n">464.7</td><td class="n">527.4</td></tr>
+<tr><td>55.33</td><td class="n">2<sup>47.424</sup></td><td class="n">521</td><td class="n">500.4</td><td class="n">469.0</td><td class="n">531.7</td></tr>
+<tr><td>55.83</td><td class="n">2<sup>47.439</sup></td><td class="n">527</td><td class="n">504.2</td><td class="n">472.8</td><td class="n">535.5</td></tr>
+<tr><td>56.33</td><td class="n">2<sup>47.455</sup></td><td class="n">532</td><td class="n">508.0</td><td class="n">476.6</td><td class="n">539.4</td></tr>
+<tr><td>56.83</td><td class="n">2<sup>47.469</sup></td><td class="n">534</td><td class="n">511.5</td><td class="n">480.2</td><td class="n">542.9</td></tr>
+<tr><td>57.33</td><td class="n">2<sup>47.488</sup></td><td class="n">537</td><td class="n">516.1</td><td class="n">484.8</td><td class="n">547.5</td></tr>
+<tr><td>57.83</td><td class="n">2<sup>47.506</sup></td><td class="n">541</td><td class="n">520.6</td><td class="n">489.2</td><td class="n">551.9</td></tr>
+<tr><td>58.33</td><td class="n">2<sup>47.524</sup></td><td class="n">546</td><td class="n">525.0</td><td class="n">493.7</td><td class="n">556.4</td></tr>
+<tr><td>58.86</td><td class="n">2<sup>47.548</sup></td><td class="n">552</td><td class="n">530.9</td><td class="n">499.6</td><td class="n">562.3</td></tr>
+<tr><td>59.41</td><td class="n">2<sup>47.563</sup></td><td class="n">555</td><td class="n">534.9</td><td class="n">503.6</td><td class="n">566.2</td></tr>
+<tr><td>59.93</td><td class="n">2<sup>47.578</sup></td><td class="n">561</td><td class="n">538.6</td><td class="n">507.2</td><td class="n">569.9</td></tr>
+<tr><td>60.46</td><td class="n">2<sup>47.593</sup></td><td class="n">563</td><td class="n">542.3</td><td class="n">511.0</td><td class="n">573.6</td></tr>
+<tr><td>60.96</td><td class="n">2<sup>47.607</sup></td><td class="n">565</td><td class="n">546.0</td><td class="n">514.7</td><td class="n">577.3</td></tr>
+<tr><td>61.46</td><td class="n">2<sup>47.622</sup></td><td class="n">569</td><td class="n">549.7</td><td class="n">518.4</td><td class="n">580.9</td></tr>
+<tr><td>61.96</td><td class="n">2<sup>47.637</sup></td><td class="n">575</td><td class="n">553.4</td><td class="n">522.1</td><td class="n">584.6</td></tr>
+<tr><td>62.53</td><td class="n">2<sup>47.651</sup></td><td class="n">582</td><td class="n">557.0</td><td class="n">525.7</td><td class="n">588.2</td></tr>
+<tr><td>63.06</td><td class="n">2<sup>47.666</sup></td><td class="n">586</td><td class="n">560.8</td><td class="n">529.6</td><td class="n">592.0</td></tr>
+<tr><td>63.63</td><td class="n">2<sup>47.681</sup></td><td class="n">587</td><td class="n">564.7</td><td class="n">533.5</td><td class="n">595.9</td></tr>
+<tr><td>64.17</td><td class="n">2<sup>47.696</sup></td><td class="n">590</td><td class="n">568.5</td><td class="n">537.3</td><td class="n">599.6</td></tr>
+<tr><td>64.75</td><td class="n">2<sup>47.71</sup></td><td class="n">596</td><td class="n">572.1</td><td class="n">540.9</td><td class="n">603.2</td></tr>
+<tr><td>65.26</td><td class="n">2<sup>47.724</sup></td><td class="n">601</td><td class="n">575.6</td><td class="n">544.5</td><td class="n">606.7</td></tr>
+<tr><td>65.77</td><td class="n">2<sup>47.738</sup></td><td class="n">606</td><td class="n">579.3</td><td class="n">548.2</td><td class="n">610.4</td></tr>
+<tr><td>66.27</td><td class="n">2<sup>47.752</sup></td><td class="n">614</td><td class="n">582.9</td><td class="n">551.8</td><td class="n">614.0</td></tr>
+<tr><td>66.78</td><td class="n">2<sup>47.766</sup></td><td class="n">618</td><td class="n">586.5</td><td class="n">555.5</td><td class="n">617.5</td></tr>
+<tr><td>67.28</td><td class="n">2<sup>47.779</sup></td><td class="n">619</td><td class="n">589.9</td><td class="n">558.9</td><td class="n">620.9</td></tr>
+<tr><td>67.78</td><td class="n">2<sup>47.791</sup></td><td class="n">624</td><td class="n">592.9</td><td class="n">562.0</td><td class="n">623.9</td></tr>
+<tr><td>68.28</td><td class="n">2<sup>47.804</sup></td><td class="n">630</td><td class="n">596.4</td><td class="n">565.5</td><td class="n">627.3</td></tr>
+<tr><td>68.78</td><td class="n">2<sup>47.818</sup></td><td class="n">631</td><td class="n">599.8</td><td class="n">568.9</td><td class="n">630.7</td></tr>
+<tr><td>69.33</td><td class="n">2<sup>47.83</sup></td><td class="n">632</td><td class="n">603.0</td><td class="n">572.1</td><td class="n">633.8</td></tr>
+<tr><td>69.83</td><td class="n">2<sup>47.843</sup></td><td class="n">634</td><td class="n">606.4</td><td class="n">575.6</td><td class="n">637.3</td></tr>
+<tr><td>70.33</td><td class="n">2<sup>47.857</sup></td><td class="n">636</td><td class="n">609.9</td><td class="n">579.2</td><td class="n">640.7</td></tr>
+<tr><td>70.83</td><td class="n">2<sup>47.87</sup></td><td class="n">639</td><td class="n">613.3</td><td class="n">582.5</td><td class="n">644.0</td></tr>
+<tr><td>71.33</td><td class="n">2<sup>47.883</sup></td><td class="n">647</td><td class="n">616.7</td><td class="n">586.0</td><td class="n">647.4</td></tr>
+<tr><td>71.83</td><td class="n">2<sup>47.895</sup></td><td class="n">651</td><td class="n">620.0</td><td class="n">589.3</td><td class="n">650.7</td></tr>
+<tr><td>72.33</td><td class="n">2<sup>47.909</sup></td><td class="n">653</td><td class="n">623.5</td><td class="n">592.9</td><td class="n">654.1</td></tr>
+<tr><td>72.83</td><td class="n">2<sup>47.921</sup></td><td class="n">658</td><td class="n">626.7</td><td class="n">596.1</td><td class="n">657.2</td></tr>
+<tr><td>73.33</td><td class="n">2<sup>47.934</sup></td><td class="n">658</td><td class="n">630.1</td><td class="n">599.6</td><td class="n">660.6</td></tr>
+<tr><td>73.83</td><td class="n">2<sup>47.946</sup></td><td class="n">660</td><td class="n">633.3</td><td class="n">602.8</td><td class="n">663.7</td></tr>
+<tr><td>74.33</td><td class="n">2<sup>47.959</sup></td><td class="n">663</td><td class="n">636.5</td><td class="n">606.1</td><td class="n">666.9</td></tr>
+<tr><td>74.83</td><td class="n">2<sup>47.971</sup></td><td class="n">665</td><td class="n">639.7</td><td class="n">609.3</td><td class="n">670.0</td></tr>
+<tr><td>75.33</td><td class="n">2<sup>47.983</sup></td><td class="n">666</td><td class="n">642.8</td><td class="n">612.5</td><td class="n">673.1</td></tr>
+<tr><td>75.83</td><td class="n">2<sup>47.995</sup></td><td class="n">667</td><td class="n">645.9</td><td class="n">615.7</td><td class="n">676.2</td></tr>
+<tr><td>76.33</td><td class="n">2<sup>48.006</sup></td><td class="n">671</td><td class="n">649.0</td><td class="n">618.8</td><td class="n">679.2</td></tr>
+<tr><td>76.83</td><td class="n">2<sup>48.019</sup></td><td class="n">674</td><td class="n">652.2</td><td class="n">622.0</td><td class="n">682.3</td></tr>
+<tr><td>77.33</td><td class="n">2<sup>48.032</sup></td><td class="n">677</td><td class="n">655.6</td><td class="n">625.5</td><td class="n">685.7</td></tr>
+<tr><td>77.83</td><td class="n">2<sup>48.043</sup></td><td class="n">680</td><td class="n">658.5</td><td class="n">628.4</td><td class="n">688.5</td></tr>
+<tr><td>78.33</td><td class="n">2<sup>48.055</sup></td><td class="n">682</td><td class="n">661.7</td><td class="n">631.7</td><td class="n">691.7</td></tr>
+<tr><td>78.83</td><td class="n">2<sup>48.066</sup></td><td class="n">686</td><td class="n">664.6</td><td class="n">634.6</td><td class="n">694.5</td></tr>
+<tr><td>79.33</td><td class="n">2<sup>48.077</sup></td><td class="n">687</td><td class="n">667.4</td><td class="n">637.5</td><td class="n">697.2</td></tr>
+<tr><td>79.83</td><td class="n">2<sup>48.089</sup></td><td class="n">690</td><td class="n">670.4</td><td class="n">640.6</td><td class="n">700.2</td></tr>
+<tr><td>80.33</td><td class="n">2<sup>48.1</sup></td><td class="n">690</td><td class="n">673.4</td><td class="n">643.6</td><td class="n">703.2</td></tr>
+<tr><td>80.83</td><td class="n">2<sup>48.111</sup></td><td class="n">694</td><td class="n">676.2</td><td class="n">646.5</td><td class="n">705.9</td></tr>
+<tr><td>81.33</td><td class="n">2<sup>48.122</sup></td><td class="n">694</td><td class="n">679.2</td><td class="n">649.5</td><td class="n">708.8</td></tr>
+<tr><td>81.83</td><td class="n">2<sup>48.133</sup></td><td class="n">698</td><td class="n">682.1</td><td class="n">652.5</td><td class="n">711.6</td></tr>
+<tr><td>82.33</td><td class="n">2<sup>48.144</sup></td><td class="n">702</td><td class="n">684.9</td><td class="n">655.4</td><td class="n">714.4</td></tr>
+<tr><td>82.83</td><td class="n">2<sup>48.154</sup></td><td class="n">703</td><td class="n">687.4</td><td class="n">657.9</td><td class="n">716.8</td></tr>
+<tr><td>83.36</td><td class="n">2<sup>48.172</sup></td><td class="n">705</td><td class="n">692.1</td><td class="n">662.7</td><td class="n">721.4</td></tr>
+<tr><td>83.9</td><td class="n">2<sup>48.183</sup></td><td class="n">708</td><td class="n">695.0</td><td class="n">665.8</td><td class="n">724.3</td></tr>
+<tr><td>84.4</td><td class="n">2<sup>48.194</sup></td><td class="n">712</td><td class="n">697.7</td><td class="n">668.5</td><td class="n">726.9</td></tr>
+<tr><td>84.9</td><td class="n">2<sup>48.204</sup></td><td class="n">716</td><td class="n">700.3</td><td class="n">671.2</td><td class="n">729.5</td></tr>
+<tr><td>85.41</td><td class="n">2<sup>48.214</sup></td><td class="n">719</td><td class="n">702.9</td><td class="n">673.8</td><td class="n">732.0</td></tr>
+<tr><td>85.97</td><td class="n">2<sup>48.224</sup></td><td class="n">723</td><td class="n">705.5</td><td class="n">676.5</td><td class="n">734.6</td></tr>
+<tr><td>86.5</td><td class="n">2<sup>48.234</sup></td><td class="n">727</td><td class="n">708.1</td><td class="n">679.1</td><td class="n">737.0</td></tr>
+<tr><td>87.08</td><td class="n">2<sup>48.243</sup></td><td class="n">730</td><td class="n">710.5</td><td class="n">681.6</td><td class="n">739.4</td></tr>
+<tr><td>87.61</td><td class="n">2<sup>48.253</sup></td><td class="n">733</td><td class="n">712.9</td><td class="n">684.1</td><td class="n">741.7</td></tr>
+<tr><td>88.26</td><td class="n">2<sup>48.263</sup></td><td class="n">735</td><td class="n">715.5</td><td class="n">686.7</td><td class="n">744.3</td></tr>
+<tr><td>88.76</td><td class="n">2<sup>48.273</sup></td><td class="n">735</td><td class="n">718.1</td><td class="n">689.4</td><td class="n">746.8</td></tr>
+<tr><td>89.28</td><td class="n">2<sup>48.282</sup></td><td class="n">738</td><td class="n">720.5</td><td class="n">691.9</td><td class="n">749.2</td></tr>
+<tr><td>89.78</td><td class="n">2<sup>48.293</sup></td><td class="n">744</td><td class="n">723.1</td><td class="n">694.6</td><td class="n">751.7</td></tr>
+<tr><td>90.28</td><td class="n">2<sup>48.302</sup></td><td class="n">746</td><td class="n">725.5</td><td class="n">697.0</td><td class="n">754.0</td></tr>
+<tr><td>90.78</td><td class="n">2<sup>48.311</sup></td><td class="n">747</td><td class="n">727.9</td><td class="n">699.4</td><td class="n">756.3</td></tr>
+<tr><td>91.28</td><td class="n">2<sup>48.321</sup></td><td class="n">748</td><td class="n">730.3</td><td class="n">702.0</td><td class="n">758.7</td></tr>
+<tr><td>91.83</td><td class="n">2<sup>48.331</sup></td><td class="n">749</td><td class="n">732.8</td><td class="n">704.5</td><td class="n">761.1</td></tr>
+<tr><td>92.33</td><td class="n">2<sup>48.34</sup></td><td class="n">751</td><td class="n">735.3</td><td class="n">707.1</td><td class="n">763.5</td></tr>
+<tr><td>92.83</td><td class="n">2<sup>48.351</sup></td><td class="n">754</td><td class="n">738.1</td><td class="n">709.9</td><td class="n">766.2</td></tr>
+<tr><td>93.33</td><td class="n">2<sup>48.361</sup></td><td class="n">757</td><td class="n">740.5</td><td class="n">712.4</td><td class="n">768.6</td></tr>
+<tr><td>93.83</td><td class="n">2<sup>48.37</sup></td><td class="n">760</td><td class="n">742.8</td><td class="n">714.8</td><td class="n">770.8</td></tr>
+<tr><td>94.36</td><td class="n">2<sup>48.385</sup></td><td class="n">765</td><td class="n">746.5</td><td class="n">718.6</td><td class="n">774.4</td></tr>
+<tr><td>94.91</td><td class="n">2<sup>48.395</sup></td><td class="n">766</td><td class="n">749.1</td><td class="n">721.3</td><td class="n">776.9</td></tr>
+<tr><td>95.41</td><td class="n">2<sup>48.404</sup></td><td class="n">769</td><td class="n">751.4</td><td class="n">723.6</td><td class="n">779.1</td></tr>
+<tr><td>95.92</td><td class="n">2<sup>48.413</sup></td><td class="n">773</td><td class="n">753.6</td><td class="n">726.0</td><td class="n">781.3</td></tr>
+<tr><td>96.47</td><td class="n">2<sup>48.422</sup></td><td class="n">774</td><td class="n">755.9</td><td class="n">728.3</td><td class="n">783.5</td></tr>
+<tr><td>97.07</td><td class="n">2<sup>48.431</sup></td><td class="n">777</td><td class="n">758.0</td><td class="n">730.5</td><td class="n">785.5</td></tr>
+<tr><td>97.7</td><td class="n">2<sup>48.44</sup></td><td class="n">778</td><td class="n">760.3</td><td class="n">732.8</td><td class="n">787.7</td></tr>
+<tr><td>98.26</td><td class="n">2<sup>48.449</sup></td><td class="n">780</td><td class="n">762.5</td><td class="n">735.1</td><td class="n">789.8</td></tr>
+<tr><td>98.76</td><td class="n">2<sup>48.458</sup></td><td class="n">784</td><td class="n">764.8</td><td class="n">737.5</td><td class="n">792.0</td></tr>
+<tr><td>99.27</td><td class="n">2<sup>48.467</sup></td><td class="n">786</td><td class="n">767.1</td><td class="n">739.9</td><td class="n">794.3</td></tr>
+<tr><td>99.77</td><td class="n">2<sup>48.476</sup></td><td class="n">790</td><td class="n">769.3</td><td class="n">742.1</td><td class="n">796.4</td></tr>
+<tr><td>100.27</td><td class="n">2<sup>48.485</sup></td><td class="n">792</td><td class="n">771.4</td><td class="n">744.4</td><td class="n">798.4</td></tr>
+<tr><td>100.78</td><td class="n">2<sup>48.494</sup></td><td class="n">794</td><td class="n">773.6</td><td class="n">746.6</td><td class="n">800.5</td></tr>
+<tr><td>101.28</td><td class="n">2<sup>48.503</sup></td><td class="n">798</td><td class="n">775.8</td><td class="n">748.9</td><td class="n">802.6</td></tr>
+<tr><td>101.78</td><td class="n">2<sup>48.512</sup></td><td class="n">798</td><td class="n">778.0</td><td class="n">751.2</td><td class="n">804.8</td></tr>
+<tr><td>102.33</td><td class="n">2<sup>48.521</sup></td><td class="n">799</td><td class="n">780.2</td><td class="n">753.5</td><td class="n">806.9</td></tr>
+<tr><td>102.83</td><td class="n">2<sup>48.53</sup></td><td class="n">801</td><td class="n">782.4</td><td class="n">755.8</td><td class="n">809.0</td></tr>
+<tr><td>103.33</td><td class="n">2<sup>48.539</sup></td><td class="n">805</td><td class="n">784.5</td><td class="n">757.9</td><td class="n">811.0</td></tr>
+<tr><td>103.83</td><td class="n">2<sup>48.549</sup></td><td class="n">808</td><td class="n">786.9</td><td class="n">760.4</td><td class="n">813.3</td></tr>
+<tr><td>103.85</td><td class="n">2<sup>48.556</sup></td><td class="n">809</td><td class="n">788.6</td><td class="n">762.2</td><td class="n">815.0</td></tr>
+</tbody></table></div>
+    </details>
+  </figure>
+  <p class="back"><a href="#contents">Back to table of contents</a></p>
+</section>
+
+<section id="cost" class="col">
+  <h2>4. The cheapest cost was $0.053 per 2<sup>40</sup> tries, on RTX 3090 cards on Salad</h2>
+  <p>Block 2 set each card against each provider. Each cell is two runs of three machines (D=52 and D=64; speed does not depend on D, so they are replicates). The range is the two runs’ values. Per-run noise was 0.072 log2 on speed (about 5%) and 4.5% on in-task cost.</p>
+  <p>Every Salad dollar rests on the assumption that the batch list price is what Salad bills and that billing stops 1,860&#8239;s after deletion; Salad has no spend API, so neither was measured.</p>
+
+  <figure class="fig">
+    <figcaption>
+      <span class="fig-label">Figure 3:</span>
+      <span class="fig-title">Vast costs 1.5 to 2.0 times Salad for every card both carry</span>
+      <span class="fig-sub">In-task dollars per 2<sup>40</sup> tries, by card and provider, block 2; lines show the two runs’ range</span>
+    </figcaption>
+    <div class="legend" aria-hidden="true">
+      <span><svg width="14" height="14"><rect width="14" height="14" rx="2" class="bar-sa"/></svg>Salad</span>
+      <span><svg width="14" height="14"><rect width="14" height="14" rx="2" class="bar-va"/></svg>Vast</span>
+    </div>
+    <div class="chartbox"><div class="chart" id="c3"></div></div>
+    <p class="source">Source: laboratory measurements, block 2</p>
+    <div class="notes"><p>Notes:</p><ol><li>Salad’s side rests on its list price, which Salad does not let us check against a bill.</li><li>RTX 4090 on Salad: no supply; both runs cancelled at $0.</li></ol></div>
+    <details><summary>Show the data</summary>
+      <div class="tw"><table class="dt">
+        <caption>Figure 3 data: in-task $ per 2<sup>40</sup> tries, block 2</caption>
+        <thead><tr><th scope="col">Card</th><th scope="col">Provider</th><th scope="col" class="n">In-task $ per 2<sup>40</sup> tries</th><th scope="col" class="n">Two-run low</th><th scope="col" class="n">Two-run high</th></tr></thead>
+        <tbody>
+          <tr><td>RTX 3090</td><td>Salad</td><td class="n">0.053</td><td class="n">0.052</td><td class="n">0.055</td></tr>
+          <tr><td>RTX 3090</td><td>Vast</td><td class="n">0.106</td><td class="n">0.105</td><td class="n">0.107</td></tr>
+          <tr><td>RTX 4090</td><td>Salad</td><td class="na" colspan="3">no supply; both runs cancelled at $0</td></tr>
+          <tr><td>RTX 4090</td><td>Vast</td><td class="n">0.085</td><td class="n">0.084</td><td class="n">0.087</td></tr>
+          <tr><td>RTX 5080</td><td>Salad</td><td class="n">0.062</td><td class="n">0.058</td><td class="n">0.066</td></tr>
+          <tr><td>RTX 5080</td><td>Vast</td><td class="n">0.095</td><td class="n">0.093</td><td class="n">0.097</td></tr>
+          <tr><td>RTX 5090</td><td>Salad</td><td class="n">0.057</td><td class="n">0.055</td><td class="n">0.060</td></tr>
+          <tr><td>RTX 5090</td><td>Vast</td><td class="n">0.098</td><td class="n">0.098</td><td class="n">0.099</td></tr>
+        </tbody>
+      </table></div>
+    </details>
+  </figure>
+
+  <div class="tbl">
+    <p class="label">Table 2:</p>
+    <p class="title">Price, speed and in-task cost by card and provider, block 2</p>
+    <div class="tw">
+      <table>
+        <thead><tr><th scope="col">Card</th><th scope="col">Provider</th><th scope="col" class="n">Price, $/h</th><th scope="col" class="n">Rate, 2<sup>x</sup> tries/s</th><th scope="col" class="n">In-task $ per 2<sup>40</sup> tries</th><th scope="col" class="n">Two-run range</th></tr></thead>
+        <tbody>
+          <tr><td>RTX 3090</td><td>Salad</td><td class="n">0.09 <span class="q">(assumed)</span></td><td class="n">28.94</td><td class="n">0.053</td><td class="n">0.052–0.055</td></tr>
+          <tr><td>RTX 3090</td><td>Vast</td><td class="n">0.169</td><td class="n">28.80</td><td class="n">0.106</td><td class="n">0.105–0.107</td></tr>
+          <tr><td>RTX 4090</td><td>Salad</td><td colspan="4" class="na">no supply; both runs cancelled at $0</td></tr>
+          <tr><td>RTX 4090</td><td>Vast</td><td class="n">0.36–0.38</td><td class="n">30.29</td><td class="n">0.085</td><td class="n">0.084–0.087</td></tr>
+          <tr><td>RTX 5080</td><td>Salad</td><td class="n">0.15 <span class="q">(assumed)</span></td><td class="n">29.46</td><td class="n">0.062</td><td class="n">0.058–0.066</td></tr>
+          <tr><td>RTX 5080</td><td>Vast</td><td class="n">0.233</td><td class="n">29.43</td><td class="n">0.095</td><td class="n">0.093–0.097</td></tr>
+          <tr><td>RTX 5090</td><td>Salad</td><td class="n">0.25 <span class="q">(assumed)</span></td><td class="n">30.32</td><td class="n">0.057</td><td class="n">0.055–0.060</td></tr>
+          <tr><td>RTX 5090</td><td>Vast</td><td class="n">0.458</td><td class="n">30.40</td><td class="n">0.098</td><td class="n">0.098–0.099</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="source">Source: laboratory measurements, block 2</p>
+  </div>
+  <p class="back"><a href="#contents">Back to table of contents</a></p>
+</section>
+
+<section id="scaling" class="col">
+  <h2>5. Aggregate rate scaled with slope 0.979 from 1 to 115 machines</h2>
+  <p>Blocks 4 and 5 measured the aggregate rate at increasing machine counts. On a log-log scale the slope was 0.979 (0.948 to 1.010), where 1 is linear.</p>
+
+  <figure class="fig">
+    <figcaption>
+      <span class="fig-label">Figure 4:</span>
+      <span class="fig-title">Slope 0.979 (0.948 to 1.010); 1 is linear</span>
+      <span class="fig-sub">Aggregate rate (2<sup>x</sup> tries per second) against machines alive (median), log-log, blocks 4 and 5, with the line of perfect scaling from the 1-machine point</span>
+    </figcaption>
+    <div class="legend" aria-hidden="true">
+      <span><svg width="24" height="12"><line x1="0" x2="24" y1="6" y2="6" class="meas"/><circle cx="12" cy="6" r="4.5" class="pt"/></svg>Measured</span>
+      <span><svg width="24" height="12"><line x1="0" x2="24" y1="6" y2="6" class="perf"/></svg>Perfect scaling, 29.45 + log2 <span class="m">n</span></span>
+      <span><svg width="16" height="12"><rect width="16" height="12" class="band"/></svg>Efficiency 1 ± 0.1</span>
+    </div>
+    <div class="chartbox"><div class="chart" id="c4"></div></div>
+    <p class="source">Source: laboratory measurements, blocks 4 and 5</p>
+    <div class="notes"><p>Notes:</p><ol><li>The laptop loop’s tick grows 0.57&#8239;s per machine (73&#8239;s at 115), the first limit past about 150 machines.</li><li>The band shows efficiency 1 ± 0.1: the single-machine reference rate itself has about 9% spread.</li></ol></div>
+    <details><summary>Show the data</summary>
+      <div class="tw"><table class="dt">
+        <caption>Figure 4 data: aggregate rate by machine count, blocks 4 and 5</caption>
+        <thead><tr><th scope="col" class="n">Machines (alive, median)</th><th scope="col" class="n">Aggregate rate, 2<sup>x</sup> tries/s</th></tr></thead>
+        <tbody>
+          <tr><td class="n">1</td><td class="n">29.45</td></tr>
+          <tr><td class="n">4</td><td class="n">31.57</td></tr>
+          <tr><td class="n">16</td><td class="n">33.41</td></tr>
+          <tr><td class="n">62</td><td class="n">35.36</td></tr>
+          <tr><td class="n">94</td><td class="n">35.97</td></tr>
+          <tr><td class="n">115</td><td class="n">36.16</td></tr>
+        </tbody>
+      </table></div>
+    </details>
+  </figure>
+
+  <p>Efficiency = aggregate / (<span class="m">n</span> × a single-machine reference rate). That reference itself has about 9% spread, so the efficiencies read 1 ± 0.1.</p>
+
+  <div class="tbl fit">
+    <p class="label">Table 3:</p>
+    <p class="title">Aggregate rate and efficiency by machine count, blocks 4 and 5</p>
+    <div class="tw">
+      <table>
+        <thead><tr><th scope="col" class="n">Machines (alive, median)</th><th scope="col" class="n">Aggregate rate, 2<sup>x</sup> tries/s</th><th scope="col" class="n">Efficiency vs 1 machine</th></tr></thead>
+        <tbody>
+          <tr><td class="n">1</td><td class="n">29.45</td><td class="n">0.997</td></tr>
+          <tr><td class="n">4</td><td class="n">31.57</td><td class="n">1.085</td></tr>
+          <tr><td class="n">16</td><td class="n">33.41</td><td class="n">0.967</td></tr>
+          <tr><td class="n">62</td><td class="n">35.36</td><td class="n">0.976 <span class="q">(estimated)</span></td></tr>
+          <tr><td class="n">94</td><td class="n">35.97</td><td class="n">0.980 <span class="q">(estimated)</span></td></tr>
+          <tr><td class="n">115</td><td class="n">36.16</td><td class="n">0.950 <span class="q">(estimated)</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="source">Source: laboratory measurements, blocks 4 and 5</p>
+  </div>
+  <p class="back"><a href="#contents">Back to table of contents</a></p>
+</section>
+
+<section id="run" class="col">
+  <h2>6. Five blocks ran inside one window, for $100.58 of a $500 cap</h2>
+  <p>Five blocks ran in this order inside one window, 2026-12-22 19:40 to 2026-12-23 00:32 UTC, using 4.9 h of a 16 h window. There were 36 runs.</p>
+
+  <div class="tbl">
+    <p class="label">Table 4:</p>
+    <p class="title">Blocks in the order they ran</p>
+    <div class="tw">
+      <table>
+        <thead><tr><th scope="col">Block</th><th scope="col">Purpose</th><th scope="col" class="n">Time, UTC</th><th scope="col" class="n">Runs</th><th scope="col" class="n">Spend, $</th></tr></thead>
+        <tbody>
+          <tr><td>smoke</td><td>End-to-end check of the scheduler (also block 2’s first run)</td><td class="n">19:41–20:05</td><td class="n">1</td><td class="n">0.41</td></tr>
+          <tr><td>3</td><td>Table size <span class="m">K</span> = 2<sup>18</sup> to 2<sup>26</sup> on RTX 5080, 3090, 5090</td><td class="n">20:05–20:32</td><td class="n">14</td><td class="n">5.36</td></tr>
+          <tr><td>2</td><td>Card × provider × D (52, 64), 3 machines, 20 min</td><td class="n">20:32–21:03</td><td class="n">15</td><td class="n">5.51</td></tr>
+          <tr><td>4</td><td>Machine count 1, 4, 16, 64, max</td><td class="n">21:03–22:41</td><td class="n">5</td><td class="n">31.57</td></tr>
+          <tr><td>5</td><td>Main D=64 run</td><td class="n">22:41–00:32</td><td class="n">1</td><td class="n">57.73</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="source">Source: laboratory measurements, blocks smoke to 5</p>
+  </div>
+
+  <div class="tbl params">
+    <p class="label">Table 5:</p>
+    <p class="title">Parameters of block 5, the main D=64 run</p>
+    <div class="tw">
+      <table>
+        <thead><tr><th scope="col">Parameter</th><th scope="col">Value</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Difficulty <span class="m">D</span></th><td>64</td></tr>
+          <tr><th scope="row">Groups <span class="m">N</span></th><td>2<sup>10</sup> = 1,024</td></tr>
+          <tr><th scope="row">Keys per group <span class="m">M</span></th><td>2<sup>16</sup></td></tr>
+          <tr><th scope="row">Table size <span class="m">K</span></th><td>2<sup>26</sup> (chosen by a rule fixed before block 3: largest <span class="m">K</span> at ≥ 0.8× the 2<sup>22</sup> rate)</td></tr>
+          <tr><th scope="row">Card</th><td>RTX 5080</td></tr>
+          <tr><th scope="row">Providers</th><td>Salad (batch priority) and Vast (on-demand, plus interruptible bids)</td></tr>
+          <tr><th scope="row">Machines</th><td>165 requested, 175 rented, 135 searching (51 Salad, 84 Vast)</td></tr>
+          <tr><th scope="row">Stopping rule</th><td>Stop at 1,537 matches (Poisson interval ±5%)</td></tr>
+          <tr><th scope="row">Duration</th><td>99.6 min</td></tr>
+          <tr><th scope="row">Tries</th><td>2<sup>48.56</sup></td></tr>
+          <tr><th scope="row">Cost</th><td>$57.73</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="source">Source: laboratory measurements, block 5</p>
+  </div>
+  <p class="back"><a href="#contents">Back to table of contents</a></p>
+</section>
+
+<section id="know" class="col">
+  <h2>7. Things you need to know about this release</h2>
+
+  <h3>The workload</h3>
+  <p>The workload is a benchmark used for general experiments: each try is one 2048-bit modular multiplication followed by a hash, and the result is compared against a table of <span class="m">K</span>&nbsp;=&nbsp;<span class="m">N</span>&nbsp;×&nbsp;<span class="m">M</span> keys, arranged as <span class="m">N</span> groups of <span class="m">M</span> keys. Each key matches a given try with probability 2<sup>−<span class="m">D</span></sup>.</p>
+
+  <h3>The expected law</h3>
+  <ul class="eqs">
+    <li>Expected matches after <span class="m">T</span> tries, where <span class="m">X</span> is Poisson distributed:
+      <span class="eq"><span class="m">E</span>[<span class="m">X</span>] = <span class="m">T</span> · <span class="m">K</span> / 2<sup><span class="m">D</span></sup></span></li>
+    <li>A group is solved at its first match. After <span class="m">T</span> tries, the probability that group <span class="m">g</span> is solved is
+      <span class="eq"><span class="m">P</span>(group <span class="m">g</span> solved) = 1 − exp(−<span class="m">T</span> · <span class="m">M</span><sub><span class="m">g</span></sub> / 2<sup><span class="m">D</span></sup>)</span></li>
+    <li>so the expected number of solved groups is
+      <span class="eq">Σ<sub><span class="m">g</span></sub> (1 − exp(−<span class="m">T</span> · <span class="m">M</span><sub><span class="m">g</span></sub> / 2<sup><span class="m">D</span></sup>))</span></li>
+    <li>Tries to solve a fraction <span class="m">f</span> of equal groups:
+      <span class="eq"><span class="m">T<sub>f</sub></span> = −ln(1 − <span class="m">f</span>) · 2<sup><span class="m">D</span></sup> / <span class="m">M</span></span></li>
+    <li>Expected tries to solve all <span class="m">N</span> groups, where <span class="m">H<sub>N</sub></span> is the <span class="m">N</span>-th harmonic number (<span class="m">H</span><sub>1024</sub>&nbsp;=&nbsp;7.509); its standard deviation is 17% of the mean:
+      <span class="eq"><span class="m">E</span>[<span class="m">T</span><sub>all</sub>] = (2<sup><span class="m">D</span></sup> / <span class="m">M</span>) · <span class="m">H<sub>N</sub></span></span></li>
+  </ul>
+  <p>Consequence: 90% of the groups cost 31% of the all-solved tries, and 99% cost 61%.</p>
+
+  <h3>Accuracy and limitations</h3>
+  <p>Every Salad dollar rests on the assumption that the batch list price is what Salad bills and that billing stops 1,860&#8239;s after deletion; Salad has no spend API, so neither was measured.</p>
+  <p>Matches were checked live (two per stat line) and at task verification, not re-checked exhaustively offline.</p>
+  <p class="back"><a href="#contents">Back to table of contents</a></p>
+</section>
+
+<footer class="col">
+  <p>D=64 throughput measurement. Release date: 23 December 2026. Source of all figures and tables: laboratory measurements.</p>
+</footer>
+</div>
+
+<script>
+{
+const F1=[[1,null,0,0.0,0.0,0.0],[2,null,0,0.0,0.0,0.0],[3,null,0,0.0,0.0,0.0],[4,null,0,0.0,0.0,0.0],[5,38.465,3,1.4,0.0,4.0],[6,40.367,8,5.2,1.0,10.0],[7,41.351,11,10.2,4.0,17.0],[8,41.944,16,15.4,8.0,24.0],[9,42.517,25,22.9,14.0,33.0],[10,42.997,35,31.9,21.0,43.0],[11,43.409,45,42.5,30.0,56.0],[12,43.757,58,54.1,40.0,69.0],[13,44.059,72,66.7,51.0,83.0],[14,44.324,94,80.1,63.0,98.0],[15,44.553,107,93.9,75.0,113.0],[16,44.746,121,107.4,88.0,128.0],[17,44.918,132,120.9,100.0,143.0],[18,45.075,144,134.9,113.0,158.0],[19,45.218,157,148.8,125.0,173.0],[20,45.348,175,162.9,138.0,188.0],[21,45.468,182,177.0,151.0,204.0],[22,45.577,195,191.0,164.0,219.0],[23,45.679,208,204.9,177.0,233.0],[24,45.774,228,218.8,190.0,248.0],[25,45.864,241,232.9,203.0,263.0],[26,45.949,262,247.1,217.0,278.0],[27,46.03,278,261.4,230.0,294.0],[28,46.106,295,275.5,243.0,308.0],[29,46.179,308,289.8,257.0,324.0],[30,46.246,323,303.6,270.0,338.0],[31,46.31,332,317.5,283.0,353.0],[32,46.372,343,331.4,296.0,368.0],[33,46.431,350,345.2,309.0,382.0],[34,46.483,361,357.7,321.0,395.0],[35,46.538,370,371.7,334.0,410.0],[36,46.592,382,386.0,348.0,425.0],[37,46.644,400,400.1,361.0,440.0],[38,46.695,410,414.4,375.0,455.0],[39,46.742,431,428.1,388.0,469.0],[40,46.788,453,442.1,401.0,484.0],[41,46.836,470,457.1,416.0,499.0],[42,46.886,483,473.0,431.0,516.0],[43,46.932,499,488.4,446.0,532.0],[44,46.978,512,504.1,461.0,549.0],[45,47.022,525,519.9,476.0,565.0],[46,47.068,544,536.8,492.0,583.0],[47,47.111,568,553.0,507.0,600.0],[48,47.153,592,569.3,523.0,616.0],[49,47.194,613,585.6,539.0,634.0],[50,47.234,624,602.1,554.0,651.0],[51,47.273,640,618.7,570.0,668.0],[52,47.31,656,634.8,586.0,685.0],[53,47.348,673,651.5,602.0,702.0],[54,47.383,682,667.9,618.0,719.0],[55,47.419,699,684.3,634.0,736.0],[56,47.452,727,700.2,649.0,753.0],[57,47.484,741,716.2,664.0,769.0],[58,47.518,760,732.9,680.0,786.0],[59,47.55,775,749.5,696.0,804.0],[60,47.578,793,764.4,711.0,819.0],[61,47.607,805,780.1,726.0,835.0],[62,47.637,821,796.1,741.0,852.0],[63,47.666,843,812.3,757.0,869.0],[64,47.696,856,829.3,773.0,886.0],[65,47.724,874,845.5,789.0,903.0],[66,47.752,893,862.1,805.0,920.0],[67,47.778,907,878.2,821.0,937.0],[68,47.804,924,893.8,836.0,953.0],[69,47.829,933,909.7,851.0,969.0],[70,47.856,950,926.4,867.0,987.0],[71,47.882,964,943.3,884.0,1004.0],[72,47.907,983,960.3,900.0,1021.0],[73,47.933,1002,977.3,916.0,1039.0],[74,47.957,1010,994.1,933.0,1056.0],[75,47.982,1021,1011.0,949.0,1074.0],[76,48.005,1040,1027.8,965.0,1091.0],[77,48.029,1059,1045.0,982.0,1109.0],[78,48.053,1079,1062.1,999.0,1126.0],[79,48.076,1095,1079.3,1015.0,1144.0],[80,48.099,1108,1096.4,1032.0,1162.0],[81,48.12,1127,1113.0,1048.0,1179.0],[82,48.142,1148,1129.6,1064.0,1196.0],[83,48.163,1163,1146.3,1080.0,1213.0],[84,48.184,1178,1163.2,1097.0,1230.0],[85,48.204,1200,1179.4,1113.0,1247.0],[86,48.224,1225,1196.0,1129.0,1264.0],[87,48.243,1242,1211.9,1144.0,1281.0],[88,48.262,1262,1228.3,1160.0,1297.0],[89,48.282,1276,1245.1,1176.0,1315.0],[90,48.301,1295,1262.0,1193.0,1332.0],[91,48.32,1304,1278.5,1209.0,1349.0],[92,48.339,1323,1295.6,1225.0,1367.0],[93,48.358,1339,1312.4,1242.0,1384.0],[94,48.377,1359,1329.8,1259.0,1402.0],[95,48.395,1373,1346.8,1275.0,1419.0],[96,48.413,1398,1363.8,1292.0,1437.0],[97,48.431,1417,1380.4,1308.0,1454.0],[98,48.449,1434,1397.6,1325.0,1471.0],[99,48.467,1449,1415.5,1342.0,1490.0],[100,48.485,1469,1432.9,1359.0,1508.0],[101,48.502,1487,1450.5,1376.0,1526.0],[102,48.52,1503,1468.8,1394.0,1544.0],[103,48.538,1517,1487.1,1412.0,1563.0],[104,48.556,1537,1505.3,1430.0,1582.0]];
+const F2=[[4.26,33.657,0,0.0,0.0,0.5],[4.76,36.261,1,0.3,0.0,1.4],[5.26,38.54,3,1.5,0.0,3.8],[5.77,39.676,5,3.2,0.0,6.7],[6.33,40.455,8,5.5,0.9,10.0],[6.83,40.999,9,8.0,2.5,13.5],[7.36,41.632,12,12.3,5.5,19.2],[7.9,41.944,16,15.3,7.7,22.9],[8.41,42.222,21,18.5,10.1,26.8],[9.06,42.521,25,22.7,13.5,31.9],[9.76,42.779,28,27.1,17.0,37.1],[10.26,43.003,35,31.6,20.7,42.4],[10.76,43.225,39,36.7,25.1,48.4],[11.26,43.419,45,41.9,29.5,54.3],[11.76,43.596,50,47.2,34.1,60.4],[12.26,43.765,58,53.0,39.1,66.9],[12.77,43.924,63,59.0,44.4,73.6],[13.3,44.063,70,64.7,49.5,80.0],[13.8,44.2,82,71.0,55.0,86.9],[14.3,44.329,91,77.3,60.7,93.9],[14.8,44.449,96,83.7,66.6,100.9],[15.33,44.567,108,90.6,72.7,108.4],[15.86,44.734,118,101.1,82.4,119.8],[16.4,44.833,123,107.9,88.7,127.2],[16.93,44.918,128,114.1,94.3,133.8],[17.53,44.999,130,120.3,100.1,140.5],[18.08,45.076,138,126.4,105.8,147.1],[18.76,45.15,143,132.6,111.5,153.6],[19.3,45.22,151,138.7,117.2,160.2],[19.83,45.291,160,145.2,123.4,167.1],[20.33,45.355,166,151.3,129.0,173.5],[20.83,45.417,169,157.4,134.8,180.0],[21.36,45.517,175,167.7,144.5,190.9],[21.9,45.576,184,174.1,150.5,197.7],[22.41,45.628,189,179.9,156.1,203.8],[22.91,45.678,194,185.6,161.5,209.8],[23.53,45.728,202,191.4,167.0,215.9],[24.06,45.774,213,197.1,172.4,221.8],[24.73,45.82,218,202.8,177.8,227.8],[25.26,45.864,226,208.4,183.2,233.7],[25.76,45.908,236,214.1,188.6,239.6],[26.26,45.95,240,219.7,193.9,245.4],[26.8,45.991,245,225.3,199.3,251.3],[27.33,46.033,251,231.2,204.9,257.4],[27.83,46.073,257,236.8,210.3,263.2],[28.33,46.111,267,242.2,215.6,268.9],[28.86,46.173,275,251.6,224.6,278.6],[29.4,46.213,281,257.6,230.4,284.8],[29.91,46.245,286,262.6,235.2,290.0],[30.41,46.278,290,267.8,240.2,295.3],[30.93,46.31,294,272.9,245.2,300.7],[31.43,46.341,298,277.9,250.0,305.8],[32.03,46.372,300,283.1,255.1,311.2],[32.53,46.403,304,288.2,260.0,316.4],[33.06,46.432,305,293.1,264.7,321.4],[33.6,46.458,308,297.7,269.2,326.1],[34.11,46.483,315,302.0,273.4,330.6],[34.73,46.511,318,306.9,278.2,335.7],[35.26,46.539,322,311.9,283.0,340.7],[35.76,46.566,327,316.8,287.8,345.8],[36.26,46.594,332,321.8,292.7,350.9],[36.96,46.62,335,326.7,297.4,355.9],[37.53,46.671,344,336.2,306.8,365.7],[38.08,46.695,348,340.9,311.3,370.4],[38.65,46.719,354,345.4,315.7,375.0],[39.18,46.742,358,350.0,320.2,379.7],[39.76,46.766,364,354.6,324.7,384.4],[40.3,46.789,374,359.1,329.2,389.1],[40.83,46.815,382,364.4,334.4,394.4],[41.33,46.838,386,369.1,339.0,399.3],[41.83,46.862,391,373.8,343.6,404.0],[42.33,46.887,397,379.2,348.9,409.5],[42.83,46.914,405,384.6,354.2,415.0],[43.36,46.946,411,391.5,361.0,422.0],[43.9,46.977,418,398.0,367.4,428.6],[44.4,47.0,423,402.9,372.3,433.6],[45.01,47.022,427,407.7,377.0,438.4],[45.55,47.045,435,412.6,381.8,443.4],[46.25,47.068,439,417.8,387.0,448.6],[46.76,47.09,447,422.6,391.8,453.5],[47.26,47.112,455,427.4,396.4,458.3],[47.76,47.132,465,432.0,401.1,463.0],[48.26,47.153,471,436.8,405.8,467.8],[48.76,47.174,475,441.5,410.5,472.6],[49.27,47.195,482,446.2,415.1,477.3],[49.77,47.215,484,450.8,419.6,481.9],[50.28,47.235,486,455.5,424.3,486.6],[50.83,47.254,490,460.0,428.8,491.2],[51.33,47.275,495,464.7,433.5,496.0],[51.83,47.293,498,469.1,437.9,500.4],[52.33,47.312,503,473.5,442.2,504.8],[52.83,47.333,506,478.6,447.3,509.9],[53.33,47.352,510,483.0,451.7,514.3],[53.83,47.368,511,486.9,455.6,518.3],[54.33,47.386,512,491.3,460.0,522.7],[54.83,47.406,518,496.1,464.7,527.4],[55.33,47.424,521,500.4,469.0,531.7],[55.83,47.439,527,504.2,472.8,535.5],[56.33,47.455,532,508.0,476.6,539.4],[56.83,47.469,534,511.5,480.2,542.9],[57.33,47.488,537,516.1,484.8,547.5],[57.83,47.506,541,520.6,489.2,551.9],[58.33,47.524,546,525.0,493.7,556.4],[58.86,47.548,552,530.9,499.6,562.3],[59.41,47.563,555,534.9,503.6,566.2],[59.93,47.578,561,538.6,507.2,569.9],[60.46,47.593,563,542.3,511.0,573.6],[60.96,47.607,565,546.0,514.7,577.3],[61.46,47.622,569,549.7,518.4,580.9],[61.96,47.637,575,553.4,522.1,584.6],[62.53,47.651,582,557.0,525.7,588.2],[63.06,47.666,586,560.8,529.6,592.0],[63.63,47.681,587,564.7,533.5,595.9],[64.17,47.696,590,568.5,537.3,599.6],[64.75,47.71,596,572.1,540.9,603.2],[65.26,47.724,601,575.6,544.5,606.7],[65.77,47.738,606,579.3,548.2,610.4],[66.27,47.752,614,582.9,551.8,614.0],[66.78,47.766,618,586.5,555.5,617.5],[67.28,47.779,619,589.9,558.9,620.9],[67.78,47.791,624,592.9,562.0,623.9],[68.28,47.804,630,596.4,565.5,627.3],[68.78,47.818,631,599.8,568.9,630.7],[69.33,47.83,632,603.0,572.1,633.8],[69.83,47.843,634,606.4,575.6,637.3],[70.33,47.857,636,609.9,579.2,640.7],[70.83,47.87,639,613.3,582.5,644.0],[71.33,47.883,647,616.7,586.0,647.4],[71.83,47.895,651,620.0,589.3,650.7],[72.33,47.909,653,623.5,592.9,654.1],[72.83,47.921,658,626.7,596.1,657.2],[73.33,47.934,658,630.1,599.6,660.6],[73.83,47.946,660,633.3,602.8,663.7],[74.33,47.959,663,636.5,606.1,666.9],[74.83,47.971,665,639.7,609.3,670.0],[75.33,47.983,666,642.8,612.5,673.1],[75.83,47.995,667,645.9,615.7,676.2],[76.33,48.006,671,649.0,618.8,679.2],[76.83,48.019,674,652.2,622.0,682.3],[77.33,48.032,677,655.6,625.5,685.7],[77.83,48.043,680,658.5,628.4,688.5],[78.33,48.055,682,661.7,631.7,691.7],[78.83,48.066,686,664.6,634.6,694.5],[79.33,48.077,687,667.4,637.5,697.2],[79.83,48.089,690,670.4,640.6,700.2],[80.33,48.1,690,673.4,643.6,703.2],[80.83,48.111,694,676.2,646.5,705.9],[81.33,48.122,694,679.2,649.5,708.8],[81.83,48.133,698,682.1,652.5,711.6],[82.33,48.144,702,684.9,655.4,714.4],[82.83,48.154,703,687.4,657.9,716.8],[83.36,48.172,705,692.1,662.7,721.4],[83.9,48.183,708,695.0,665.8,724.3],[84.4,48.194,712,697.7,668.5,726.9],[84.9,48.204,716,700.3,671.2,729.5],[85.41,48.214,719,702.9,673.8,732.0],[85.97,48.224,723,705.5,676.5,734.6],[86.5,48.234,727,708.1,679.1,737.0],[87.08,48.243,730,710.5,681.6,739.4],[87.61,48.253,733,712.9,684.1,741.7],[88.26,48.263,735,715.5,686.7,744.3],[88.76,48.273,735,718.1,689.4,746.8],[89.28,48.282,738,720.5,691.9,749.2],[89.78,48.293,744,723.1,694.6,751.7],[90.28,48.302,746,725.5,697.0,754.0],[90.78,48.311,747,727.9,699.4,756.3],[91.28,48.321,748,730.3,702.0,758.7],[91.83,48.331,749,732.8,704.5,761.1],[92.33,48.34,751,735.3,707.1,763.5],[92.83,48.351,754,738.1,709.9,766.2],[93.33,48.361,757,740.5,712.4,768.6],[93.83,48.37,760,742.8,714.8,770.8],[94.36,48.385,765,746.5,718.6,774.4],[94.91,48.395,766,749.1,721.3,776.9],[95.41,48.404,769,751.4,723.6,779.1],[95.92,48.413,773,753.6,726.0,781.3],[96.47,48.422,774,755.9,728.3,783.5],[97.07,48.431,777,758.0,730.5,785.5],[97.7,48.44,778,760.3,732.8,787.7],[98.26,48.449,780,762.5,735.1,789.8],[98.76,48.458,784,764.8,737.5,792.0],[99.27,48.467,786,767.1,739.9,794.3],[99.77,48.476,790,769.3,742.1,796.4],[100.27,48.485,792,771.4,744.4,798.4],[100.78,48.494,794,773.6,746.6,800.5],[101.28,48.503,798,775.8,748.9,802.6],[101.78,48.512,798,778.0,751.2,804.8],[102.33,48.521,799,780.2,753.5,806.9],[102.83,48.53,801,782.4,755.8,809.0],[103.33,48.539,805,784.5,757.9,811.0],[103.83,48.549,808,786.9,760.4,813.3],[103.85,48.556,809,788.6,762.2,815.0]];
+// card, provider, in-task $ per 2^40 tries, two-run low, two-run high
+const HW=[['RTX 3090','Salad',0.053,0.052,0.055],['RTX 3090','Vast',0.106,0.105,0.107],
+  ['RTX 4090','Vast',0.085,0.084,0.087],
+  ['RTX 5080','Salad',0.062,0.058,0.066],['RTX 5080','Vast',0.095,0.093,0.097],
+  ['RTX 5090','Salad',0.057,0.055,0.060],['RTX 5090','Vast',0.098,0.098,0.099]];
+// machines (alive, median), aggregate rate as log2 tries/s
+const SC=[[1,29.45],[4,31.57],[16,33.41],[62,35.36],[94,35.97],[115,36.16]];
+const NS='http://www.w3.org/2000/svg';
+function dec(v){const s=String(v);const i=s.indexOf('.');return i<0?0:s.length-i-1;}
+function nf(v,d){if(d===undefined)d=dec(v);const s=Math.abs(v).toLocaleString('en-GB',{minimumFractionDigits:d,maximumFractionDigits:d});return (v<0?'−':'')+s;}
+function E(tag,a,p){const e=document.createElementNS(NS,tag);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e;}
+function T(p,x,y,s,cls,anc){const t=E('text',{x:x,y:y,class:cls||'tk','text-anchor':anc||'start'},p);t.textContent=s;return t;}
+function TS(p,x,y,parts,cls,anc){const t=E('text',{x:x,y:y,class:cls,'text-anchor':anc||'start'},p);let up=false;
+  for(const q of parts){const sup=q[0]==='^';const a={};if(sup&&!up){a.dy='-6';a['font-size']='12';up=true;}else if(sup){a['font-size']='12';}else if(up){a.dy='6';up=false;}
+    const s=E('tspan',a,t);s.textContent=sup?q.slice(1):q;}return t;}
+function svg(host,H,label){host.textContent='';const W=Math.max(280,Math.floor(host.clientWidth));
+  const s=E('svg',{width:W,height:H,viewBox:'0 0 '+W+' '+H,role:'img','aria-label':label},host);return [s,W];}
+
+function drawTS(host,rows,o){
+  const narrow=host.clientWidth<560;
+  const H=narrow?290:360;
+  const r=svg(host,H,o.aria),s=r[0],W=r[1];
+  const m={l:narrow?46:54,r:narrow?72:132,t:34,b:52};
+  const pw=W-m.l-m.r,ph=H-m.t-m.b;
+  const X=v=>m.l+v/o.xmax*pw,Y=v=>m.t+ph-v/o.ymax*ph;
+  T(s,0,16,o.ytitle,'at');
+  for(const t of o.yt){if(t)E('line',{x1:m.l,x2:m.l+pw,y1:Y(t),y2:Y(t),class:'grid'},s);T(s,m.l-8,Y(t)+5,nf(t,0));}
+  for(let t=0;t<=o.xmax;t+=20){E('line',{x1:X(t),x2:X(t),y1:m.t+ph,y2:m.t+ph+5,class:'axis'},s);T(s,X(t),m.t+ph+21,String(t),'tk','middle');}
+  E('line',{x1:m.l,x2:m.l+pw,y1:Y(0),y2:Y(0),class:'axis'},s);
+  T(s,m.l+pw/2,H-6,'Minutes since run start','at','middle');
+  let band='M'+rows.map(q=>X(q[0]).toFixed(1)+','+Y(q[5]).toFixed(1)).join('L');
+  band+='L'+rows.slice().reverse().map(q=>X(q[0]).toFixed(1)+','+Y(q[4]).toFixed(1)).join('L')+'Z';
+  E('path',{d:band,class:'band'},s);
+  E('path',{d:'M'+rows.map(q=>X(q[0]).toFixed(1)+','+Y(q[3]).toFixed(1)).join('L'),class:'exp'},s);
+  let st='M'+X(rows[0][0]).toFixed(1)+','+Y(rows[0][2]).toFixed(1);
+  for(let i=1;i<rows.length;i++)st+='H'+X(rows[i][0]).toFixed(1)+'V'+Y(rows[i][2]).toFixed(1);
+  E('path',{d:st,class:'obs'},s);
+  const L=rows[rows.length-1],ex=X(L[0]);
+  const yo=Y(L[2]),ye=Y(L[3]);let lo=yo,le=ye;
+  if(le-lo<18){const mid=(lo+le)/2;lo=mid-10;le=mid+10;}
+  E('path',{d:'M'+(ex+3)+','+yo+'L'+(ex+10)+','+lo+'H'+(ex+13),class:'ldr'},s);
+  E('path',{d:'M'+(ex+3)+','+ye+'L'+(ex+10)+','+le+'H'+(ex+13),class:'ldr'},s);
+  T(s,ex+16,lo+5,narrow?nf(L[2]):'Observed: '+nf(L[2]),'lab');
+  T(s,ex+16,le+5,narrow?nf(L[3],1):'Expected: '+nf(L[3],1),'labm');
+  // hover, tap and keyboard readout
+  const box=host.parentNode,tip=box.querySelector('.tip');
+  const g=E('g',{visibility:'hidden'},s);
+  const gl=E('line',{y1:m.t,y2:m.t+ph,class:'guide'},g);
+  const de=E('circle',{r:4,class:'dot-e'},g);
+  const dob=E('circle',{r:4.5,class:'dot-o'},g);
+  const ov=E('rect',{x:m.l,y:m.t,width:pw,height:ph,fill:'transparent'},s);
+  const show=i=>{const q=rows[i],x=X(q[0]);box._i=i;
+    gl.setAttribute('x1',x);gl.setAttribute('x2',x);dob.setAttribute('cx',x);dob.setAttribute('cy',Y(q[2]));de.setAttribute('cx',x);de.setAttribute('cy',Y(q[3]));
+    g.setAttribute('visibility','visible');
+    tip.innerHTML=o.tip(q);tip.hidden=false;
+    const tw=tip.offsetWidth;let left=x+14;if(left+tw>W)left=x-14-tw;if(left<0)left=0;
+    tip.style.left=left+'px';tip.style.top=(m.t+4)+'px';};
+  const hide=()=>{g.setAttribute('visibility','hidden');tip.hidden=true;};
+  const pick=ev=>{const b=s.getBoundingClientRect();const v=((ev.clientX-b.left)*W/b.width-m.l)/pw*o.xmax;
+    let bi=0;for(let i=1;i<rows.length;i++)if(Math.abs(rows[i][0]-v)<Math.abs(rows[bi][0]-v))bi=i;show(bi);};
+  ov.addEventListener('pointermove',pick);ov.addEventListener('pointerdown',pick);ov.addEventListener('pointerleave',hide);
+  box.onkeydown=ev=>{let i=box._i==null?rows.length-1:box._i;
+    if(ev.key==='ArrowRight')i=Math.min(rows.length-1,i+1);else if(ev.key==='ArrowLeft')i=Math.max(0,i-1);
+    else if(ev.key==='Home')i=0;else if(ev.key==='End')i=rows.length-1;else if(ev.key==='Escape'){hide();return;}else return;
+    ev.preventDefault();show(i);};
+  box.onfocus=()=>show(box._i==null?rows.length-1:box._i);
+  box.onblur=hide;
+}
+const key=c=>'<span class="k" style="background:var('+c+')"></span>';
+function tipTS(q,bandDec){
+  return '<b>Minute '+nf(q[0])+'</b>'+(q[1]==null?'':'<br>2<sup>'+nf(q[1])+'</sup> tries')+
+    '<br>'+key('--teal')+'Observed: '+nf(q[2])+
+    '<br>'+key('--expl')+'Expected: '+nf(q[3],1)+
+    '<br>95% band: '+nf(q[4],bandDec)+' to '+nf(q[5],bandDec);}
+
+function drawBars(host){
+  const cards=['RTX 3090','RTX 4090','RTX 5080','RTX 5090'];
+  const bh=18,gap=2,gg=20;
+  const narrow=host.clientWidth<560;
+  const m={l:narrow?74:84,r:narrow?46:60,t:6,b:58};
+  const H=m.t+cards.length*(2*bh+gap)+(cards.length-1)*gg+m.b;
+  const r=svg(host,H,'Bar chart of in-task dollars per 2^40 tries. RTX 3090: Salad 0.053, Vast 0.106. RTX 4090: Salad no supply, Vast 0.085. RTX 5080: Salad 0.062, Vast 0.095. RTX 5090: Salad 0.057, Vast 0.098.'),s=r[0],W=r[1];
+  const pw=W-m.l-m.r,xmax=0.12,X=v=>m.l+v/xmax*pw,bot=H-m.b;
+  for(let i=0;i<=6;i++){const t=i*0.02;if(i)E('line',{x1:X(t),x2:X(t),y1:m.t,y2:bot,class:'grid'},s);if(!narrow||i%2===0)T(s,X(t),bot+21,t.toFixed(2),'tk','middle');}
+  TS(s,m.l+pw/2,H-8,['In-task $ per 2','^40',' tries'],'at','middle');
+  const y0=c=>m.t+cards.indexOf(c)*(2*bh+gap+gg);
+  cards.forEach(c=>T(s,m.l-10,y0(c)+bh+gap/2+5,c,'lab','end'));
+  const bar=(x0,x1,y,cls)=>{const rr=Math.min(4,(x1-x0)/2);E('path',{d:'M'+x0+','+y+'H'+(x1-rr)+'A'+rr+','+rr+' 0 0 1 '+x1+','+(y+rr)+'V'+(y+bh-rr)+'A'+rr+','+rr+' 0 0 1 '+(x1-rr)+','+(y+bh)+'H'+x0+'Z',class:cls},s);};
+  for(const q of HW){const y=y0(q[0])+(q[1]==='Salad'?0:bh+gap),cy=y+bh/2;
+    bar(X(0),X(q[2]),y,q[1]==='Salad'?'bar-sa':'bar-va');
+    const wh='M'+X(q[3])+','+cy+'H'+X(q[4])+'M'+X(q[3])+','+(cy-6)+'V'+(cy+6)+'M'+X(q[4])+','+(cy-6)+'V'+(cy+6);
+    E('path',{d:wh,class:'wh'},s);
+    T(s,X(Math.max(q[2],q[4]))+7,cy+5,q[2].toFixed(3),'lab');}
+  T(s,X(0)+8,y0('RTX 4090')+bh/2+5,'Salad: no supply','lab-i');
+  E('line',{x1:X(0),x2:X(0),y1:m.t-2,y2:bot,class:'axis'},s);
+}
+
+function drawScale(host){
+  const narrow=host.clientWidth<560;
+  const H=narrow?300:360;
+  const r=svg(host,H,'Log-log chart of aggregate rate against machines: measured 29.45 at 1, 31.57 at 4, 33.41 at 16, 35.36 at 62, 35.97 at 94 and 36.16 at 115 machines, beside the perfect-scaling line from the 1-machine point.'),s=r[0],W=r[1];
+  const m={l:46,r:18,t:34,b:52};
+  const pw=W-m.l-m.r,ph=H-m.t-m.b;
+  const X=v=>m.l+v/7*pw,Y=v=>m.t+ph-(v-28.5)/8.5*ph;
+  TS(s,0,16,['Aggregate rate, 2','^x',' tries/s'],'at');
+  for(let t=29;t<=37;t++){E('line',{x1:m.l,x2:m.l+pw,y1:Y(t),y2:Y(t),class:'grid'},s);T(s,m.l-8,Y(t)+5,String(t));}
+  E('line',{x1:m.l,x2:m.l+pw,y1:Y(28.5),y2:Y(28.5),class:'axis'},s);
+  for(let k=0;k<=7;k++){E('line',{x1:X(k),x2:X(k),y1:m.t+ph,y2:m.t+ph+5,class:'axis'},s);T(s,X(k),m.t+ph+21,String(2**k),'tk','middle');}
+  T(s,m.l+pw/2,H-6,'Machines (log2 scale)','at','middle');
+  const hi=Math.log2(1.1),lo=Math.log2(0.9),b=29.45;
+  E('path',{d:'M'+X(0)+','+Y(b+hi)+'L'+X(7)+','+Y(b+7+hi)+'L'+X(7)+','+Y(b+7+lo)+'L'+X(0)+','+Y(b+lo)+'Z',class:'band'},s);
+  E('line',{x1:X(0),y1:Y(b),x2:X(7),y2:Y(b+7),class:'perf'},s);
+  E('path',{d:'M'+SC.map(q=>X(Math.log2(q[0])).toFixed(1)+','+Y(q[1]).toFixed(1)).join('L'),class:'meas'},s);
+  for(const q of SC)E('circle',{cx:X(Math.log2(q[0])),cy:Y(q[1]),r:5,class:'pt'},s);
+  T(s,X(7),Y(b+7+hi)-9,'Perfect scaling','labm','end');
+  T(s,X(3.2),Y(b+3.2)+28,'Measured','lab');
+}
+
+const jobs=[
+  ['c1',h=>drawTS(h,F1,{xmax:105,ymax:1600,yt:[0,400,800,1200,1600],ytitle:'Cumulative matches',tip:q=>tipTS(q,0),
+    aria:'Line chart of cumulative matches by minute, block 5. The observed step line stays inside the 95% Poisson band around the expected line at all 104 minute marks and ends at 1,537 observed against 1,505.3 expected.'})],
+  ['c2',h=>drawTS(h,F2,{xmax:105,ymax:900,yt:[0,200,400,600,800],ytitle:'Solved groups',tip:q=>tipTS(q,1),
+    aria:'Line chart of solved groups by minute, block 5. Observed runs at or above the expected line and ends at 809 observed against 788.6 expected, band 762.2 to 815.0.'})],
+  ['c3',drawBars],['c4',drawScale]];
+const ro=('ResizeObserver' in window)?new ResizeObserver(es=>{for(const e of es){const h=e.target,w=Math.round(e.contentRect.width);if(w&&h._w!==w){h._w=w;h._draw(h);}}}):null;
+for(const j of jobs){const h=document.getElementById(j[0]);h._draw=j[1];try{j[1](h);}catch(err){console.error(err);}if(ro)ro.observe(h);}
+}
+</script>
+</body>
+</html>
