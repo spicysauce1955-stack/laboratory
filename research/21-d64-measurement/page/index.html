@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>D=64 measurement results</title>
+<meta name="claude:search" content="A results report for a GPU throughput measurement at D=64, written for a decision. It opens with its conclusion as the headline and the cost and time that conclusion implies, then one chart of groups solved through time against the expected curve and its band. Plain tables compare hardware, price and the projection, a log-log chart shows throughput against fleet size, and simple bars show the spend. Navy background, light text, one yellow accent for observed data.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@800&family=Red+Hat+Text:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--ground:#0b1433;--band:#0f1b45;--ink:#eef1fb;--ink-2:#c3cae6;--ink-3:#aeb6d8;--rule:rgba(238,241,251,.18);--hair:rgba(238,241,251,.09);--accent:#f7e463;--blue:#3b4fd8;--teal:#4fc1c6}
+:root[data-theme=light]{color-scheme:light;--ink:#f3f5fc;--ink-2:#ccd2ec;--ink-3:#b6bedf}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+html{background:var(--ground);color:var(--ink);-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 17px/1.6 "Red Hat Text",system-ui,-apple-system,"Segoe UI",sans-serif;font-kerning:normal;overflow-wrap:break-word}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,4vw,40px)}
+.band{background:var(--band)}
+header{padding:clamp(40px,7vw,80px) 0 clamp(32px,5vw,56px)}
+section{padding:clamp(40px,6vw,72px) 0}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;font-weight:800;line-height:1.05;margin:0;color:var(--ink)}
+h1{font-size:clamp(34px,5.2vw,52px);max-width:1040px;margin-bottom:32px;letter-spacing:-.005em}
+h2{font-size:32px;max-width:860px;margin-bottom:24px}
+p{margin:0 0 1em}
+.prose{max-width:27em}
+.prose p:last-child{margin-bottom:0}
+.lead{max-width:27em;color:var(--ink)}
+.meta{max-width:27em;color:var(--ink-2)}
+.meta:last-child{margin-bottom:0}
+sup,sub{font-size:max(13px,.74em);line-height:0}
+sup{vertical-align:.52em}
+sub{vertical-align:-.2em}
+.nw{white-space:nowrap}
+.tag{display:inline-block;font:500 13px/1.25 "Red Hat Text",system-ui,sans-serif;padding:1px 6px 2px;border-radius:4px;margin:0 0 0 .4em;vertical-align:.12em;white-space:nowrap;letter-spacing:0}
+.tag.as{border:1px dashed rgba(238,241,251,.62);color:var(--ink)}
+.tag.pr{border:1px solid rgba(79,193,198,.9);color:#c4eff1}
+figure{margin:0}
+.fig-title{font:600 19px/1.35 "Red Hat Text",system-ui,sans-serif;margin:0 0 6px;max-width:36em}
+.fig-sub{font-size:15px;color:var(--ink-2);margin:0 0 18px;max-width:28.5em}
+.fig-note{font-size:15px;color:var(--ink-2);margin:16px 0 0;max-width:28.5em}
+svg.chart{display:block;width:100%;overflow:visible}
+#solved{height:clamp(300px,44vw,470px)}
+#scale{height:clamp(280px,34vw,400px)}
+svg text{font-family:"Red Hat Text",system-ui,sans-serif}
+svg .grid{stroke:rgba(238,241,251,.10);stroke-width:1}
+svg .base{stroke:rgba(238,241,251,.38);stroke-width:1}
+svg .tick{fill:var(--ink-3);font-size:13px}
+svg .axis{fill:var(--ink-2);font-size:13px}
+svg .bandfill{fill:#3b4fd8;fill-opacity:.55;stroke:none}
+svg .exp{fill:none;stroke:#dfe5ff;stroke-opacity:.85;stroke-width:1.3;stroke-dasharray:5 4}
+svg .obs{fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linejoin:round;stroke-linecap:round}
+svg .lab-obs{fill:var(--accent);font-size:14px;font-weight:600}
+svg .lab{fill:#d5dbf3;font-size:14px}
+svg .leader{stroke:#d5dbf3;stroke-opacity:.6;stroke-width:1}
+svg .ref{stroke:#c9d1f2;stroke-opacity:.75;stroke-width:1.4;stroke-dasharray:6 5;fill:none}
+svg .fit{stroke:var(--accent);stroke-width:1.8;fill:none}
+svg .pt{fill:var(--accent);stroke:var(--ground);stroke-width:1.5}
+.split{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:clamp(24px,4vw,48px);align-items:center;margin:8px 0 40px}
+.split .side{font-size:17px;max-width:21em}
+.split .side p:last-child{margin-bottom:0}
+@media (max-width:820px){.split{grid-template-columns:minmax(0,1fr)}}
+.table-wrap{overflow-x:auto;margin:32px 0;scrollbar-color:#4a5689 transparent;-webkit-overflow-scrolling:touch}
+table{border-collapse:collapse;font-size:15px;line-height:1.45;font-variant-numeric:tabular-nums;min-width:100%}
+caption{caption-side:top;text-align:left;font:600 16px/1.4 "Red Hat Text",system-ui,sans-serif;color:var(--ink);padding:0 0 12px}
+th,td{padding:10px 14px;text-align:left;vertical-align:top;border-bottom:1px solid var(--hair)}
+th:first-child,td:first-child{padding-left:0}
+thead th{font-weight:600;color:var(--ink-2);border-bottom:1px solid var(--rule);vertical-align:bottom}
+tbody th{font-weight:500;color:var(--ink)}
+td.n{white-space:nowrap}
+td.gap{color:var(--ink-2)}
+td.pick,th.pick{background:rgba(79,193,198,.08)}
+th.pick{padding-left:14px}
+#hw{min-width:760px}
+#b5t{min-width:560px}
+#proj{min-width:640px}
+.bars{margin:24px 0 0;max-width:820px}
+.bars h3{font:600 16px/1.4 "Red Hat Text",system-ui,sans-serif;margin:28px 0 10px;color:var(--ink)}
+.bars h3:first-child{margin-top:0}
+.bar-row{display:grid;grid-template-columns:6.5em minmax(0,1fr) 4.4em;gap:14px;align-items:center;padding:7px 0;font-size:16px}
+.bar-name{color:var(--ink)}
+.bar-track{display:block;height:14px;background:rgba(238,241,251,.07);border-radius:2px;overflow:hidden}
+.bar{display:block;height:100%;min-width:2px;background:var(--teal)}
+.bar-val{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+footer{padding:clamp(36px,5vw,56px) 0}
+footer p{font-size:15px;color:var(--ink-2);max-width:28.5em}
+a{color:inherit}
+@media (min-width:1000px){
+.sec{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);column-gap:56px;align-items:start}
+.sec>h2{grid-column:1;margin:0;padding-right:8px}
+.sec>.prose,.sec>.bars{grid-column:2}
+.sec>.table-wrap,.sec>.split{grid-column:1/-1}
+.sec>.prose+.prose{margin-top:0}
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:56px;align-items:start}
+.head>h1{grid-column:1/-1}
+.head>.lead{grid-column:1;font-size:17px}
+.head>.metas{grid-column:2}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+
+<header>
+<div class="wrap head">
+<h1>At D=<span data-f="b5.D">64</span>, matches (<span data-f="b5.match_ratio">1.021</span> of expected, <span data-l="">95</span>% <span data-f="b5.match_ratio@lo">0.971</span>–<span data-f="b5.match_ratio@hi">1.073</span>) and solved groups follow the expected law, so plan from the law and stop early</h1>
+<p class="lead">Stop early, as you suggested, and plan from the law. Solving every group at N&nbsp;=&nbsp;2<sup><span data-f="b5.N:log2">10</span></sup>, M&nbsp;=&nbsp;2<sup><span data-f="b5.M:log2">16</span></sup> is projected to cost about $<span data-f="proj.M2p16.usd_in_task">190</span> to $<span data-f="proj.M2p16.usd_rented_tail">295</span> and to take about <span data-f="proj.M2p16.wall_hours_135">6</span>&nbsp;h on <span data-f="b5.all.machines_searching">135</span> cards. At M&nbsp;=&nbsp;2<sup><span data-l="">12</span></sup> the same N costs <span data-f="proj.ratio_M16_over_M12_cost">16</span> times as much, roughly $<span data-f="proj.M2p12.usd_in_task">3,100</span> to $<span data-f="proj.M2p12.usd_rented_tail">4,700</span> and <span data-f="proj.M2p12.wall_days_135">4</span> days, far over the $<span data-f="cost.cap">500</span> cap. <span class="nw"><span class="tag pr">projection</span><span class="tag as">assumed</span></span></p>
+<div class="metas">
+<p class="meta">A try is one unit of work. A match is a table hit, expected at tries&nbsp;×&nbsp;K&nbsp;/&nbsp;2<sup>D</sup> with K&nbsp;=&nbsp;N groups&nbsp;×&nbsp;M entries, and a group is solved at its first match. Tries are counted in powers of <span data-l="">2</span>, rates in 2<sup>x</sup> tries/s and cost in dollars per 2<sup><span data-l="">40</span></sup> tries. <span class="tag as">assumed</span> marks a value that rests on Salad’s list price or on a billing tail, neither of them measured; <span class="tag pr">projection</span> marks a value computed from the law and block <span data-l="">5</span>’s rates rather than observed.</p>
+<p class="meta">Programme window <span data-f="#cost.window_start_end_utc">2026-12-22</span> <span data-f="#cost.window_start_end_utc">19:40</span> to <span data-f="#cost.window_start_end_utc">2026-12-23</span> <span data-f="#cost.window_start_end_utc">00:32</span> UTC (<span data-f="cost.window_hours">4.9</span>&nbsp;h). Intervals are <span data-l="">95</span>% unless stated.</p>
+</div>
+</div>
+</header>
+
+<div class="band">
+<div class="wrap" style="padding-top:clamp(36px,5vw,56px);padding-bottom:clamp(36px,5vw,56px)">
+<figure>
+<p class="fig-title" id="solved-title">Groups solved through block <span data-l="">5</span> at D=<span data-l="">64</span>, observed against the law</p>
+<p class="fig-sub">Out of 2<sup><span data-f="b5.N:log2">10</span></sup> groups, by minutes since the run started. RTX <span data-l="">5080</span>s on Salad and Vast, K&nbsp;=&nbsp;2<sup><span data-f="b5.log2_K">26</span></sup>.</p>
+<svg class="chart" id="solved" role="img" aria-labelledby="solved-title solved-desc"></svg>
+<figcaption class="fig-note" id="solved-desc">The observed line counts groups with at least one match at each stat line, downsampled for drawing. The expected curve is the law’s mean, and the shaded band its pointwise <span data-l="">95</span>% range. The band is pointwise and the points are serially correlated, so the stretch above it is not a test.</figcaption>
+</figure>
+</div>
+</div>
+
+<section>
+<div class="wrap sec">
+<h2>Matches follow the law at D=<span data-l="">64</span> as they do at D=<span data-l="">52</span></h2>
+<div class="prose">
+<p>Block <span data-l="">5</span> ran RTX <span data-l="">5080</span>s on Salad and Vast with N&nbsp;=&nbsp;2<sup><span data-f="b5.N:log2">10</span></sup> groups of M&nbsp;=&nbsp;2<sup><span data-f="b5.M:log2">16</span></sup> entries. It searched 2<sup><span data-f="b5.log2_tries">48.56</span></sup> tries in <span data-f="b5.elapsed_min">99.6</span> minutes and found <span data-f="b5.matches_observed">1,537</span> matches against <span data-f="b5.matches_expected">1,505</span> expected, the ratio in the title (derived, n&nbsp;=&nbsp;<span data-f="b5.match_ratio@n">1,537</span>). The interval is ±<span data-f="b5.match_ratio_half_width:pct">5</span>% because that was the stopping rule.</p>
+<p>The counts also have the right shape. Per-line dispersion is <span data-f="b5.dispersion_index">0.994</span> (p&nbsp;=&nbsp;<span data-f="b5.dispersion_p">0.68</span>), the time-rescaling test over <span data-f="b5.rescaling_p@n">20</span> bins gives p&nbsp;=&nbsp;<span data-f="b5.rescaling_p">0.28</span>, and the cumulative match count sat inside its <span data-l="">95</span>% band at all <span data-f="b5.matches_t.minutes">104</span> minute marks. Pooled over the <span data-f="all.D52.runs">26</span> D=<span data-l="">52</span> runs (2<sup><span data-f="all.D52.log2_tries">47.62</span></sup> tries, <span data-f="all.D52.matches_observed">260,761</span> matches) the ratio is <span data-f="all.D52.match_ratio">1.002</span> (<span data-f="all.D52.match_ratio@lo">0.998</span> to <span data-f="all.D52.match_ratio@hi">1.006</span>), and every one of those runs’ own intervals contains <span data-l="">1</span>.</p>
+<p>So where there are enough matches to say, the law holds to within that interval, and D=<span data-l="">64</span> agrees with it to the precision that was paid for. Nothing at D=<span data-l="">64</span> behaves differently from D=<span data-l="">52</span>, except that each match needs 2<sup><span data-l="">12</span></sup> times more tries.</p>
+</div>
+</div>
+</section>
+
+<section>
+<div class="wrap sec">
+<h2>Solved groups ran a little ahead of the law</h2>
+<div class="prose">
+<p>Solved groups are the measure you care about, and they track the law less cleanly. At the end <span data-f="b5.solved_observed">809</span> of <span data-f="b5.N">1,024</span> groups were solved against <span data-f="b5.solved_expected">788.6</span> expected (band <span data-f="b5.solved_expected@lo">762</span> to <span data-f="b5.solved_expected@hi">815</span>; ratio <span data-f="b5.solved_ratio">1.026</span>, <span data-f="b5.solved_ratio@lo">0.993</span> to <span data-f="b5.solved_ratio@hi">1.061</span>; derived), which is +<span data-f="b5.solved_z">1.5</span>&nbsp;sd.</p>
+<p>Through the run the observed curve ran above expectation, as the chart shows. Of the <span data-f="b5.stat_lines">20,106</span> stat-line points, <span data-f="b5.solved_t.frac_in_band:pct">94.4</span>% are inside the pointwise band, and all of the <span data-f="b5.solved_t.frac_above_band:pct">5.6</span>% outside are above it, between <span data-f="b5.solved_t.first_out_s:min">5</span> and <span data-f="b5.solved_t.last_out_s:min">73</span> minutes. After the first <span data-f="#b5.solved_t.max_z_after_100">100</span> expected solves the largest excursion is +<span data-f="b5.solved_t.max_z_after_100">2.3</span>&nbsp;sd. One trajectory has strongly serial points and a pointwise band, so this is not a test, and the match count itself (+<span data-f="b5.matches_z">0.8</span>&nbsp;sd) shows no excess.</p>
+<p>Read plainly, it is one fluctuation, but a bias of up to a few percent in solved groups cannot be excluded from this run alone. At <span data-f="b5.matches_expected_per_group">1.47</span> expected matches per group the law predicts <span data-f="b5.solved_fraction_if_law:pct">77.0</span>% solved; <span data-f="b5.solved_fraction_observed:pct">79.0</span>% was observed.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap sec">
+<h2>Hardware against price: the provider matters more than the card</h2>
+<div class="prose">
+<p>Block <span data-l="">2</span> ran each card on each provider twice (D=<span data-l="">52</span> and D=<span data-l="">64</span>), three machines per run, for <span data-f="b2.measure_max_s:min">20</span> minutes. Per-try speed should not depend on D, so the two runs serve as replicates. Seven card and provider pairs have both runs. They differ by at most <span data-f="noise.rate_max_pair_diff">0.18</span> in log2 rate (<span data-f="noise.rate_max_pair_diff:exp2pct">13</span>%), and the per-run noise is <span data-f="noise.rate_log2_sd_per_run">0.072</span> log2 (about <span data-f="noise.rate_log2_sd_per_run:exp2pct">5</span>%) on speed and <span data-f="noise.cost_ln_sd_per_run:pct">4.5</span>% on in-task cost (derived, n&nbsp;=&nbsp;<span data-f="noise.replicate_pairs">7</span> pairs).</p>
+<p>Two single runs therefore differ by more than <span data-f="noise.cost_two_run_95pct_factor:dpct">13</span>% in in-task cost only about one time in twenty from noise alone. Across <span data-f="machine_rate.sd_pooled@n">262</span> machines the per-machine spread is <span data-f="machine_rate.sd_pooled">0.127</span> log2 (<span data-f="machine_rate.sd_pooled:exp2pct">9</span>%), and a three-machine median has an sd of about <span data-f="machine_rate.sd_of_3_machine_median">0.09</span> log2. Each cell below is two runs (six machines); a range is the two runs’ values, not an interval.</p>
+</div>
+
+<div class="table-wrap">
+<table id="hw">
+<caption>Block <span data-l="">2</span>: each card on each provider, two runs</caption>
+<thead><tr><th scope="col">Card</th><th scope="col">Provider</th><th scope="col">$/h</th><th scope="col">Rate, 2<sup>x</sup> tries/s</th><th scope="col">In-task, $ per 2<sup><span data-l="">40</span></sup> tries</th><th scope="col">Rented + tail, $ per 2<sup><span data-l="">40</span></sup> tries <span class="tag as">assumed</span></th></tr></thead>
+<tbody>
+<tr><th scope="row">RTX <span data-l="">3090</span></th><td>Salad</td><td class="n"><span data-f="hw.3090.salad.D64.dph">0.09</span> <span class="tag as">assumed</span></td><td class="n"><span data-f="hw.3090.salad.mean.rate">28.94</span></td><td class="n"><span data-f="hw.3090.salad.mean.usd_per_2p40_in_task">0.053</span> (<span data-f="hw.3090.salad.mean.usd_per_2p40_in_task@lo">0.052</span> to <span data-f="hw.3090.salad.mean.usd_per_2p40_in_task@hi">0.055</span>) <span class="tag as">assumed</span></td><td class="n"><span data-f="hw.3090.salad.mean.usd_per_2p40_all_rented_tail@lo">0.135</span> to <span data-f="hw.3090.salad.mean.usd_per_2p40_all_rented_tail@hi">0.161</span></td></tr>
+<tr><th scope="row">RTX <span data-l="">3090</span></th><td>Vast</td><td class="n"><span data-f="hw.3090.vast.D64.dph">0.169</span></td><td class="n"><span data-f="hw.3090.vast.mean.rate">28.80</span></td><td class="n"><span data-f="hw.3090.vast.mean.usd_per_2p40_in_task">0.106</span> (<span data-f="hw.3090.vast.mean.usd_per_2p40_in_task@lo">0.105</span> to <span data-f="hw.3090.vast.mean.usd_per_2p40_in_task@hi">0.107</span>)</td><td class="n"><span data-f="hw.3090.vast.mean.usd_per_2p40_all_rented_tail@lo">0.182</span> to <span data-f="hw.3090.vast.mean.usd_per_2p40_all_rented_tail@hi">0.204</span></td></tr>
+<tr><th scope="row">RTX <span data-l="">4090</span></th><td>Salad</td><td class="gap" colspan="4">No supply; both runs cancelled at $<span data-f="cost.cancelled_spend">0</span></td></tr>
+<tr><th scope="row">RTX <span data-l="">4090</span></th><td>Vast</td><td class="n"><span data-f="hw.4090.vast.D52.dph">0.36</span> to <span data-f="hw.4090.vast.D64.dph">0.38</span></td><td class="n"><span data-f="hw.4090.vast.mean.rate">30.29</span></td><td class="n"><span data-f="hw.4090.vast.mean.usd_per_2p40_in_task">0.085</span> (<span data-f="hw.4090.vast.mean.usd_per_2p40_in_task@lo">0.084</span> to <span data-f="hw.4090.vast.mean.usd_per_2p40_in_task@hi">0.087</span>)</td><td class="n"><span data-f="hw.4090.vast.mean.usd_per_2p40_all_rented_tail@lo">0.160</span> to <span data-f="hw.4090.vast.mean.usd_per_2p40_all_rented_tail@hi">0.253</span></td></tr>
+<tr><th scope="row">RTX <span data-l="">5080</span></th><td>Salad</td><td class="n"><span data-f="hw.5080.salad.D64.dph">0.15</span> <span class="tag as">assumed</span></td><td class="n"><span data-f="hw.5080.salad.mean.rate">29.46</span></td><td class="n"><span data-f="hw.5080.salad.mean.usd_per_2p40_in_task">0.062</span> (<span data-f="hw.5080.salad.mean.usd_per_2p40_in_task@lo">0.058</span> to <span data-f="hw.5080.salad.mean.usd_per_2p40_in_task@hi">0.066</span>) <span class="tag as">assumed</span></td><td class="n"><span data-f="hw.5080.salad.mean.usd_per_2p40_all_rented_tail@lo">0.165</span> to <span data-f="hw.5080.salad.mean.usd_per_2p40_all_rented_tail@hi">0.269</span></td></tr>
+<tr><th scope="row">RTX <span data-l="">5080</span></th><td>Vast</td><td class="n"><span data-f="hw.5080.vast.D64.dph">0.232</span> to <span data-f="hw.5080.vast.D52.dph">0.233</span></td><td class="n"><span data-f="hw.5080.vast.mean.rate">29.43</span></td><td class="n"><span data-f="hw.5080.vast.mean.usd_per_2p40_in_task">0.095</span> (<span data-f="hw.5080.vast.mean.usd_per_2p40_in_task@lo">0.093</span> to <span data-f="hw.5080.vast.mean.usd_per_2p40_in_task@hi">0.097</span>)</td><td class="n"><span data-f="hw.5080.vast.mean.usd_per_2p40_all_rented_tail@lo">0.175</span> to <span data-f="hw.5080.vast.mean.usd_per_2p40_all_rented_tail@hi">0.211</span></td></tr>
+<tr><th scope="row">RTX <span data-l="">5090</span></th><td>Salad</td><td class="n"><span data-f="hw.5090.salad.D64.dph">0.25</span> <span class="tag as">assumed</span></td><td class="n"><span data-f="hw.5090.salad.mean.rate">30.32</span></td><td class="n"><span data-f="hw.5090.salad.mean.usd_per_2p40_in_task">0.057</span> (<span data-f="hw.5090.salad.mean.usd_per_2p40_in_task@lo">0.055</span> to <span data-f="hw.5090.salad.mean.usd_per_2p40_in_task@hi">0.060</span>) <span class="tag as">assumed</span></td><td class="n"><span data-f="hw.5090.salad.mean.usd_per_2p40_all_rented_tail@lo">0.172</span> to <span data-f="hw.5090.salad.mean.usd_per_2p40_all_rented_tail@hi">0.344</span></td></tr>
+<tr><th scope="row">RTX <span data-l="">5090</span></th><td>Vast</td><td class="n"><span data-f="hw.5090.vast.D64.dph">0.458</span></td><td class="n"><span data-f="hw.5090.vast.mean.rate">30.40</span></td><td class="n"><span data-f="hw.5090.vast.mean.usd_per_2p40_in_task">0.098</span> (<span data-f="hw.5090.vast.mean.usd_per_2p40_in_task@lo">0.098</span> to <span data-f="hw.5090.vast.mean.usd_per_2p40_in_task@hi">0.099</span>)</td><td class="n"><span data-f="hw.5090.vast.mean.usd_per_2p40_all_rented_tail@lo">0.162</span> to <span data-f="hw.5090.vast.mean.usd_per_2p40_all_rented_tail@hi">0.298</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="prose">
+<p>Within Salad the three cards’ in-task costs differ by <span data-f="=max({hw.3090.salad.mean.usd_per_2p40_in_task},{hw.5080.salad.mean.usd_per_2p40_in_task},{hw.5090.salad.mean.usd_per_2p40_in_task})/min({hw.3090.salad.mean.usd_per_2p40_in_task},{hw.5080.salad.mean.usd_per_2p40_in_task},{hw.5090.salad.mean.usd_per_2p40_in_task}):dpct">17</span>%, close to the noise bound, so they should not be ranked. Within Vast the <span data-l="">4090</span> is ahead of the <span data-l="">5080</span>, <span data-l="">5090</span> and <span data-l="">3090</span>, and only the <span data-l="">3090</span>’s gap to the <span data-l="">4090</span> (<span data-f="={hw.3090.vast.mean.usd_per_2p40_in_task}/{hw.4090.vast.mean.usd_per_2p40_in_task}:dpct">24</span>%) clearly exceeds noise. The provider difference is large and real in this data: Vast is <span data-f="=min({hw.3090.vast.mean.usd_per_2p40_in_task}/{hw.3090.salad.mean.usd_per_2p40_in_task},{hw.5080.vast.mean.usd_per_2p40_in_task}/{hw.5080.salad.mean.usd_per_2p40_in_task},{hw.5090.vast.mean.usd_per_2p40_in_task}/{hw.5090.salad.mean.usd_per_2p40_in_task})">1.5</span> to <span data-f="=max({hw.3090.vast.mean.usd_per_2p40_in_task}/{hw.3090.salad.mean.usd_per_2p40_in_task},{hw.5080.vast.mean.usd_per_2p40_in_task}/{hw.5080.salad.mean.usd_per_2p40_in_task},{hw.5090.vast.mean.usd_per_2p40_in_task}/{hw.5090.salad.mean.usd_per_2p40_in_task})">2.0</span> times Salad in-task for every card both carry. Salad’s side rests on its assumed batch list price, so the factor inherits that assumption.</p>
+<p>The with-tail column is not usable for ranking. It assumes a <span data-f="assume.salad_tail_s">1,860</span>&nbsp;s Salad tail and a <span data-f="assume.vast_tail_s">600</span>&nbsp;s Vast tail on these short runs, so the tail is most of the bill and the two replicate runs differ by up to <span data-f="noise.tail_max_pair_ratio">2.0</span> times (per-run sd <span data-f="noise.tail_ln_sd_per_run:pct">31</span>% in ln units, assumed). Block <span data-l="">5</span> is the better test of the same question because it is long, concurrent and large: both providers ran at once on the same card.</p>
+</div>
+
+<div class="table-wrap">
+<table id="b5t">
+<caption>Block <span data-l="">5</span>: RTX <span data-l="">5080</span> on both providers in the same hour</caption>
+<thead><tr><th scope="col"></th><th scope="col">Salad</th><th scope="col">Vast</th></tr></thead>
+<tbody>
+<tr><th scope="row">Rented / searching</th><td class="n"><span data-f="b5.salad.machines_rented">84</span> / <span data-f="b5.salad.machines_searching">51</span> (<span data-f="b5.salad.launch_yield:pct">61</span>% yield)</td><td class="n"><span data-f="b5.vast.machines_rented">91</span> / <span data-f="b5.vast.machines_searching">84</span> (<span data-f="b5.vast.launch_yield:pct">92</span>% yield, <span data-f="b5.vast.machines_bid">18</span> as bids)</td></tr>
+<tr><th scope="row">Rate, 2<sup>x</sup> tries/s</th><td class="n"><span data-f="b5.salad.rate">29.44</span> (<span data-f="b5.salad.rate@lo">29.38</span> to <span data-f="b5.salad.rate@hi">29.47</span>)</td><td class="n"><span data-f="b5.vast.rate">29.34</span> (<span data-f="b5.vast.rate@lo">29.32</span> to <span data-f="b5.vast.rate@hi">29.36</span>)</td></tr>
+<tr><th scope="row">In-task, $ per 2<sup><span data-l="">40</span></sup> tries</th><td class="n"><span data-f="b5.salad.usd_per_2p40_in_task">0.063</span> (<span data-f="b5.salad.usd_per_2p40_in_task@lo">0.061</span> to <span data-f="b5.salad.usd_per_2p40_in_task@hi">0.066</span>) <span class="tag as">assumed</span></td><td class="n"><span data-f="b5.vast.usd_per_2p40_in_task">0.119</span> (<span data-f="b5.vast.usd_per_2p40_in_task@lo">0.112</span> to <span data-f="b5.vast.usd_per_2p40_in_task@hi">0.126</span>)</td></tr>
+<tr><th scope="row">All rented, no tail</th><td class="n"><span data-f="b5.salad.usd_per_2p40_all_rented">0.095</span> (<span data-f="b5.salad.usd_per_2p40_all_rented@lo">0.088</span> to <span data-f="b5.salad.usd_per_2p40_all_rented@hi">0.106</span>) <span class="tag as">assumed</span></td><td class="n"><span data-f="b5.vast.usd_per_2p40_all_rented">0.151</span> (<span data-f="b5.vast.usd_per_2p40_all_rented@lo">0.142</span> to <span data-f="b5.vast.usd_per_2p40_all_rented@hi">0.164</span>)</td></tr>
+<tr><th scope="row">All rented + tail <span class="tag as">assumed</span></th><td class="n"><span data-f="b5.salad.usd_per_2p40_all_rented_tail_k1">0.132</span> (<span data-f="b5.salad.usd_per_2p40_all_rented_tail_k1@lo">0.119</span> to <span data-f="b5.salad.usd_per_2p40_all_rented_tail_k1@hi">0.152</span>)</td><td class="n"><span data-f="b5.vast.usd_per_2p40_all_rented_tail_k1">0.172</span> (<span data-f="b5.vast.usd_per_2p40_all_rented_tail_k1@lo">0.161</span> to <span data-f="b5.vast.usd_per_2p40_all_rented_tail_k1@hi">0.186</span>)</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="prose">
+<p>Vast costs <span data-f="b5.vast_over_salad.intask">1.89</span> times Salad in-task (<span data-f="b5.vast_over_salad.intask@lo">1.76</span> to <span data-f="b5.vast_over_salad.intask@hi">2.02</span>) and <span data-f="b5.vast_over_salad.tail">1.30</span> times (<span data-f="b5.vast_over_salad.tail@lo">1.13</span> to <span data-f="b5.vast_over_salad.tail@hi">1.49</span>) once dead launches and tails are paid. <span class="tag as">assumed</span> Salad’s advantage shrinks because <span data-f="b5.salad.launch_yield:npct">39</span>% of the Salad machines rented never searched, against <span data-f="b5.vast.launch_yield:npct">8</span>% on Vast. For the whole fleet of <span data-f="b5.all.machines_searching">135</span> searching cards the cost is <span data-f="b5.all.usd_per_2p40_in_task">0.100</span> in-task (<span data-f="b5.all.usd_per_2p40_in_task@lo">0.077</span> to <span data-f="b5.all.usd_per_2p40_in_task@hi">0.108</span>) and <span data-f="b5.all.usd_per_2p40_all_rented_tail_k1">0.153</span> with one tail (<span data-f="b5.all.usd_per_2p40_all_rented_tail_k1@lo">0.143</span> to <span data-f="b5.all.usd_per_2p40_all_rented_tail_k1@hi">0.165</span>), in dollars per 2<sup><span data-l="">40</span></sup> tries. <span class="tag as">assumed</span> The speed of the same card on the two providers is the same to within <span data-f="b5.vast_over_salad.rate:npct">7</span>%.</p>
+</div>
+</div>
+</section>
+
+<section>
+<div class="wrap sec">
+<h2>The <span data-l="">5080</span> holds its speed up to K&nbsp;=&nbsp;2<sup><span data-f="b5.log2_K">26</span></sup>; the <span data-l="">3090</span> does not</h2>
+<div class="prose">
+<p>The rate depends on K&nbsp;=&nbsp;N&nbsp;×&nbsp;M only weakly, and not at all on how K is split, within what was measured. On Salad the <span data-l="">5080</span> in block <span data-l="">3</span> ran at 2<sup><span data-f="k.5080.K18.N1024.rate">29.45</span></sup>, 2<sup><span data-f="k.5080.K20.N1024.rate">29.59</span></sup>, 2<sup><span data-f="k.5080.K22.N1024.rate">29.37</span></sup>, 2<sup><span data-f="k.5080.K24.N1024.rate">29.47</span></sup> and 2<sup><span data-f="k.5080.K26.N1024.rate">29.34</span></sup> tries/s for K&nbsp;=&nbsp;2<sup><span data-l="">18</span></sup>, 2<sup><span data-l="">20</span></sup>, 2<sup><span data-l="">22</span></sup>, 2<sup><span data-l="">24</span></sup> and 2<sup><span data-l="">26</span></sup>, a ratio of <span data-f="k.5080.ratio_2p26_over_2p22.block3">0.98</span> between 2<sup><span data-l="">26</span></sup> and 2<sup><span data-l="">22</span></sup>. This is the figure behind the pre-registered rule (threshold <span data-f="k.rule.threshold">0.8</span>×), which chose 2<sup><span data-l="">26</span></sup> for block <span data-l="">5</span>.</p>
+<p>Each of those points is one run of three machines, so the larger runs are the better evidence. <span data-f="k.5080.salad.K26.fleet51.rate@n">51</span> Salad machines at 2<sup><span data-l="">26</span></sup> against <span data-f="k.5080.salad.K22.fleet44.rate@n">44</span> at 2<sup><span data-l="">22</span></sup> give <span data-f="k.5080.salad.ratio_2p26_over_2p22.largen">1.04</span> (<span data-f="k.5080.salad.ratio_2p26_over_2p22.largen@lo">0.96</span> to <span data-f="k.5080.salad.ratio_2p26_over_2p22.largen@hi">1.08</span>). On Vast, <span data-f="k.5080.vast.K26.fleet84.rate@n">84</span> machines at 2<sup><span data-l="">26</span></sup> against <span data-f="k.5080.vast.K22.fleet20.rate@n">20</span> at 2<sup><span data-l="">22</span></sup> give <span data-f="k.5080.vast.ratio_2p26_over_2p22.largen">0.94</span> (<span data-f="k.5080.vast.ratio_2p26_over_2p22.largen@lo">0.86</span> to <span data-f="k.5080.vast.ratio_2p26_over_2p22.largen@hi">0.97</span>), but those are different hosts at a different hour. Over all <span data-l="">5080</span> machines, 2<sup><span data-l="">26</span></sup> is <span data-f="k.5080.machines.ratio_2p26_over_2p22:npct">4</span>% slower than 2<sup><span data-l="">22</span></sup> (<span data-f="k.5080.machines.ratio_2p26_over_2p22">0.960</span>, <span data-f="k.5080.machines.ratio_2p26_over_2p22@lo">0.942</span> to <span data-f="k.5080.machines.ratio_2p26_over_2p22@hi">0.977</span>, n&nbsp;=&nbsp;<span data-f="k.5080.machines.ratio_2p26_over_2p22@n">343</span>, derived; runs are not independent). So at 2<sup><span data-l="">26</span></sup> the <span data-l="">5080</span> loses a few percent at most.</p>
+<p>The <span data-l="">3090</span> does lose. Its three-machine runs read 2<sup><span data-f="k.3090.K22.N1024.rate">29.06</span></sup> at 2<sup><span data-l="">22</span></sup>, 2<sup><span data-f="k.3090.K24.N1024.rate">28.96</span></sup> at 2<sup><span data-l="">24</span></sup> and 2<sup><span data-f="k.3090.K26.N1024.rate">28.76</span></sup> at 2<sup><span data-l="">26</span></sup>, a ratio of <span data-f="k.3090.ratio_2p26_over_2p22">0.81</span> (about <span data-f="k.3090.drop_2p26_vs_2p22:pct">19</span>% down; crude interval <span data-f="k.3090.ratio_2p26_over_2p22@lo">0.75</span> to <span data-f="k.3090.ratio_2p26_over_2p22@hi">1.07</span> from three machines each). Against all <span data-f="k.3090.salad_vs_vast_split.ratio_machines_le2p24">24</span> earlier <span data-l="">3090</span> machines (K up to 2<sup><span data-l="">24</span></sup>) the 2<sup><span data-l="">26</span></sup> machines are <span data-f="k.3090.machines.ratio_2p26_over_le2p24:npct">11</span>% slower (<span data-f="k.3090.machines.ratio_2p26_over_le2p24">0.893</span>, <span data-f="k.3090.machines.ratio_2p26_over_le2p24@lo">0.818</span> to <span data-f="k.3090.machines.ratio_2p26_over_le2p24@hi">0.976</span>). That is a real drop of <span data-f="k.3090.machines.ratio_2p26_over_le2p24:npct">10</span> to <span data-f="k.3090.drop_2p26_vs_2p22:pct">20</span>% on the <span data-l="">3090</span>, with the cause (table size against memory or cache) untested. The <span data-l="">5090</span> was only taken to 2<sup><span data-l="">24</span></sup> and is flat (<span data-f="k.5090.ratio_2p24_over_2p22">1.08</span> against 2<sup><span data-l="">22</span></sup>, one run each).</p>
+<p>At fixed K&nbsp;=&nbsp;2<sup><span data-l="">22</span></sup> on the <span data-l="">5080</span>, three splits gave 2<sup><span data-f="split.N16384_M256.rate">29.56</span></sup> (N&nbsp;=&nbsp;2<sup><span data-l="">14</span></sup>, M&nbsp;=&nbsp;2<sup><span data-l="">8</span></sup>), 2<sup><span data-f="split.N1024_M4096.rate">29.37</span></sup> (2<sup><span data-l="">10</span></sup>, 2<sup><span data-l="">12</span></sup>) and 2<sup><span data-f="split.N64_M65536.rate">29.40</span></sup> (2<sup><span data-l="">6</span></sup>, 2<sup><span data-l="">16</span></sup>). The two larger-M splits agree to <span data-f="split.N64_M65536.over_ref:dpct">2</span>%. M&nbsp;=&nbsp;2<sup><span data-l="">8</span></sup> is <span data-f="split.N16384_M256.over_ref:dpct">14</span>% faster, which is <span data-f="split.range_in_run_sds">2.1</span>&nbsp;sd of a three-machine median: suggestive, not established. In terms of your question, raising M or N did not slow the <span data-l="">5080</span> down.</p>
+<p>What N and M change is the yield per dollar. Expected matches per dollar equal K/2<sup>D</sup> times tries per dollar, so at fixed D they scale with K&nbsp;×&nbsp;rate. The log-log slope of matches per dollar against K over 2<sup><span data-l="">18</span></sup> to 2<sup><span data-l="">26</span></sup> is <span data-f="mpd_slope.5080">0.98</span> (<span data-f="mpd_slope.5080@lo">0.93</span> to <span data-f="mpd_slope.5080@hi">1.03</span>, n&nbsp;=&nbsp;<span data-f="mpd_slope.5080@n">5</span>) for the <span data-l="">5080</span> and <span data-f="mpd_slope.3090">0.97</span> (<span data-f="mpd_slope.3090@lo">0.92</span> to <span data-f="mpd_slope.3090@hi">1.02</span>) for the <span data-l="">3090</span>, both consistent with <span data-l="">1</span>. <span class="tag as">assumed</span> For the goal of solving all N groups at fixed N, cost scales as <span data-l="">1</span>/M, so larger M is cheaper until the rate drops, and 2<sup><span data-l="">26</span></sup> is the largest K measured.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap sec">
+<h2>Throughput scales with machines; the laptop loop is the limit</h2>
+<div class="prose">
+<p>Aggregate rate grows almost in proportion to fleet size. It was 2<sup><span data-f="scale.n1.log2_aggregate">29.45</span></sup> tries/s at <span data-f="scale.n1.machines_alive">1</span> machine, 2<sup><span data-f="scale.n4.log2_aggregate">31.57</span></sup> at <span data-f="scale.n4.machines_alive">4</span>, 2<sup><span data-f="scale.n16.log2_aggregate">33.41</span></sup> at <span data-f="scale.n16.machines_alive">16</span>, 2<sup><span data-f="scale.n62.log2_aggregate">35.36</span></sup> at <span data-f="scale.n62.machines_alive">62</span>, 2<sup><span data-f="scale.n94.log2_aggregate">35.97</span></sup> at <span data-f="scale.n94.machines_alive">94</span> and 2<sup><span data-f="scale.n115.log2_aggregate">36.16</span></sup> at <span data-f="scale.n115.machines_alive">115</span> (block <span data-l="">5</span>’s median alive, mixed providers). Per machine the largest fleet ran at 2<sup><span data-f="scale.n115.log2_per_machine">29.32</span></sup>, <span data-f="scale.per_machine_loss_1_to_115:pct">9</span>% below the single machine. That reference is one machine, whose own spread is about <span data-f="machine_rate.sd_pooled:exp2pct">9</span>%, so the reported efficiencies (<span data-f="scale.n1.efficiency">0.997</span>, <span data-f="scale.n4.efficiency">1.085</span>, <span data-f="scale.n16.efficiency">0.967</span>, <span data-f="scale.n62.efficiency">0.976</span>, <span data-f="scale.n94.efficiency">0.980</span>, <span data-f="scale.n115.efficiency">0.950</span>) are about <span data-l="">1</span>&nbsp;±&nbsp;<span data-f="machine_rate.sd_pooled:exp2m1">0.1</span>. The last three are estimated, because no one-machine reference of the same setup exists.</p>
+</div>
+<div class="split">
+<figure>
+<p class="fig-title" id="scale-title">Aggregate tries per second against machines searching</p>
+<p class="fig-sub">Both axes on log2 scales. Each point is a fleet’s median over its steady minutes.</p>
+<svg class="chart" id="scale" role="img" aria-labelledby="scale-title scale-desc"></svg>
+</figure>
+<div class="side" id="scale-desc">
+<p>Fitted slope <span data-f="scale.loglog_slope">0.979</span> (<span data-l="">95</span>% <span data-f="scale.loglog_slope@lo">0.948</span> to <span data-f="scale.loglog_slope@hi">1.010</span>, n&nbsp;=&nbsp;<span data-f="scale.loglog_slope@n">6</span> fleets). A slope of <span data-l="">1</span> is linear: twice the machines, twice the tries per second. The dashed line is that reference, drawn through the single machine.</p>
+</div>
+</div>
+<div class="prose">
+<p>The block-<span data-l="">4</span> fleets rented <span data-f="b4.6dfe66.machines">1</span>, <span data-f="b4.ac29f4.machines">5</span>, <span data-f="b4.a71c6a.machines">17</span>, <span data-f="b4.c0e1d6.machines">66</span> and <span data-f="b4.61816f.machines">113</span> machines (nominal <span data-l="">1</span>, <span data-l="">4</span>, <span data-l="">16</span>, <span data-l="">64</span> and max). The max rung asked for <span data-f="b4.max.machines_requested">165</span>, rented <span data-f="b4.max.machines_rented">113</span> and had <span data-f="b4.61816f.machines_searching">101</span> searching, with <span data-f="scale.n94.machines_alive">94</span> alive in the steady minutes, so the “<span data-f="scale.n94.machines_alive">94</span> of <span data-f="b4.max.machines_requested">165</span>” in the ledger notes counts alive machines, not rentals. Block <span data-l="">5</span> rented <span data-f="b5.all.machines_rented">175</span> machines in total (<span data-f="b5.machines_requested">165</span> requested) and reached <span data-f="b5.all.machines_searching">135</span> searching.</p>
+<p>Live latency is flat in one direction only. The time for a published version to reach a worker stays at <span data-f="scale.down_s_p50.min">1.9</span> to <span data-f="scale.down_s_p50.max">2.7</span>&nbsp;s (median). The time for the referee to receive a line grows from <span data-f="scale.n4.up_s_p50">1.9</span>&nbsp;s with <span data-l="">4</span> machines to <span data-f="scale.n115.up_s_p50">5.0</span>&nbsp;s with <span data-l="">115</span>, and the lab’s median live pass grows from <span data-f="scale.pass_s_p50.min">0.2</span>&nbsp;s to <span data-f="scale.pass_s_p50.max">1.9</span>&nbsp;s. None of this limited the run: <span data-f="b5.stat_lines">20,106</span> lines were judged with <span data-f="b5.invalid_stat_lines">0</span> invalid, and the live check counted <span data-f="b5.live_checked">1,534</span> of <span data-f="b5.matches_observed">1,537</span> matches with <span data-f="b5.live_bad">0</span> bad.</p>
+<p>The real limit is the laptop loop. Its median scheduled tick grows by <span data-f="scale.tick_p50_slope">0.57</span>&nbsp;s per machine (<span data-f="scale.tick_p50_slope@lo">0.52</span> to <span data-f="scale.tick_p50_slope@hi">0.61</span>, R²&nbsp;=&nbsp;<span data-f="scale.tick_p50_r2">0.997</span>): <span data-f="scale.n1.tick_s_p50_scheduled">6.4</span>&nbsp;s at <span data-l="">1</span> machine, <span data-f="scale.n62.tick_s_p50_scheduled">43</span>&nbsp;s at <span data-l="">62</span>, <span data-f="scale.n94.tick_s_p50_scheduled">58</span>&nbsp;s at <span data-l="">94</span> and <span data-f="scale.n115.tick_s_p50_scheduled">73</span>&nbsp;s at <span data-l="">115</span> (<span data-l="">95</span>th percentile <span data-f="scale.n115.tick_s_p95_scheduled">98</span>&nbsp;s at <span data-l="">115</span> and <span data-f="scale.n94.tick_s_p95_scheduled">142</span>&nbsp;s at <span data-l="">94</span>). A straight line gives <span data-f="scale.tick_p50_at135">84</span>&nbsp;s at <span data-l="">135</span> and <span data-f="scale.tick_p50_at300">177</span>&nbsp;s at <span data-l="">300</span>, untested. <span class="tag pr">projection</span> It has not hurt the throughput so far, but a fleet well past 150 would need the loop made cheaper or sharded before it is trusted.</p>
+</div>
+</div>
+</section>
+
+<section>
+<div class="wrap sec">
+<h2>Projection: M&nbsp;=&nbsp;2<sup><span data-f="b5.M:log2">16</span></sup> fits under the cap, M&nbsp;=&nbsp;2<sup><span data-l="">12</span></sup> does not</h2>
+<div class="prose">
+<p>The law prices stopping early directly. Solving a fraction f of the groups costs −ln(<span data-l="">1</span>−f)/λ tries, with λ&nbsp;=&nbsp;M/2<sup>D</sup>. Solving every group costs (2<sup>D</sup>/M)·H<sub>N</sub> tries, so <span data-l="">90</span>% solved costs <span data-f="proj.M2p16.cost_frac_90pct_vs_all:pct">31</span>% of that and <span data-l="">99</span>% solved costs <span data-f="proj.M2p16.cost_frac_99pct_vs_all:pct">61</span>%. <span class="tag pr">projection</span></p>
+<p>The all-solved formula holds because equal-size groups make each group’s first match an independent geometric waiting time, so the slowest of N groups takes that many tries on average (H<sub><span data-l="">1024</span></sub>&nbsp;=&nbsp;<span data-f="proj.H_N">7.509</span>; the numerical integral agrees). The spread is wide: the standard deviation is <span data-f="proj.sd_over_mean:pct">17</span>% of the mean. If group sizes vary, the integral over the individual M<sub>g</sub> replaces the formula; sizes evenly spread over <span data-f="#proj.unequal_sizes_over_equal">3,072</span> to <span data-f="#proj.unequal_sizes_over_equal">5,120</span> cost <span data-f="proj.unequal_sizes_over_equal:dpct">8</span>% more than the mean size would, a correction that block <span data-l="">5</span>’s equal groups do not need.</p>
+<p>The conversion to time and money uses block <span data-l="">5</span>’s measured per-card rate (2<sup><span data-f="proj.rate_per_card">29.36</span></sup> tries/s, n&nbsp;=&nbsp;<span data-f="proj.rate_per_card@n">135</span>) and its dollars per 2<sup><span data-l="">40</span></sup> tries. The in-task price is the cost of the tries performed. The rented-plus-tail price also pays for dead launches, boot and one assumed tail per machine, at machine lives of roughly <span data-f="b5.all.life_min_median">90</span> minutes. A campaign with longer machine lives would pay less of those, so the true cost lies between the two.</p>
+</div>
+
+<div class="table-wrap">
+<table id="proj">
+<caption>D=<span data-l="">64</span>, N&nbsp;=&nbsp;2<sup><span data-f="b5.N:log2">10</span></sup>, on <span data-f="b5.all.machines_searching">135</span> RTX <span data-l="">5080</span> cards <span class="tag pr">projection</span></caption>
+<thead><tr><th scope="col"></th><th scope="col">M&nbsp;=&nbsp;2<sup><span data-l="">12</span></sup> (K&nbsp;=&nbsp;2<sup><span data-l="">22</span></sup>)</th><th scope="col" class="pick">M&nbsp;=&nbsp;2<sup><span data-f="b5.M:log2">16</span></sup> (K&nbsp;=&nbsp;2<sup><span data-f="b5.log2_K">26</span></sup>)</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tries to solve all, 2<sup>x</sup> (<span data-l="">95</span>% spread of the random completion)</th><td class="n"><span data-f="proj.M2p12.tries_all_solved">54.91</span> (<span data-f="proj.M2p12.tries_all_solved@lo">54.49</span> to <span data-f="proj.M2p12.tries_all_solved@hi">55.41</span>)</td><td class="n pick"><span data-f="proj.M2p16.tries_all_solved">50.91</span> (<span data-f="proj.M2p16.tries_all_solved@lo">50.49</span> to <span data-f="proj.M2p16.tries_all_solved@hi">51.41</span>)</td></tr>
+<tr><th scope="row">Tries for <span data-l="">90</span>% / <span data-l="">99</span>% solved, 2<sup>x</sup></th><td class="n"><span data-f="proj.M2p12.tries_90pct_solved">53.20</span> / <span data-f="proj.M2p12.tries_99pct_solved">54.20</span></td><td class="n pick"><span data-f="proj.M2p16.tries_90pct_solved">49.20</span> / <span data-f="proj.M2p16.tries_99pct_solved">50.20</span></td></tr>
+<tr><th scope="row">Card-hours, RTX <span data-l="">5080</span></th><td class="n"><span data-f="proj.M2p12.card_hours">13,640</span> (<span data-f="proj.M2p12.card_hours@lo">10,230</span> to <span data-f="proj.M2p12.card_hours@hi">19,270</span>)</td><td class="n pick"><span data-f="proj.M2p16.card_hours">853</span> (<span data-f="proj.M2p16.card_hours@lo">639</span> to <span data-f="proj.M2p16.card_hours@hi">1,205</span>)</td></tr>
+<tr><th scope="row">Wall time on the cards</th><td class="n"><span data-f="proj.M2p12.wall_hours_135">101</span>&nbsp;h (<span data-f="proj.M2p12.wall_hours_135@lo">76</span> to <span data-f="proj.M2p12.wall_hours_135@hi">143</span>), <span data-f="proj.M2p12.wall_days_135">4.2</span> days</td><td class="n pick"><span data-f="proj.M2p16.wall_hours_135">6.3</span>&nbsp;h (<span data-f="proj.M2p16.wall_hours_135@lo">4.7</span> to <span data-f="proj.M2p16.wall_hours_135@hi">8.9</span>)</td></tr>
+<tr><th scope="row">Cost in-task <span class="tag as">assumed</span></th><td class="n">$<span data-f="proj.M2p12.usd_in_task">3,069</span> (<span data-f="proj.M2p12.usd_in_task@lo">2,300</span> to <span data-f="proj.M2p12.usd_in_task@hi">4,335</span>)</td><td class="n pick">$<span data-f="proj.M2p16.usd_in_task">192</span> (<span data-f="proj.M2p16.usd_in_task@lo">144</span> to <span data-f="proj.M2p16.usd_in_task@hi">271</span>)</td></tr>
+<tr><th scope="row">Cost all rented + tail <span class="tag as">assumed</span></th><td class="n">$<span data-f="proj.M2p12.usd_rented_tail">4,718</span> (<span data-f="proj.M2p12.usd_rented_tail@lo">3,536</span> to <span data-f="proj.M2p12.usd_rented_tail@hi">6,665</span>)</td><td class="n pick">$<span data-f="proj.M2p16.usd_rented_tail">295</span> (<span data-f="proj.M2p16.usd_rented_tail@lo">221</span> to <span data-f="proj.M2p16.usd_rented_tail@hi">417</span>)</td></tr>
+<tr><th scope="row">Salad only, in-task / with tail <span class="tag as">assumed</span></th><td class="n">$<span data-f="proj.M2p12.usd_in_task_salad">1,937</span> / $<span data-f="proj.M2p12.usd_rented_tail_salad">4,070</span></td><td class="n pick">$<span data-f="proj.M2p16.usd_in_task_salad">121</span> / $<span data-f="proj.M2p16.usd_rented_tail_salad">254</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="prose">
+<p>The intervals are the spread of the random completion time, with the price held at its point value. The price’s own <span data-l="">95</span>% interval, at the expected tries, adds −<span data-f="proj.M2p16.usd_in_task_price_ci_rel_lo:abspct">22</span>% to +<span data-f="proj.M2p16.usd_in_task_price_ci_rel_hi:pct">8</span>% to the in-task number ($<span data-f="proj.M2p16.usd_in_task_price_ci@lo">149</span> to $<span data-f="proj.M2p16.usd_in_task_price_ci@hi">208</span> for M&nbsp;=&nbsp;2<sup><span data-f="b5.M:log2">16</span></sup>). Block <span data-l="">5</span> itself stopped <span data-f="proj.block5_log2_tries_over_M16_all_solved:abs">2.35</span> log2 units (<span data-f="proj.block5_log2_tries_over_M16_all_solved:exp2abs">5.1</span>×) short of the all-solved expectation for that M. So M&nbsp;=&nbsp;2<sup><span data-f="b5.M:log2">16</span></sup> fits under the cap with room for the unlucky tail of the spread, and M&nbsp;=&nbsp;2<sup><span data-l="">12</span></sup> does not.</p>
+<p>The projection assumes equal group sizes; <span data-f="b5.all.machines_searching">135</span> cards searching continuously; linear scaling, which holds to <span data-f="scale.n115.machines_alive">115</span> machines here; block <span data-l="">5</span>’s rates and prices for both values of M, since the rate is flat to K&nbsp;=&nbsp;2<sup><span data-f="b5.log2_K">26</span></sup> on <span data-l="">5080</span>s while the <span data-l="">3090</span> would lose <span data-f="k.3090.machines.ratio_2p26_over_le2p24:npct">10</span> to <span data-f="k.3090.drop_2p26_vs_2p22:pct">20</span>%; and Salad’s list price and the tails as assumed.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap sec">
+<h2>What it cost: a fifth of the cap, most of it in block <span data-l="">5</span></h2>
+<div class="bars">
+<h3>Spent against the $<span data-f="cost.cap">500</span> cap <span class="tag as">assumed</span></h3>
+<div class="bar-row"><span class="bar-name">All blocks</span><span class="bar-track"><span class="bar" style="width:20.12%"></span></span><span class="bar-val">$<span data-f="cost.total_ledger">100.58</span></span></div>
+<h3>By block, in the order they ran; each bar is a share of the total</h3>
+<div class="bar-row"><span class="bar-name">Smoke run</span><span class="bar-track"><span class="bar" style="width:0.40%"></span></span><span class="bar-val">$<span data-f="cost.smoke.ledger_delta">0.41</span></span></div>
+<div class="bar-row"><span class="bar-name">Block <span data-l="">3</span></span><span class="bar-track"><span class="bar" style="width:5.33%"></span></span><span class="bar-val">$<span data-f="cost.block3.ledger_delta">5.36</span></span></div>
+<div class="bar-row"><span class="bar-name">Block <span data-l="">2</span></span><span class="bar-track"><span class="bar" style="width:5.48%"></span></span><span class="bar-val">$<span data-f="cost.block2.ledger_delta">5.51</span></span></div>
+<div class="bar-row"><span class="bar-name">Block <span data-l="">4</span></span><span class="bar-track"><span class="bar" style="width:31.39%"></span></span><span class="bar-val">$<span data-f="cost.block4.ledger_delta">31.57</span></span></div>
+<div class="bar-row"><span class="bar-name">Block <span data-l="">5</span></span><span class="bar-track"><span class="bar" style="width:57.40%"></span></span><span class="bar-val">$<span data-f="cost.block5.ledger_delta">57.73</span></span></div>
+</div>
+<div class="prose" style="margin-top:32px">
+<p>The total is <span data-f="cost.share_of_cap:pct">20</span>% of the cap. It is the ledger’s: billed prices plus the lab’s own tails, with Salad’s price taken as billed. Manifests sum to the same number, with the smoke run counted once. Block <span data-l="">5</span> alone is <span data-f="cost.block5.share_of_total:pct">57</span>% of the spend. Of its share, Salad cost $<span data-f="cost.block5.salad">23.14</span> and Vast $<span data-f="cost.block5.vast">34.59</span>, and $<span data-f="cost.block5.rented_no_tail">47.14</span> was rented time while $<span data-f="cost.block5.tail">10.59</span> was assumed tails. The two cancelled Salad <span data-l="">4090</span> runs cost $<span data-f="cost.cancelled_spend">0</span>. Block <span data-l="">5</span> had a $<span data-f="cost.block5_budget">360</span> budget and used <span data-f="cost.block5.share_of_budget:pct">16</span>% of it.</p>
+</div>
+</div>
+</section>
+
+<section>
+<div class="wrap sec">
+<h2>Caveats: Salad’s dollars are assumed, and most comparisons are single runs</h2>
+<div class="prose">
+<p>Everything with a Salad dollar in it rests on the assumption that the batch list price is what Salad bills and that billing stops <span data-f="assume.salad_tail_s">1,860</span>&nbsp;s after deletion. Neither was measured, and Salad has no spend API. The Vast tail of <span data-f="assume.vast_tail_s">600</span>&nbsp;s is the lab’s rule. The provider difference in dollars is therefore the soundest hardware finding only on the in-task basis, and even there the Salad side is assumed.</p>
+<p>Each block-<span data-l="">2</span> setup is one run of three machines, and block <span data-l="">3</span>’s K points are single runs, so ranges and noise come from replicates and no single comparison is treated as an effect. The replicate scheme assumes D does not change speed, which these data cannot check. Machines within a run share hosts and hours, so the machine-level intervals are optimistic. Block <span data-l="">5</span>’s two providers shared the same hour, which is what makes its comparison fair; blocks <span data-l="">2</span> and <span data-l="">3</span> ran at different times of the <span data-f="cost.window_hours">4.9</span>&nbsp;h window, and the supply of Salad and Vast moved during it (no Salad <span data-l="">4090</span>s at all, and a <span data-f="b5.salad.launch_yield:pct">61</span>% Salad yield in block <span data-l="">5</span>).</p>
+<p>The stopping rule, stop at <span data-f="b5.matches_observed">1,537</span> matches, fixes the count and lets the tries vary. The ratio is then biased by about <span data-l="">1</span>/n (<span data-f="b5.stopping_bias:pct">0.07</span>%) and the Poisson interval is approximately right, both negligible against the ±<span data-f="b5.match_ratio_half_width:pct">5</span>% interval.</p>
+<p>Listed matches were checked live, two per stat line by the referee, and at task verification: <span data-f="b5.tasks_verified">311</span> of <span data-f="b5.tasks_total">5,569</span> tasks were verified when the run stopped, and <span data-f="b5.live_checked">1,534</span> matches were live-checked with <span data-f="b5.live_bad">0</span> bad. Why the live count is three short of the <span data-f="b5.matches_observed">1,537</span> listed is not in the files. The matches were not exhaustively re-checked offline. Two tasks in block <span data-l="">5</span> restarted a pass within an attempt, and their line sums were reconciled to the last pass. Two lines in other runs were flagged as Poisson outliers after adjustment (p&nbsp;=&nbsp;<span data-f="all.line_outlier1.p_adjusted">0.03</span> and <span data-f="all.line_outlier2.p_adjusted">0.04</span>, among <span data-f="all.line_outlier1.lines">121</span> and <span data-f="all.line_outlier2.lines">129</span> lines). The solved-group excess above is the one place where the D=<span data-l="">64</span> data lean away from the law, and only by <span data-f="b5.solved_z">1.5</span>&nbsp;sd at the end.</p>
+</div>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap">
+<p>The numbers on this page come from facts.json, produced by derive_facts.py from the saved analysis outputs, where each carries its kind (measured, derived, estimated, assumed or projection), its n and its interval, and its source names the file and filter. A few comparisons in the prose, such as the ratios between cards, are computed from those facts. Where two sources gave different numbers for the same thing, both are given: the max rung’s <span data-f="scale.n94.machines_alive">94</span> and <span data-f="b4.max.machines_rented">113</span> machines (alive median against rented), and the <span data-l="">3090</span>’s drop of <span data-f="k.3090.drop_2p26_vs_2p22:pct">19</span>% from the run pair against <span data-f="k.3090.machines.ratio_2p26_over_le2p24:npct">11</span>% from the machine pool. The first block-<span data-l="">2</span> run and the smoke run are the same run (<span data-f="#cost.smoke.manifest_sum">20261222-194103-4879c1</span>), counted once in the cost.</p>
+</div>
+</footer>
+
+<script>
+{
+const DATA = {"sg":{"t":[4.26,4.45,4.88,5.4,5.9,6.4,6.91,7.06,7.56,7.9,8.06,8.56,8.91,9.06,9.53,9.92,10.07,10.56,10.91,11.06,11.56,11.91,12.03,12.53,12.91,13.23,13.56,13.88,14.06,14.56,14.88,15.06,15.53,15.88,16.06,16.56,16.88,17.07,17.53,17.91,18.08,18.53,18.91,19.23,19.56,19.91,20.23,20.53,20.91,21.23,21.56,21.91,22.03,22.53,22.91,23.03,23.53,23.91,24.06,24.56,24.88,25.06,25.56,25.91,26.06,26.56,26.88,27.14,27.56,27.91,28.06,28.53,28.88,29.13,29.56,29.91,30.23,30.53,30.88,31.16,31.56,31.88,32.23,32.53,32.88,33.2,33.55,33.9,34.23,34.56,34.88,35.08,35.55,35.9,36.13,36.48,36.73,37.21,37.53,37.85,38.18,38.41,38.88,39.18,39.41,39.9,40.15,40.57,40.9,41.11,41.48,41.9,42.05,42.55,42.9,43.05,43.55,43.9,44.12,44.51,44.9,45.08,45.55,45.9,46.05,46.55,46.9,47.05,47.55,47.85,48.1,48.51,48.85,49.15,49.55,49.85,50.05,50.55,50.85,51.05,51.41,51.85,52.05,52.49,52.85,53.08,53.51,53.85,54.15,54.55,54.85,55.14,55.55,55.85,56.14,56.48,56.85,57.06,57.54,57.85,58.16,58.55,58.88,59.2,59.5,59.88,60.07,60.47,60.85,61.17,61.48,61.85,62.1,62.53,62.85,63.06,63.47,63.85,64.17,64.44,64.88,65.06,65.53,65.85,66.17,66.54,66.85,67.04,67.54,67.85,68.16,68.51,68.85,69.07,69.48,69.85,70.16,70.54,70.85,71.04,71.42,71.85,72.01,72.41,72.85,73.18,73.48,73.85,74.08,74.41,74.85,75.05,75.41,75.85,76.08,76.41,76.85,77.11,77.48,77.85,78.05,78.48,78.85,79.08,79.42,79.85,80.05,80.47,80.85,81.11,81.53,81.85,82.14,82.48,82.85,83.08,83.45,83.85,84.16,84.53,84.85,85.08,85.46,85.85,86.17,86.5,86.85,87.08,87.53,87.85,88.1,88.46,88.85,89.04,89.47,89.85,90.11,90.41,90.85,91.06,91.46,91.85,92.14,92.46,92.85,93.14,93.46,93.85,94.18,94.44,94.85,95.17,95.42,95.85,96.1,96.48,96.82,97.07,97.48,97.85,98.04,98.48,98.85,99.04,99.48,99.85,100.11,100.41,100.85,101.05,101.41,101.85,102.11,102.48,102.85,103.05,103.48,103.85],"o":[0,0,3,5,8,9,11,11,12,16,16,21,25,25,28,35,35,39,45,45,50,58,58,63,70,70,82,91,91,96,104,104,112,118,118,123,128,128,130,138,138,143,151,151,159,165,166,169,171,171,176,184,184,189,194,194,202,213,213,218,225,226,236,240,240,245,251,251,257,266,266,269,276,276,281,286,287,290,294,294,298,300,300,304,305,305,308,315,315,318,321,322,327,332,332,335,335,340,344,346,348,354,357,358,364,374,374,381,385,385,390,397,397,401,410,410,414,418,418,423,427,427,435,439,439,447,455,455,465,471,471,475,482,482,484,486,486,489,494,495,498,503,503,505,509,509,511,512,512,516,520,520,526,531,531,534,536,536,541,544,544,548,552,552,556,561,562,563,565,565,569,575,575,582,586,586,587,590,590,596,601,601,606,614,614,618,619,619,624,629,630,631,632,632,634,636,636,639,644,644,651,653,653,658,658,658,659,662,662,665,666,666,667,671,671,674,677,677,679,682,682,686,687,687,690,690,690,693,694,694,697,702,702,703,704,704,705,708,708,712,716,716,720,723,723,727,730,730,733,735,735,735,738,738,744,746,746,747,748,748,748,751,751,753,755,755,760,762,762,765,766,766,769,773,773,774,777,777,778,780,780,783,786,786,789,792,792,794,797,798,798,799,799,801,804,804,808,809],"e":[0.0,0.2,1.4,3.0,5.1,7.6,10.1,10.2,12.8,15.3,15.3,18.6,22.6,22.7,27.0,31.4,31.5,36.5,41.6,41.7,47.0,52.7,52.7,58.5,64.5,64.7,70.8,77.0,77.1,83.5,89.6,89.8,95.9,101.9,102.0,108.0,114.0,114.1,120.3,126.4,126.4,132.5,138.5,138.6,144.7,150.6,150.7,156.7,162.5,162.7,168.5,174.2,174.3,180.0,185.7,185.7,191.4,197.0,197.1,202.7,208.2,208.4,214.0,219.6,219.6,225.2,230.6,230.8,236.2,241.5,241.6,247.1,252.3,252.5,257.7,262.6,262.9,267.9,272.9,273.1,278.0,283.0,283.2,288.2,293.0,293.2,297.6,301.9,302.2,306.9,311.6,311.8,316.6,321.5,321.6,326.5,326.6,331.3,336.2,340.8,340.9,345.3,349.9,350.0,354.5,359.0,359.1,364.0,368.7,368.8,373.6,378.6,378.8,383.6,388.4,388.5,393.3,398.0,398.2,403.0,407.7,407.8,412.6,417.6,417.8,422.6,427.2,427.3,432.0,436.4,436.8,441.5,446.0,446.1,450.7,455.1,455.2,459.8,464.3,464.4,468.8,473.0,473.2,477.6,481.9,482.1,486.3,490.5,490.7,494.9,498.9,499.2,503.2,507.0,507.2,511.2,515.1,515.2,519.3,523.3,523.5,527.6,531.4,531.6,535.0,538.6,538.7,542.3,545.8,546.1,549.7,553.2,553.4,557.0,560.6,560.8,564.6,568.3,568.5,572.0,575.4,575.6,579.2,582.6,582.9,586.3,589.5,589.7,592.9,596.1,596.2,599.5,602.7,602.8,606.2,609.5,609.7,613.0,616.3,616.4,619.8,623.0,623.1,626.4,629.6,629.7,632.9,636.0,636.2,639.3,642.3,642.5,645.6,648.6,648.7,651.8,654.9,655.0,658.0,660.9,661.1,664.1,667.0,667.1,670.1,672.9,673.1,675.9,678.6,678.7,681.5,684.1,684.3,687.0,689.6,689.7,692.4,695.0,695.2,697.8,700.3,700.4,703.0,705.5,705.6,708.1,710.4,710.5,712.9,715.4,715.5,718.0,720.4,720.5,722.9,725.3,725.4,727.7,730.1,730.2,732.6,735.0,735.1,737.4,739.7,739.8,742.2,744.5,744.6,746.9,749.1,749.2,751.4,753.6,753.7,755.9,757.7,758.0,760.2,762.4,762.5,764.7,766.9,767.0,769.1,771.2,771.3,773.4,775.6,775.7,777.8,779.9,780.1,782.2,784.3,784.4,786.5,788.6],"lo":[0.0,0.0,0.0,0.0,0.7,2.2,3.9,4.0,5.8,7.7,7.7,10.2,13.4,13.5,17.0,20.6,20.7,24.9,29.2,29.3,33.9,38.8,38.9,43.9,49.3,49.4,54.9,60.4,60.6,66.3,71.9,72.0,77.6,83.1,83.2,88.8,94.3,94.4,100.1,105.7,105.8,111.5,117.1,117.2,122.8,128.4,128.5,134.1,139.6,139.7,145.2,150.7,150.7,156.2,161.5,161.6,167.0,172.3,172.4,177.7,183.0,183.1,188.5,193.8,193.9,199.2,204.4,204.6,209.8,214.8,214.9,220.2,225.3,225.4,230.5,235.3,235.5,240.3,245.2,245.3,250.1,254.9,255.2,260.0,264.6,264.8,269.1,273.3,273.6,278.2,282.8,283.0,287.6,292.4,292.5,297.2,297.4,302.0,306.8,311.2,311.4,315.7,320.1,320.2,324.7,329.0,329.1,333.9,338.6,338.7,343.4,348.3,348.5,353.2,358.0,358.0,362.8,367.4,367.6,372.3,377.0,377.1,381.8,386.8,387.0,391.7,396.3,396.4,401.0,405.4,405.8,410.4,414.9,415.0,419.5,424.0,424.1,428.6,433.1,433.2,437.6,441.7,441.9,446.3,450.6,450.8,455.0,459.1,459.3,463.5,467.6,467.8,471.9,475.6,475.9,479.9,483.7,483.9,488.0,492.0,492.2,496.3,500.1,500.3,503.7,507.2,507.3,511.0,514.5,514.8,518.4,522.0,522.2,525.7,529.4,529.6,533.4,537.1,537.3,540.9,544.3,544.5,548.1,551.6,551.8,555.3,558.5,558.7,561.9,565.2,565.3,568.6,571.9,572.0,575.4,578.7,578.9,582.2,585.6,585.7,589.1,592.3,592.5,595.8,599.1,599.2,602.5,605.6,605.7,608.9,612.0,612.2,615.3,618.4,618.5,621.7,624.8,624.9,628.0,630.9,631.1,634.1,637.1,637.2,640.2,643.2,643.3,646.2,648.9,649.1,651.9,654.6,654.7,657.5,660.2,660.3,663.0,665.7,665.9,668.6,671.1,671.2,673.9,676.5,676.6,679.1,681.5,681.6,684.0,686.6,686.7,689.2,691.8,691.8,694.4,696.8,696.9,699.3,701.8,701.8,704.3,706.7,706.9,709.3,711.6,711.7,714.2,716.6,716.7,719.0,721.3,721.4,723.6,725.9,726.0,728.3,730.2,730.5,732.8,735.0,735.1,737.4,739.7,739.8,742.0,744.2,744.3,746.5,748.7,748.8,751.0,753.2,753.3,755.5,757.7,757.8,760.0,762.2],"hi":[0.5,1.1,3.7,6.3,9.6,13.0,16.4,16.4,19.7,22.9,23.0,26.9,31.9,31.9,37.1,42.2,42.3,48.1,54.0,54.1,60.2,66.5,66.6,73.0,79.8,79.9,86.7,93.5,93.7,100.6,107.4,107.5,114.2,120.6,120.8,127.3,133.7,133.9,140.5,147.0,147.1,153.6,160.0,160.1,166.5,172.8,173.0,179.2,185.5,185.6,191.7,197.8,197.9,203.9,209.9,209.9,215.9,221.8,221.8,227.7,233.5,233.6,239.5,245.3,245.4,251.2,256.8,257.0,262.7,268.1,268.2,273.9,279.3,279.5,285.0,290.0,290.3,295.5,300.6,300.8,305.9,311.0,311.3,316.4,321.3,321.5,326.1,330.5,330.8,335.6,340.5,340.7,345.6,350.6,350.8,355.7,355.8,360.6,365.7,370.3,370.5,375.0,379.6,379.7,384.4,388.9,389.0,394.0,398.8,398.9,403.7,408.9,409.1,413.9,418.8,418.9,423.8,428.6,428.8,433.6,438.4,438.5,443.4,448.4,448.6,453.5,458.1,458.3,463.0,467.4,467.8,472.5,477.1,477.2,481.8,486.3,486.4,491.0,495.5,495.6,500.1,504.3,504.5,508.9,513.2,513.4,517.7,521.8,522.0,526.2,530.3,530.5,534.6,538.3,538.6,542.6,546.5,546.6,550.7,554.7,554.9,559.0,562.7,563.0,566.3,569.9,570.0,573.6,577.1,577.4,581.0,584.5,584.7,588.2,591.9,592.0,595.8,599.5,599.6,603.2,606.6,606.7,610.3,613.7,613.9,617.3,620.5,620.7,623.8,627.0,627.2,630.4,633.6,633.7,637.0,640.3,640.5,643.7,647.0,647.1,650.4,653.6,653.7,657.0,660.2,660.3,663.4,666.4,666.6,669.7,672.7,672.8,675.9,678.8,678.9,682.0,685.0,685.1,688.1,690.9,691.1,694.0,696.9,697.0,699.9,702.7,702.8,705.6,708.2,708.4,711.1,713.7,713.8,716.4,719.0,719.1,721.7,724.3,724.5,727.0,729.5,729.5,732.1,734.5,734.6,737.0,739.3,739.4,741.7,744.1,744.2,746.7,749.0,749.1,751.5,753.8,753.9,756.2,758.5,758.6,760.9,763.2,763.3,765.6,767.8,767.9,770.2,772.4,772.6,774.8,776.9,777.0,779.1,781.2,781.3,783.5,785.2,785.5,787.7,789.7,789.8,792.0,794.1,794.2,796.3,798.3,798.4,800.4,802.5,802.5,804.6,806.7,806.8,808.8,810.8,810.9,813.0,815.0]},"sc":{"n":[1,4,16,62,94,115],"y":[29.4531,31.5748,33.4088,35.3602,35.9664,36.1637]}};
+const NS = "http://www.w3.org/2000/svg";
+const mk = (parent, tag, attrs) => {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  parent.appendChild(e);
+  return e;
+};
+const label = (parent, x, y, str, attrs) => {
+  const e = mk(parent, "text", Object.assign({x: x, y: y}, attrs || {}));
+  e.textContent = str;
+  return e;
+};
+const pow2Label = (parent, x, y, exp, attrs) => {
+  const e = mk(parent, "text", Object.assign({x: x, y: y}, attrs || {}));
+  const b = mk(e, "tspan", {});
+  b.textContent = "2";
+  const s = mk(e, "tspan", {dy: "-6"});
+  s.textContent = String(exp);
+  return e;
+};
+const clear = svg => { while (svg.firstChild) svg.removeChild(svg.firstChild); };
+const grouped = v => v.toLocaleString("en-US");
+const path = (xs, ys, X, Y) => xs.map((v, i) => (i ? "L" : "M") + X(v).toFixed(1) + "," + Y(ys[i]).toFixed(1)).join("");
+const interp = (xs, ys, x) => {
+  if (x <= xs[0]) return ys[0];
+  for (let i = 1; i < xs.length; i++) {
+    if (xs[i] >= x) { const f = (x - xs[i - 1]) / (xs[i] - xs[i - 1]); return ys[i - 1] + f * (ys[i] - ys[i - 1]); }
+  }
+  return ys[ys.length - 1];
+};
+
+function drawSolved(svg) {
+  const W = svg.clientWidth, H = svg.clientHeight;
+  if (!W || !H) return;
+  clear(svg);
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  const S = DATA.sg;
+  const top = S.o.length ? Math.pow(2, Math.ceil(Math.log2(Math.max.apply(null, S.hi)))) : 1;
+  const m = {l: 46, r: 8, t: 26, b: 44};
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const xmax = Math.ceil(S.t[S.t.length - 1] / 5) * 5;
+  const X = v => m.l + v / xmax * pw;
+  const Xi = px => (px - m.l) / pw * xmax;
+  const Y = v => m.t + (1 - v / top) * ph;
+  const g = mk(svg, "g", {});
+  for (let q = 0; q <= 4; q++) {
+    const v = top * q / 4;
+    mk(g, "line", {x1: m.l, x2: m.l + pw, y1: Y(v), y2: Y(v), class: q ? "grid" : "base"});
+    label(g, m.l - 8, Y(v) + 4, grouped(v), {class: "tick", "text-anchor": "end"});
+  }
+  for (let v = 0; v <= xmax; v += 20) {
+    label(g, X(v), m.t + ph + 18, String(v), {class: "tick", "text-anchor": "middle"});
+  }
+  label(g, m.l + pw, H - 4, "minutes since the run started", {class: "axis", "text-anchor": "end"});
+  label(g, m.l + pw, Y(top) - 8, "all groups", {class: "axis", "text-anchor": "end"});
+  let d = "";
+  S.t.forEach((t, i) => { d += (i ? "L" : "M") + X(t).toFixed(1) + "," + Y(S.hi[i]).toFixed(1); });
+  for (let i = S.t.length - 1; i >= 0; i--) d += "L" + X(S.t[i]).toFixed(1) + "," + Y(S.lo[i]).toFixed(1);
+  mk(svg, "path", {d: d + "Z", class: "bandfill"});
+  mk(svg, "path", {d: path(S.t, S.e, X, Y), class: "exp"});
+  mk(svg, "path", {d: path(S.t, S.o, X, Y), class: "obs"});
+  // Observed: above and to the left of the curve, where the plot is empty.
+  const t1 = xmax * 0.3;
+  const o1 = interp(S.t, S.o, t1);
+  label(svg, X(t1) - 10, Y(o1) - 12, "Observed", {class: "lab-obs", "text-anchor": "end"});
+  // Expected and band: below and to the right of the band, the other empty region.
+  const g2 = mk(svg, "g", {});
+  const l1 = label(g2, 0, 0, "Expected,", {class: "lab"});
+  const l2 = label(g2, 0, 0, "with its 95% band", {class: "lab"});
+  const w = Math.max(l1.getComputedTextLength(), l2.getComputedTextLength());
+  const lx = Math.min(m.l + pw - w - 2, X(xmax * 0.62));
+  const tl = Xi(lx);
+  const yb = Y(interp(S.t, S.lo, tl));
+  const y1 = Math.min(yb + 34, m.t + ph - 28);
+  [l1, l2].forEach((el, i) => { el.setAttribute("x", lx.toFixed(1)); el.setAttribute("y", (y1 + i * 20).toFixed(1)); });
+  mk(g2, "line", {x1: lx + 1, x2: lx + 1, y1: y1 - 15, y2: yb + 4, class: "leader"});
+}
+
+function drawScale(svg) {
+  const W = svg.clientWidth, H = svg.clientHeight;
+  if (!W || !H) return;
+  clear(svg);
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  const n = DATA.sc.n, y = DATA.sc.y;
+  const lx = n.map(v => Math.log2(v));
+  const m = {l: 44, r: 10, t: 14, b: 44};
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const x0 = -0.35, x1 = Math.ceil(lx[lx.length - 1]) + 0.35;
+  const y0 = Math.floor(y[0]), y1 = Math.ceil(y[y.length - 1]);
+  const X = v => m.l + (v - x0) / (x1 - x0) * pw;
+  const Y = v => m.t + (1 - (v - y0) / (y1 - y0)) * ph;
+  const g = mk(svg, "g", {});
+  const ystep = ph < 260 ? 2 : 1;
+  for (let v = y0; v <= y1; v += ystep) {
+    mk(g, "line", {x1: m.l, x2: m.l + pw, y1: Y(v), y2: Y(v), class: v === y0 ? "base" : "grid"});
+    pow2Label(g, m.l - 8, Y(v) + 4, v, {class: "tick", "text-anchor": "end"});
+  }
+  const xstep = pw < 300 ? 2 : 1;
+  for (let k = 0; k <= x1; k += xstep) {
+    label(g, X(k), m.t + ph + 18, grouped(Math.pow(2, k)), {class: "tick", "text-anchor": "middle"});
+  }
+  label(g, m.l + pw, H - 4, "machines searching", {class: "axis", "text-anchor": "end"});
+  // Reference: slope 1 through the single machine.
+  const ra = x0, rb = Math.min(x1, y1 - y[0]);
+  mk(svg, "line", {x1: X(ra), y1: Y(y[0] + ra), x2: X(rb), y2: Y(y[0] + rb), class: "ref"});
+  // Least-squares fit on the log2-log2 points.
+  const mx = lx.reduce((a, b) => a + b, 0) / lx.length, my = y.reduce((a, b) => a + b, 0) / y.length;
+  let sxy = 0, sxx = 0;
+  lx.forEach((v, i) => { sxy += (v - mx) * (y[i] - my); sxx += (v - mx) * (v - mx); });
+  const b = sxy / sxx, a = my - b * mx;
+  const fa = lx[0], fb = lx[lx.length - 1];
+  mk(svg, "line", {x1: X(fa), y1: Y(a + b * fa), x2: X(fb), y2: Y(a + b * fb), class: "fit"});
+  lx.forEach((v, i) => mk(svg, "circle", {cx: X(v), cy: Y(y[i]), r: 4.5, class: "pt"}));
+  // Labels in the empty regions: the reference above-left, the fit below-right.
+  const rx = x0 + (x1 - x0) * 0.42;
+  label(svg, X(rx) - 10, Y(y[0] + rx) - 10, "linear, slope 1", {class: "lab", "text-anchor": "end"});
+  const fx = x0 + (x1 - x0) * 0.5;
+  label(svg, X(fx) + 10, Y(a + b * fx) + 24, "fitted line", {class: "lab-obs"});
+  // The three large fleets: right-aligned under the fit, kept below the line at the label's left end.
+  const last = lx.length - 1;
+  const cl = label(svg, 0, 0, grouped(n[last - 2]) + ", " + grouped(n[last - 1]) + " and " + grouped(n[last]), {class: "lab"});
+  const cw = cl.getComputedTextLength();
+  const cx = m.l + pw - cw;
+  const cxv = x0 + (cx - m.l) / pw * (x1 - x0);
+  const cy = Math.min(Y(a + b * cxv) + 26, m.t + ph - 8);
+  cl.setAttribute("x", cx.toFixed(1));
+  cl.setAttribute("y", cy.toFixed(1));
+}
+
+const charts = [[document.getElementById("solved"), drawSolved], [document.getElementById("scale"), drawScale]];
+charts.forEach(([svg, draw]) => {
+  if (!svg) return;
+  const ro = new ResizeObserver(() => draw(svg));
+  ro.observe(svg);
+});
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => charts.forEach(([svg, draw]) => svg && draw(svg)));
+}
+</script>
+</body>
+</html>
