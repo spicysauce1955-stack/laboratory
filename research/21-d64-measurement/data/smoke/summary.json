@@ -1,0 +1,663 @@
+{
+ "label": "smoke",
+ "tool": "scripts/powchain_measure.py",
+ "generated_at": "2026-12-22T20:06:44Z",
+ "kinds": {
+  "measured": "read from the run's files as the lab or a worker recorded it (a setting, a count, a time, a billed price), or a sum, median or percentile of such values",
+  "derived": "computed by a formula from measured values",
+  "estimated": "a stand-in where the files lack the value (offer x 1.10 for an unseen billed price, R39; the run's end for a machine with no end), or a number using one",
+  "assumed": "a stated assumption the files cannot check (billing tails; Salad's list price as what Salad bills), or a number using one",
+  "missing": "no value: the note says why"
+ },
+ "assumptions": {
+  "billing_tail_s": {
+   "salad": {
+    "value": 1860.0,
+    "kind": "assumed",
+    "unit": "s",
+    "note": "assumed: when Salad stops billing after a delete is unmeasured (Salad has no spend API); 900 s + 960 s, the lab's own provisional figure"
+   },
+   "vast": {
+    "value": 600.0,
+    "kind": "assumed",
+    "unit": "s",
+    "note": "assumed: the lab rule R37 (a 10 min billing tail per machine)"
+   }
+  },
+  "salad_price": {
+   "kind": "assumed",
+   "note": "Salad's batch list price is taken as what Salad bills (spec 8a): every Salad $ figure is assumed"
+  },
+  "unseen_dph_factor": {
+   "value": 1.1,
+   "kind": "assumed",
+   "unit": "x the offer's $/h",
+   "note": "R39, Vast only: until a listing shows the billed price (another provider's offer stands in as it is)"
+  }
+ },
+ "runs": [
+  {
+   "run": "20261222-194103-4879c1",
+   "dir": "/home/user/.superset/projects/laboratory/.worktrees/d64-run/runs/20261222-194103-4879c1",
+   "status": "succeeded",
+   "end_reason": "goal reached: measure_target_matches reached: 1545 matches >= 1537 (2^40.59 tries); 4/15 tasks verified, the rest not needed",
+   "mode": "measure",
+   "params": {
+    "backend": "gpu",
+    "chains": "4096",
+    "difficulty": "52",
+    "group_size": "3072-5120",
+    "groups": "1024",
+    "key_seed": "6410",
+    "measure_max_s": "1200",
+    "measure_max_tries": "0",
+    "measure_target_matches": "1537",
+    "mode": "measure",
+    "prime_seed": "1",
+    "rotate_s": "30",
+    "v_mode": "rotate",
+    "work": "274877906944"
+   },
+   "git_commit": "638173ab71a3f57c35b962a3db5168d6952107ef",
+   "lab_version": "0.15.1",
+   "D": {
+    "value": 52,
+    "kind": "measured",
+    "unit": "bits"
+   },
+   "N": {
+    "value": 1024,
+    "kind": "measured",
+    "unit": "groups"
+   },
+   "K": {
+    "value": 4160685,
+    "kind": "derived",
+    "unit": "keys",
+    "note": "N x M, group_size 3072-5120"
+   },
+   "log2_K": {
+    "value": 21.98838963729341,
+    "kind": "derived",
+    "unit": "2^x keys"
+   },
+   "machines": {
+    "value": 3,
+    "kind": "measured",
+    "unit": "machines"
+   },
+   "stat_lines": {
+    "value": 82,
+    "kind": "measured",
+    "unit": "lines"
+   },
+   "invalid_stat_lines": {
+    "value": 0,
+    "kind": "measured",
+    "unit": "lines",
+    "note": "judged invalid by the referee or malformed: not counted"
+   },
+   "stat_lines_matches_unknown": {
+    "value": 0,
+    "kind": "measured",
+    "unit": "lines",
+    "note": "no match fields: their tries count for rates and cost, not in observed or expected"
+   },
+   "log2_tries": {
+    "value": 40.5916444658032,
+    "kind": "measured",
+    "unit": "2^x tries"
+   },
+   "matches_observed": {
+    "value": 1545,
+    "kind": "measured",
+    "unit": "matches"
+   },
+   "matches_expected": {
+    "value": 1530.7618150344933,
+    "kind": "derived",
+    "unit": "matches",
+    "method": "tries x K / 2^D, over lines whose matches are known"
+   },
+   "match_ratio": {
+    "value": 1.0093013719219184,
+    "kind": "derived",
+    "unit": "observed/expected",
+    "ci_lo": 0.9595955215825082,
+    "ci_hi": 1.0609142119048585,
+    "n": 1545,
+    "method": "exact (Garwood) Poisson 95%"
+   },
+   "match_ratio_half_width": {
+    "value": 0.05019248617953356,
+    "kind": "derived",
+    "unit": "fraction of the ratio",
+    "note": "half the 95% interval over the observed count"
+   },
+   "rented_usd": {
+    "value": 0.17264184138178823,
+    "kind": "assumed",
+    "unit": "$",
+    "note": "$/h x rent-to-end per machine, no tail"
+   },
+   "tail_usd": {
+    "value": 0.23249999999999998,
+    "kind": "assumed",
+    "unit": "$",
+    "note": "one billing tail per machine at its $/h"
+   },
+   "lab_spent_usd": {
+    "value": 0.405141841375,
+    "kind": "assumed",
+    "unit": "$",
+    "note": "the lab's accounted spend (manifest fleet.spent_usd): billed $/h x time + its own billing tail per machine (R37)"
+   },
+   "rescaling": {
+    "kind": "derived",
+    "statistic": 19.394734243880787,
+    "df": 19,
+    "bins": 20,
+    "p_value": 0.43178945879700303,
+    "method": "time-rescaling, binned: the run's counted stat lines in rescaled time (cumulative expected matches) cut into equal bins, each line in the bin of its midpoint; chi-square of observed against expected counts given the total, df = bins - 1"
+   }
+  }
+ ],
+ "pooled_by_D": {
+  "52": {
+   "runs": [
+    "20261222-194103-4879c1"
+   ],
+   "log2_tries": {
+    "value": 40.5916444658032,
+    "kind": "measured",
+    "unit": "2^x tries"
+   },
+   "matches_observed": {
+    "value": 1545,
+    "kind": "measured",
+    "unit": "matches"
+   },
+   "matches_expected": {
+    "value": 1530.7618150344933,
+    "kind": "derived",
+    "unit": "matches",
+    "method": "sum over runs of tries x K / 2^D"
+   },
+   "match_ratio": {
+    "value": 1.0093013719219184,
+    "kind": "derived",
+    "unit": "observed/expected",
+    "ci_lo": 0.9595955215825082,
+    "ci_hi": 1.0609142119048585,
+    "n": 1545,
+    "method": "exact (Garwood) Poisson 95%"
+   },
+   "match_ratio_half_width": {
+    "value": 0.05019248617953356,
+    "kind": "derived",
+    "unit": "fraction of the ratio",
+    "note": "half the 95% interval over the observed count"
+   }
+  }
+ },
+ "problems": [],
+ "columns": {
+  "stat_lines.csv": {
+   "label": {
+    "unit": "",
+    "kind": "label"
+   },
+   "run": {
+    "unit": "",
+    "kind": "label"
+   },
+   "task": {
+    "unit": "",
+    "kind": "label"
+   },
+   "attempt": {
+    "unit": "",
+    "kind": "label"
+   },
+   "seq": {
+    "unit": "",
+    "kind": "label"
+   },
+   "machine": {
+    "unit": "",
+    "kind": "label"
+   },
+   "card": {
+    "unit": "",
+    "kind": "label"
+   },
+   "vendor": {
+    "unit": "",
+    "kind": "label"
+   },
+   "interruptible": {
+    "unit": "",
+    "kind": "label"
+   },
+   "mode": {
+    "unit": "",
+    "kind": "label"
+   },
+   "verdict": {
+    "unit": "",
+    "kind": "label"
+   },
+   "counted": {
+    "unit": "",
+    "kind": "label"
+   },
+   "dph": {
+    "unit": "$/h",
+    "kind": "per row"
+   },
+   "dph_kind": {
+    "unit": "",
+    "kind": "label"
+   },
+   "epoch": {
+    "unit": "epoch number",
+    "kind": "measured"
+   },
+   "epochs": {
+    "unit": "epochs",
+    "kind": "measured"
+   },
+   "t": {
+    "unit": "unix s (worker clock)",
+    "kind": "measured"
+   },
+   "received_at": {
+    "unit": "unix s (loop clock)",
+    "kind": "measured"
+   },
+   "tries": {
+    "unit": "count (exact)",
+    "kind": "measured"
+   },
+   "log2_tries": {
+    "unit": "2^x tries",
+    "kind": "measured"
+   },
+   "rows": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "owners": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "matches_n": {
+    "unit": "matches",
+    "kind": "measured"
+   },
+   "matches_listed": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "dt_s": {
+    "unit": "s (worker clock)",
+    "kind": "derived"
+   },
+   "log2_tries_per_s": {
+    "unit": "2^x tries/s",
+    "kind": "derived"
+   },
+   "sustained": {
+    "unit": "",
+    "kind": "label"
+   },
+   "gpu_sm_mhz": {
+    "unit": "MHz",
+    "kind": "measured"
+   },
+   "gpu_mem_mhz": {
+    "unit": "MHz",
+    "kind": "measured"
+   },
+   "gpu_temp_c": {
+    "unit": "deg C",
+    "kind": "measured"
+   },
+   "gpu_power_w": {
+    "unit": "W",
+    "kind": "measured"
+   },
+   "gpu_throttle": {
+    "unit": "throttle reasons bitmask",
+    "kind": "measured"
+   },
+   "gpu_read_s": {
+    "unit": "s (the nvidia-smi read itself, worker clock; started at the epoch's start, never waited for)",
+    "kind": "measured"
+   }
+  },
+  "machines.csv": {
+   "label": {
+    "unit": "",
+    "kind": "label"
+   },
+   "run": {
+    "unit": "",
+    "kind": "label"
+   },
+   "machine": {
+    "unit": "",
+    "kind": "label"
+   },
+   "card": {
+    "unit": "",
+    "kind": "label"
+   },
+   "vendor": {
+    "unit": "",
+    "kind": "label"
+   },
+   "interruptible": {
+    "unit": "",
+    "kind": "label"
+   },
+   "dph": {
+    "unit": "$/h",
+    "kind": "per row"
+   },
+   "dph_kind": {
+    "unit": "",
+    "kind": "label"
+   },
+   "rented_at": {
+    "unit": "unix s (loop clock)",
+    "kind": "measured"
+   },
+   "ready_at": {
+    "unit": "unix s (loop clock)",
+    "kind": "measured"
+   },
+   "first_task_at": {
+    "unit": "unix s (loop clock)",
+    "kind": "measured"
+   },
+   "boot_s": {
+    "unit": "s (rent to ready)",
+    "kind": "measured"
+   },
+   "first_task_s": {
+    "unit": "s (rent to first task)",
+    "kind": "measured"
+   },
+   "life_s": {
+    "unit": "s (rent to end)",
+    "kind": "per row"
+   },
+   "life_kind": {
+    "unit": "",
+    "kind": "label"
+   },
+   "end_reason": {
+    "unit": "",
+    "kind": "label"
+   },
+   "stat_lines": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "sustained_lines": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "log2_tries": {
+    "unit": "2^x tries",
+    "kind": "measured"
+   },
+   "log2_tries_per_s_sustained": {
+    "unit": "2^x tries/s",
+    "kind": "derived"
+   },
+   "matches": {
+    "unit": "matches",
+    "kind": "measured"
+   },
+   "rented_usd": {
+    "unit": "$",
+    "kind": "per row"
+   },
+   "rented_usd_kind": {
+    "unit": "",
+    "kind": "label"
+   },
+   "tail_s": {
+    "unit": "s",
+    "kind": "assumed"
+   },
+   "tail_usd": {
+    "unit": "$",
+    "kind": "assumed"
+   },
+   "gpu_sm_mhz_median": {
+    "unit": "MHz",
+    "kind": "measured"
+   },
+   "gpu_temp_c_max": {
+    "unit": "deg C",
+    "kind": "measured"
+   },
+   "gpu_power_w_median": {
+    "unit": "W",
+    "kind": "measured"
+   }
+  },
+  "matches_t.csv": {
+   "label": {
+    "unit": "",
+    "kind": "label"
+   },
+   "run": {
+    "unit": "",
+    "kind": "label"
+   },
+   "D": {
+    "unit": "bits",
+    "kind": "measured"
+   },
+   "log2_K": {
+    "unit": "2^x keys",
+    "kind": "derived"
+   },
+   "minute": {
+    "unit": "min since the run started (loop clock)",
+    "kind": "measured"
+   },
+   "log2_cum_tries": {
+    "unit": "2^x tries (lines whose matches are known)",
+    "kind": "measured"
+   },
+   "cum_matches_observed": {
+    "unit": "matches",
+    "kind": "measured"
+   },
+   "cum_matches_expected": {
+    "unit": "matches",
+    "kind": "derived"
+   },
+   "band_lo": {
+    "unit": "matches (2.5% Poisson quantile of the expected)",
+    "kind": "derived"
+   },
+   "band_hi": {
+    "unit": "matches (97.5% Poisson quantile of the expected)",
+    "kind": "derived"
+   },
+   "machines_reporting": {
+    "unit": "machines",
+    "kind": "measured"
+   }
+  },
+  "setups.csv": {
+   "label": {
+    "unit": "",
+    "kind": "label"
+   },
+   "run": {
+    "unit": "",
+    "kind": "label"
+   },
+   "card": {
+    "unit": "",
+    "kind": "label"
+   },
+   "vendor": {
+    "unit": "",
+    "kind": "label"
+   },
+   "N": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "M": {
+    "unit": "",
+    "kind": "label"
+   },
+   "K": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "log2_K": {
+    "unit": "2^x keys",
+    "kind": "derived"
+   },
+   "D": {
+    "unit": "bits",
+    "kind": "measured"
+   },
+   "quantity": {
+    "unit": "",
+    "kind": "label"
+   },
+   "value": {
+    "unit": "the row's unit",
+    "kind": "per row"
+   },
+   "ci_lo": {
+    "unit": "the row's unit",
+    "kind": "per row"
+   },
+   "ci_hi": {
+    "unit": "the row's unit",
+    "kind": "per row"
+   },
+   "n": {
+    "unit": "count behind the value",
+    "kind": "measured"
+   },
+   "unit": {
+    "unit": "",
+    "kind": "label"
+   },
+   "kind": {
+    "unit": "",
+    "kind": "label"
+   },
+   "method": {
+    "unit": "",
+    "kind": "label"
+   },
+   "note": {
+    "unit": "",
+    "kind": "label"
+   }
+  },
+  "scaling.csv": {
+   "label": {
+    "unit": "",
+    "kind": "label"
+   },
+   "run": {
+    "unit": "",
+    "kind": "label"
+   },
+   "card": {
+    "unit": "",
+    "kind": "label"
+   },
+   "vendors": {
+    "unit": "",
+    "kind": "label"
+   },
+   "machines": {
+    "unit": "count",
+    "kind": "measured"
+   },
+   "quantity": {
+    "unit": "",
+    "kind": "label"
+   },
+   "value": {
+    "unit": "the row's unit",
+    "kind": "per row"
+   },
+   "ci_lo": {
+    "unit": "the row's unit",
+    "kind": "per row"
+   },
+   "ci_hi": {
+    "unit": "the row's unit",
+    "kind": "per row"
+   },
+   "n": {
+    "unit": "count behind the value",
+    "kind": "measured"
+   },
+   "unit": {
+    "unit": "",
+    "kind": "label"
+   },
+   "kind": {
+    "unit": "",
+    "kind": "label"
+   },
+   "method": {
+    "unit": "",
+    "kind": "label"
+   },
+   "note": {
+    "unit": "",
+    "kind": "label"
+   },
+   "reason": {
+    "unit": "",
+    "kind": "label"
+   }
+  }
+ },
+ "figures": {
+  "matches_t": {
+   "file": "matches_t.png",
+   "title": "Matches against time, observed and expected (smoke)",
+   "x_label": "minutes since the run started (loop clock)",
+   "y_label": "matches, cumulative"
+  },
+  "tries_per_s": {
+   "file": "tries_per_s.png",
+   "title": "Sustained tries/s per setup, 2^x tries/s (smoke)",
+   "x_label": "sustained tries/s per machine (2^x): median, 95% bootstrap over machines",
+   "y_label": ""
+  },
+  "matches_per_usd_vs_k": {
+   "file": "matches_per_usd_vs_k.png",
+   "title": "Expected matches per $ against K, at each run's D (smoke)",
+   "x_label": "keys K = N x M (2^x)",
+   "y_label": "expected matches per $ (2^x), in-task"
+  },
+  "scaling_efficiency": {
+   "file": "scaling_efficiency.png",
+   "title": "Scaling efficiency against fleet size (smoke)",
+   "x_label": "machines alive (base-2 log scale)",
+   "y_label": "efficiency: aggregate / ideal",
+   "note": "ideal = the sum over the machines alive of their card's single-machine rate (scaling.csv names the reference)"
+  }
+ }
+}
