@@ -4105,5 +4105,188 @@
   "unit": "fraction",
   "basis": "projected",
   "source": "research/21-d64-measurement/facts.json: proj.M2p16.usd_in_task_price_ci_rel_hi (from proj.M2p16.usd_in_task_price_ci / proj.M2p16.usd_in_task - 1)"
+ },
+ "d64.b5.ratio_t.first_minute": {
+  "value": 16,
+  "unit": "min",
+  "basis": "derived",
+  "source": "derived in data/build_d64.py from d64_b5_matches_t (block5/matches_t.csv)",
+  "note": "first minute mark at which the law expected at least 100 matches; figure D64-F1 starts there"
+ },
+ "d64.b5.ratio_t.min_expected": {
+  "value": 100,
+  "unit": "matches",
+  "basis": "assumed",
+  "source": "display rule of figure D64-F1 (review/figures-plan.md 5.10)",
+  "note": "a running ratio over fewer expected matches is too noisy to draw"
+ },
+ "d64.cost.cap_left": {
+  "value": 399.42,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "derived in data/build_d64.py: facts.json cost.cap - cost.total_ledger",
+  "note": "what the D=64 programme's $500 cap had left after its own spend; assumed, as the ledger total rests on Salad's list price and the assumed tails"
+ },
+ "d64.proj.M2p16.usd_rented_tail_2x": {
+  "value": 348.97603938291127,
+  "unit": "$",
+  "basis": "projected",
+  "ci_lo": 261.54929567977274,
+  "ci_hi": 492.97609502704427,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json b5.all.usd_per_2p40_all_rented_tail_k2 x 2^(proj.M2p16.tries_all_solved - 40)",
+  "note": "every group solved at M = 2^16, machine time + two assumed tails per machine (twice the assumed Salad and Vast tails) at the main run's prices; interval = completion-time spread only, as for usd_rented_tail; Salad price and tails assumed"
+ },
+ "d64.proj.M2p16.usd_90pct": {
+  "value": 90.42674092198239,
+  "unit": "$",
+  "basis": "projected",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json proj.unit_usd_rented_tail x 2^(proj.M2p16.tries_90pct_solved - 40)",
+  "note": "expected cost to solve 90% of the 1,024 groups at M = 2^16, machine time + one assumed tail, at the main run's price; the law's expectation, no completion-time interval; Salad price and tails assumed"
+ },
+ "d64.proj.M2p16.usd_99pct": {
+  "value": 180.85348184396477,
+  "unit": "$",
+  "basis": "projected",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json proj.unit_usd_rented_tail x 2^(proj.M2p16.tries_99pct_solved - 40)",
+  "note": "expected cost to solve 99% of the 1,024 groups at M = 2^16, machine time + one assumed tail, at the main run's price; the law's expectation, no completion-time interval; Salad price and tails assumed"
+ },
+ "d64.proj.M2p16.wall_hours_115": {
+  "value": 7.414856571822436,
+  "unit": "h",
+  "basis": "projected",
+  "ci_lo": 5.557259797423393,
+  "ci_hi": 10.474492874715217,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json proj.M2p16.card_hours / scale.n115.machines_alive",
+  "note": "wall time to solve every group at M = 2^16 with 115 machines searching all the time (the main run's steady fleet), linear fleet; interval = completion-time spread"
+ },
+ "d64.proj.M2p16.wall_hours_salad_lo": {
+  "value": 17.054170115191603,
+  "unit": "h",
+  "basis": "projected",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json proj.M2p16.card_hours / p2.d64.quota_left_hi (50 Salad replicas)",
+  "note": "wall time to solve every group at M = 2^16 on Salad alone with 50 replicas searching all the time, at the main run's per-card rate (both providers); expectation only"
+ },
+ "d64.proj.M2p16.wall_hours_salad_hi": {
+  "value": 18.949077905768448,
+  "unit": "h",
+  "basis": "projected",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json proj.M2p16.card_hours / p2.d64.quota_left_lo (45 Salad replicas)",
+  "note": "wall time to solve every group at M = 2^16 on Salad alone with 45 replicas searching all the time, at the main run's per-card rate (both providers); expectation only"
+ },
+ "d64.scale.per_machine_vs_one.n4": {
+  "value": 1.0879801154459834,
+  "unit": "x",
+  "basis": "derived",
+  "n": 19.0,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json 2^(scale.n4.log2_per_machine - scale.n1.log2_per_machine)",
+  "note": "speed per machine with about 4 machines searching against the one-machine run (block 4, Salad, D=52, K = 2^22); same setup, Salad"
+ },
+ "d64.scale.per_machine_vs_one.n16": {
+  "value": 0.9697706517450643,
+  "unit": "x",
+  "basis": "derived",
+  "n": 22.0,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json 2^(scale.n16.log2_per_machine - scale.n1.log2_per_machine)",
+  "note": "speed per machine with about 16 machines searching against the one-machine run (block 4, Salad, D=52, K = 2^22); same setup, Salad"
+ },
+ "d64.scale.per_machine_vs_one.n62": {
+  "value": 0.9678779410477645,
+  "unit": "x",
+  "basis": "derived",
+  "n": 19.0,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json 2^(scale.n62.log2_per_machine - scale.n1.log2_per_machine)",
+  "note": "speed per machine with about 62 machines searching against the one-machine run (block 4, Salad, D=52, K = 2^22); same D and K, Salad and Vast against Salad alone"
+ },
+ "d64.scale.per_machine_vs_one.n94": {
+  "value": 0.97176356681755,
+  "unit": "x",
+  "basis": "derived",
+  "n": 12.0,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json 2^(scale.n94.log2_per_machine - scale.n1.log2_per_machine)",
+  "note": "speed per machine with about 94 machines searching against the one-machine run (block 4, Salad, D=52, K = 2^22); same D and K, Salad and Vast against Salad alone"
+ },
+ "d64.scale.per_machine_vs_one.n115": {
+  "value": 0.9107058929378709,
+  "unit": "x",
+  "basis": "derived",
+  "n": 48.0,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json 2^(scale.n115.log2_per_machine - scale.n1.log2_per_machine)",
+  "note": "speed per machine with about 115 machines searching against the one-machine run (block 4, Salad, D=52, K = 2^22); the 115-machine fleet is the D=64 main run (K = 2^26, Salad and Vast), so this also carries the 5080's 0.98 x at K = 2^26"
+ },
+ "d64.b5.vast_over_salad.rented": {
+  "value": 1.5927603069273797,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json b5.vast.usd_per_2p40_all_rented / b5.salad.usd_per_2p40_all_rented",
+  "note": "the D=64 main run, Vast's $ per 2^40 tries / Salad's on machine time (all rented), both without tails; no interval computed; Salad price and tails assumed"
+ },
+ "d64.b5.vast_over_salad.tail_salad2x": {
+  "value": 1.0125707669781239,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json b5.vast.usd_per_2p40_all_rented_tail_k1 / b5.salad.usd_per_2p40_all_rented_tail_k2",
+  "note": "the D=64 main run, Vast's $ per 2^40 tries / Salad's on machine time + one assumed tail on Vast against two on Salad (Salad's assumed tail twice as long); no interval computed; Salad price and tails assumed"
+ },
+ "d64.proj.stop_on_lab_meter": {
+  "value": 422.5205625826717,
+  "unit": "$",
+  "basis": "derived",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json cost.cap x b5.all.usd_per_2p40_all_rented_tail_k1 / b5.all.usd_per_2p40_all_rented_tail_k2",
+  "note": "hard stop on the lab's accounting (which assumes one Salad tail per machine) that keeps the invoice under the $500 cap if Salad bills twice the assumed tail; assumes the main run's provider mix and machine lives, Salad's list price and Vast's 600 s tail; set it from the measured tail once Salad's bill is read"
+ },
+ "d64.scale.per_machine_vs_one.n16_to_n94": {
+  "value": 0.9698040532034596,
+  "unit": "x",
+  "basis": "derived",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json mean of scale.per_machine_vs_one.n16, .n62, .n94",
+  "note": "the three fleets of 16 to 94 machines (D=52, K = 2^22), speed per machine / the one-machine run's; each reads 0.968 to 0.972"
+ },
+ "d64.b5.vast.share_of_searching": {
+  "value": 0.6222222222222222,
+  "unit": "share",
+  "basis": "measured",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json b5.vast.machines_searching / b5.all.machines_searching",
+  "note": "share of the D=64 main run's searching machines that were Vast's"
+ },
+ "d64.k.3090.machines.drop_2p26_vs_le2p24": {
+  "value": 0.10672535844513853,
+  "ci_lo": 0.02409340690883266,
+  "ci_hi": 0.18236069835586777,
+  "unit": "share",
+  "basis": "derived",
+  "n": 27.0,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json 1 - k.3090.machines.ratio_2p26_over_le2p24 (interval reversed)",
+  "note": "RTX 3090 speed lost at K = 2^26 against the 24 earlier 3090 machines (K 2^18 to 2^24); Welch, runs not independent"
+ },
+ "d64.hw.3090.vast_over_salad.in_task": {
+  "value": 1.984120933539305,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json hw.3090.vast.mean.usd_per_2p40_in_task / hw.3090.salad.mean.usd_per_2p40_in_task",
+  "note": "RTX 3090: Vast's $ per 2^40 tries while searching / Salad's, each the mean of a D=52 and a D=64 run of three machines; Salad price assumed"
+ },
+ "d64.hw.5080.vast_over_salad.in_task": {
+  "value": 1.5244158168867634,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json hw.5080.vast.mean.usd_per_2p40_in_task / hw.5080.salad.mean.usd_per_2p40_in_task",
+  "note": "RTX 5080: Vast's $ per 2^40 tries while searching / Salad's, each the mean of a D=52 and a D=64 run of three machines; Salad price assumed"
+ },
+ "d64.hw.5090.vast_over_salad.in_task": {
+  "value": 1.7225015753196506,
+  "unit": "x",
+  "basis": "assumed",
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from facts.json hw.5090.vast.mean.usd_per_2p40_in_task / hw.5090.salad.mean.usd_per_2p40_in_task",
+  "note": "RTX 5090: Vast's $ per 2^40 tries while searching / Salad's, each the mean of a D=52 and a D=64 run of three machines; Salad price assumed"
+ },
+ "d64.k.5080.ratio_2p26_over_2p22.block3_crude": {
+  "value": 0.9791792136864156,
+  "unit": "x",
+  "basis": "derived",
+  "n": 6.0,
+  "ci_lo": 0.8055,
+  "ci_hi": 1.086,
+  "source": "derived in data/build_d64.py (review/FIX-RULINGS.md, round 2c) from d64_rate_vs_k (block3/setups.csv)",
+  "note": "RTX 5080 speed at K = 2^26 / at 2^22, block 3, three Salad machines each; the interval runs from the low end of one 95% bootstrap interval to the high end of the other (the crude method of k.3090.ratio_2p26_over_2p22), wider than a proper interval"
  }
 }

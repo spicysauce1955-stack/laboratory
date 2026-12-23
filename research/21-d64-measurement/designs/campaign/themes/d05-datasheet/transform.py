@@ -7,8 +7,10 @@
    list's lead-in and the list on the left; the key-value table, the other paragraphs and the
    key-figures subsection on the right.
 3. Key figures (dl) become a gridded characteristics table with the content's column names.
-4. Figure captions as the specimen: "Figure n. Title" centred, then the caption and the
-   headline as the figure's description; the figures of a section are gathered into one
+4. Each figure keeps its finding (the headline) as the line above the chart, the most
+   prominent line of the figure. Captions as the specimen: "Figure n. Title" centred, then the
+   "what it shows" sentence and the caption as the figure's description ("why it matters"
+   follows the caption as its own line); the figures of a section are gathered into one
    two-column "typical characteristics" grid where the first of them stood.
 5. An empty container for the compact index goes before section 1 (genre.js fills it).
 """
@@ -213,17 +215,27 @@ def caption(fig: Node):
     hl = find(head, lambda x: "c-fig-headline" in x.cls())
     lab = find(cap, lambda x: "c-fig-label-cap" in x.cls())
     ct = find(cap, lambda x: "c-fig-caption-text" in x.cls())
+    rd = next((e for e in fig.elements() if e.tag == "p" and "c-fig-reads" in e.cls()), None)
+    wy = next((e for e in fig.elements() if e.tag == "p" and "c-fig-why" in e.cls()), None)
     ft = '<span class="ds-ft">' + (lab.html() if lab else "") + " " + (tt.html() if tt else "") + "</span>"
-    fx = '<span class="ds-fx">' + (ct.html() if ct else "")
-    if hl:
-        hp = text(hl)
-        stop = " ds-stop" if hp and hp[-1] not in ".?!" else ""
-        fx += f' <span class="c-fig-headline{stop}">{inner(hl)}</span>'
+    fx = '<span class="ds-fx">'
+    if rd:
+        rp = text(rd)
+        fx += f'<span class="c-fig-reads{" ds-stop" if rp and rp[-1] not in ".?!" else ""}">{inner(rd)}</span> '
+        fig.children.remove(rd)
+    fx += (ct.html() if ct else "")
     fx += "</span>"
     cap.children = frag(ft + fx)
     for c in cap.children:
         if isinstance(c, Node):
             c.parent = cap
+    if wy:   # "why it matters" follows the caption
+        fig.children.remove(wy)
+        fig.children.insert(fig.children.index(cap) + 1, wy)
+        fig.children.insert(fig.children.index(cap) + 1, "\n")
+    if hl and text(hl):   # the finding stays above the chart; label and title are in the caption
+        head.children = [c for c in head.children if c is not tp]
+        return
     i = fig.children.index(head)
     del fig.children[i]
     if i < len(fig.children) and isinstance(fig.children[i], str) and not fig.children[i].strip():

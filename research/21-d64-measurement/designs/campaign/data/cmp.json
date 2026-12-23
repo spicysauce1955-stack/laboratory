@@ -1,6 +1,6 @@
 {
  "cmp_spend": {
-  "note": "Accounted spend of the campaign by phase and component (USD). Machine time = billed $/h x rented time (Salad at its assumed list price); tails = the lab's assumed billing after each delete (Salad 1,860 s, Vast 600 s, RunPod 300 s per machine). Phase 1 from p1.cost.* less its watcher droplet; phase 2 from p2.spend.*; phase 3 from E1-E4 fleet_state.json; phase 4 from d64_cost_by_block. Watcher droplets: droplet 1 as booked by phase 1 ($0.12), droplet 2 estimated at the listed price (in no part's total). build_cmp.py.",
+  "note": "Accounted spend of the campaign by phase and component (USD). Machine time = billed $/h x rented time (Salad at its assumed list price); tails = the lab's assumed billing after each delete (Salad 1,860 s, Vast 600 s, RunPod 300 s per machine). Phase 1 from p1.cost.* less its watcher droplet; phase 2 from p2.spend.*; phase 3 from E1-E4 fleet_state.json; phase 4 from d64_cost_by_block; 'All runs' is the sum of the four. The two watcher droplets (droplet 1 as booked by phase 1, $0.12; droplet 2 estimated at the listed price, in no part's total) are in facts cmp.cost.droplet1 and cmp.cost.droplet2, not in this dataset. build_cmp.py.",
   "columns": [
    "phase",
    "component",
@@ -68,9 +68,19 @@
     8.618
    ],
    [
-    "Watcher droplets",
-    "Watcher droplets (listed price)",
-    0.2089
+    "All runs",
+    "Machine time",
+    196.31236858048686
+   ],
+   [
+    "All runs",
+    "Assumed Salad tail",
+    57.02893333333333
+   ],
+   [
+    "All runs",
+    "Assumed Vast and RunPod tails",
+    21.095518330601852
    ]
   ]
  },
@@ -135,13 +145,14 @@
   ]
  },
  "cmp_cost_per_try": {
-  "note": "Dollars per 2^40 tries of the main D=56 and D=64 runs on two bases: machine time only and accounted (machine time + assumed tails). Tries: searched (phases 1-2, partly estimated) or measured stat-line tries (phases 3-4). Sources: p1.d56.usd2p40_*, p2.d*.usd40_*, p2.d*.accounted / tries, E1-E4 fleet_state.json split / en.E*.tries_log2, d64.cost.block5.* / d64.b5.log2_tries. build_cmp.py.",
+  "note": "Dollars per 2^40 tries of the main D=56 and D=64 runs on two bases: machine time only and accounted (machine time + assumed tails). Tries: searched (phases 1-2, partly estimated) or measured stat-line tries (phases 3-4). Sources: p1.d56.usd2p40_*, p2.d*.usd40_*, p2.d*.accounted / tries, E1-E4 fleet_state.json split / en.E*.tries_log2, d64.cost.block5.* / d64.b5.log2_tries. vendor_mix: the providers the run rented (P1-D56: p1.d56.rented_*; D2: p2.d2.rented_*; D4, D5: p2_params_d providers; E1-E4: their fleet_state.json machines; the D=64 main run, block 5: d64.cost.block5.salad and .vast). build_cmp.py.",
   "columns": [
    "run",
    "phase",
    "basis",
    "usd_per_2p40",
-   "tries"
+   "tries",
+   "vendor_mix"
   ],
   "rows": [
    [
@@ -149,131 +160,149 @@
     "Phase 1",
     "Machine time",
     0.12122,
-    "searched (4% estimated)"
+    "searched (4% estimated)",
+    "Salad and Vast"
    ],
    [
     "P1-D56",
     "Phase 1",
     "Accounted (with assumed tails)",
     0.12665,
-    "searched (4% estimated)"
+    "searched (4% estimated)",
+    "Salad and Vast"
    ],
    [
     "D2",
     "Phase 2",
     "Machine time",
     0.08392,
-    "searched (27% estimated)"
+    "searched (27% estimated)",
+    "Salad and Vast"
    ],
    [
     "D2",
     "Phase 2",
     "Accounted (with assumed tails)",
     0.11189,
-    "searched (27% estimated)"
+    "searched (27% estimated)",
+    "Salad and Vast"
    ],
    [
     "D4",
     "Phase 2",
     "Machine time",
     0.07882,
-    "searched (17% estimated)"
+    "searched (17% estimated)",
+    "Salad only"
    ],
    [
     "D4",
     "Phase 2",
     "Accounted (with assumed tails)",
     0.10913,
-    "searched (17% estimated)"
+    "searched (17% estimated)",
+    "Salad only"
    ],
    [
     "D5",
     "Phase 2",
     "Machine time",
     0.06582,
-    "searched (21% estimated)"
+    "searched (21% estimated)",
+    "Salad only"
    ],
    [
     "D5",
     "Phase 2",
     "Accounted (with assumed tails)",
     0.08891,
-    "searched (21% estimated)"
+    "searched (21% estimated)",
+    "Salad only"
    ],
    [
     "E1",
     "Phase 3",
     "Machine time",
     0.06712,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad only"
    ],
    [
     "E1",
     "Phase 3",
     "Accounted (with assumed tails)",
     0.1067,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad only"
    ],
    [
     "E2",
     "Phase 3",
     "Machine time",
     0.19353,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Vast only"
    ],
    [
     "E2",
     "Phase 3",
     "Accounted (with assumed tails)",
     0.24209,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Vast only"
    ],
    [
     "E3",
     "Phase 3",
     "Machine time",
     0.07326,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad only"
    ],
    [
     "E3",
     "Phase 3",
     "Accounted (with assumed tails)",
     0.11979,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad only"
    ],
    [
     "E4",
     "Phase 3",
     "Machine time",
     0.06895,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad only"
    ],
    [
     "E4",
     "Phase 3",
     "Accounted (with assumed tails)",
     0.11275,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad only"
    ],
    [
-    "Block 5",
+    "D=64 main run",
     "Phase 4",
     "Machine time",
     0.12527,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad and Vast"
    ],
    [
-    "Block 5",
+    "D=64 main run",
     "Phase 4",
     "Accounted (with assumed tails)",
     0.15341,
-    "measured stat-line tries"
+    "measured stat-line tries",
+    "Salad and Vast"
    ]
   ]
  },
  "cmp_card_rates": {
-  "note": "Per-card try rate (log2 tries/s) of the RTX 5080, 3090 and 4080 through the campaign's kernel versions: in-task rates from verified tasks (phases 1-2, median over machines, bootstrap 95% interval where the part gives one) and sustained rates from stat lines (phase 4, median over machines, bootstrap 95% interval). Phase 4 ran the code's auto kernel choice (no override in scripts/powchain_programme_d64.json), as D5. Each row names its fact id. build_cmp.py.",
+  "note": "Per-card try rate (log2 tries/s) of the RTX 5080, 3090 and 4080 through the campaign's kernel versions: in-task rates from verified tasks (phases 1-2, median over machines, bootstrap 95% interval where the part gives one) and sustained rates from stat lines (phase 4, median over machines, bootstrap 95% interval). Phase 4 ran the code's auto kernel choice (no override in scripts/powchain_programme_d64.json), as D5. Each row names its fact id. n: machines behind the rate (phase 1: the audit's facts/perf/claims.csv card.*.rate n; run 1: its 11 rented machines, the rate being the run's tries over their search time). kernel_no: the report's kernel numbers (1 mont32, 2 eo, 3 shoup, 4 shoup with the lookup schedule pipe or pipe_csb_fence). build_cmp.py.",
   "columns": [
    "label",
    "card",
@@ -286,7 +315,8 @@
    "hi",
    "n",
    "method",
-   "fact"
+   "fact",
+   "kernel_no"
   ],
   "rows": [
    [
@@ -299,9 +329,10 @@
     28.5155,
     null,
     null,
-    null,
-    "in-task (verified tasks)",
-    "p1.run1.card_rate_log2"
+    11,
+    "in-task (run's tries over its machines' search time)",
+    "p1.run1.card_rate_log2",
+    1
    ],
    [
     "R0, Vast, mont32 (1 machine)",
@@ -315,7 +346,8 @@
     null,
     1,
     "in-task (verified tasks)",
-    "p1.r0.rate_log2"
+    "p1.r0.rate_log2",
+    1
    ],
    [
     "run 5, Vast, mont32",
@@ -327,9 +359,10 @@
     28.9057,
     28.8723,
     28.9509,
-    null,
+    11,
     "in-task (verified tasks)",
-    "p1.run5.vast_rate_log2"
+    "p1.run5.vast_rate_log2",
+    1
    ],
    [
     "R0b, Vast, eo (1 machine)",
@@ -343,7 +376,8 @@
     null,
     1,
     "in-task (verified tasks)",
-    "p1.r0b.rate_log2"
+    "p1.r0b.rate_log2",
+    2
    ],
    [
     "P1-D56, Vast, eo",
@@ -355,9 +389,10 @@
     29.0798,
     29.0539,
     29.2273,
-    null,
+    15,
     "in-task (verified tasks)",
-    "p1.d56.vast_rate_log2"
+    "p1.d56.vast_rate_log2",
+    2
    ],
    [
     "P1-D56, Salad, eo",
@@ -369,9 +404,10 @@
     29.1804,
     29.0757,
     29.2609,
-    null,
+    5,
     "in-task (verified tasks)",
-    "p1.d56.salad_rate_log2"
+    "p1.d56.salad_rate_log2",
+    2
    ],
    [
     "D2, Vast, shoup",
@@ -385,7 +421,8 @@
     29.4285,
     11.0,
     "in-task (verified tasks)",
-    "p2.rate.d2_5080_vast_log2"
+    "p2.rate.d2_5080_vast_log2",
+    3
    ],
    [
     "D2, Salad, shoup",
@@ -399,7 +436,8 @@
     29.4337,
     37.0,
     "in-task (verified tasks)",
-    "p2.rate.d2_5080_salad_log2"
+    "p2.rate.d2_5080_salad_log2",
+    3
    ],
    [
     "D4, Salad, shoup",
@@ -413,7 +451,8 @@
     29.4442,
     24.0,
     "in-task (verified tasks)",
-    "p2.rate.d4_5080_salad_log2"
+    "p2.rate.d4_5080_salad_log2",
+    3
    ],
    [
     "D5, Salad, shoup + pipe",
@@ -427,7 +466,8 @@
     29.4932,
     32.0,
     "in-task (verified tasks)",
-    "p2.rate.d5_5080_salad_log2"
+    "p2.rate.d5_5080_salad_log2",
+    4
    ],
    [
     "Block 5, Vast, shoup + pipe",
@@ -441,7 +481,8 @@
     29.359,
     84.0,
     "sustained (stat lines)",
-    "d64.b5.vast.rate"
+    "d64.b5.vast.rate",
+    4
    ],
    [
     "Block 5, Salad, shoup + pipe",
@@ -455,7 +496,8 @@
     29.4728,
     51.0,
     "sustained (stat lines)",
-    "d64.b5.salad.rate"
+    "d64.b5.salad.rate",
+    4
    ],
    [
     "D4, Salad, eo",
@@ -469,7 +511,8 @@
     28.3758,
     32.0,
     "in-task (verified tasks)",
-    "p2.rate.d4_3090_salad_log2"
+    "p2.rate.d4_3090_salad_log2",
+    2
    ],
    [
     "D5, Salad, shoup + pipe_csb_fence",
@@ -483,7 +526,8 @@
     29.0762,
     28.0,
     "in-task (verified tasks)",
-    "p2.rate.d5_3090_salad_log2"
+    "p2.rate.d5_3090_salad_log2",
+    4
    ],
    [
     "Block 3, Salad, K = 2^22",
@@ -497,7 +541,8 @@
     29.1083,
     3.0,
     "sustained (stat lines)",
-    "d64.k.3090.K22.N1024.rate"
+    "d64.k.3090.K22.N1024.rate",
+    4
    ],
    [
     "Block 2, Salad, D=52",
@@ -511,7 +556,8 @@
     29.182,
     3.0,
     "sustained (stat lines)",
-    "d64.hw.3090.salad.D52.rate"
+    "d64.hw.3090.salad.D52.rate",
+    4
    ],
    [
     "Block 2, Salad, D=64",
@@ -525,7 +571,8 @@
     29.0766,
     3.0,
     "sustained (stat lines)",
-    "d64.hw.3090.salad.D64.rate"
+    "d64.hw.3090.salad.D64.rate",
+    4
    ]
   ]
  },

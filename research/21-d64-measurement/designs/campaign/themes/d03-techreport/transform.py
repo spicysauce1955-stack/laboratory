@@ -6,9 +6,11 @@
    number is the theme's identifier, drawn by CSS (it is not document text).
 2. A front-matter abstract, if any, follows the title page under "Abstract".
 3. Key figures (dl) become a ruled three-column table with the content's own column names.
-4. Figure captions are set in the report's style: "Figure n." then the title, the caption and
-   the headline as one paragraph under the chart (the head label is dropped: it repeats the
-   caption's label).
+4. Each figure keeps its finding (the headline) as the line above the chart, the most
+   prominent line of the figure. The caption under the chart is set in the report's style:
+   "Figure n." then the short title, the "what it shows" sentence and the caption as one
+   paragraph (the head label is dropped: it repeats the caption's label); "why it matters"
+   follows as its own line.
 5. An empty container for the contents page and the lists of figures and tables is placed
    before section 1 (genre.js fills it from the rendered headings and captions).
 """
@@ -99,10 +101,14 @@ def _keyfigures(m: re.Match) -> str:
 
 def _figure(m: re.Match) -> str:
     fig = m.group(0)
+    if not re.search(r'<header class="c-fig-head">', fig) or '<figcaption class="c-fig-caption"' not in fig:
+        return fig
+    rd = re.search(r'<p class="c-fig-reads">(.*?)</p>\n?', fig, re.S)
+    wy = re.search(r'<p class="c-fig-why">(.*?)</p>\n?', fig, re.S)
+    for x in sorted([x for x in (rd, wy) if x], key=lambda x: -x.start()):
+        fig = fig[:x.start()] + fig[x.end():]
     head = re.search(r'<header class="c-fig-head">(.*?)</header>\s*', fig, re.S)
     cap = re.search(r'(<figcaption class="c-fig-caption"[^>]*>)(.*?)(</figcaption>)', fig, re.S)
-    if not head or not cap:
-        return fig
     title_p = _inner(r'<p class="c-fig-title">(.*?)</p>', head.group(1)) or ""
     title = re.sub(r'<span class="c-fig-label c-fig-label-head">[^<]*</span>\s*', "", title_p, count=1)
     headline = _inner(r'<p class="c-fig-headline">(.*?)</p>', head.group(1))
@@ -111,17 +117,24 @@ def _figure(m: re.Match) -> str:
         title = title.replace('<span class="c-fig-title-text">', '<span class="c-fig-title-text tr-stop">', 1)
     cap_inner = cap.group(2)
     lab = re.match(r'(\s*<span class="c-fig-label c-fig-label-cap">[^<]*</span>)\s*(.*)', cap_inner, re.S)
+    reads = ""
+    if rd:
+        rp = re.sub(r"<[^>]+>", "", rd.group(1)).strip()
+        reads = (f'<span class="c-fig-reads{" tr-stop" if rp and rp[-1] not in ".?!" else ""}">'
+                 f'{rd.group(1)}</span> ')
     if lab:
-        cap_inner = f"{lab.group(1)} {title} {lab.group(2)}"
+        cap_inner = f"{lab.group(1)} {title} {reads}{lab.group(2)}"
     else:
-        cap_inner = f"{title} {cap_inner}"
+        cap_inner = f"{title} {reads}{cap_inner}"
+    lead = ""
     if headline:
         hp = re.sub(r"<[^>]+>", "", headline).strip()
         stop = " tr-stop" if hp and hp[-1] not in ".?!" else ""
-        cap_inner += f' <span class="c-fig-headline{stop}">{headline}</span>'
-    fig = fig[:head.start()] + fig[head.end():]
+        lead = f'<header class="c-fig-head"><p class="c-fig-headline{stop}">{headline}</p></header>\n'
+    fig = fig[:head.start()] + lead + fig[head.end():]
+    why = f'\n<p class="c-fig-why">{wy.group(1)}</p>' if wy else ""
     fig = re.sub(r'(<figcaption class="c-fig-caption"[^>]*>)(.*?)(</figcaption>)',
-                 lambda c: c.group(1) + cap_inner + c.group(3), fig, count=1, flags=re.S)
+                 lambda c: c.group(1) + cap_inner + c.group(3) + why, fig, count=1, flags=re.S)
     return fig
 
 

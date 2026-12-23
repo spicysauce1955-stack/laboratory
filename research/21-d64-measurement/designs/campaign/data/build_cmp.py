@@ -30,6 +30,7 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parent
 WT = Path("/home/user/.superset/projects/laboratory/.worktrees")
 ERUNS = WT / "e-run/runs"
+PERF_CLAIMS = WT / "hit-stats/.superpowers/handoff-2026-12-22/facts/perf/claims.csv"
 E_RUNS = [("E1", "20261222-145947-e21b88"), ("E2", "20261222-145839-a37830"),
           ("E3", "20261222-163515-8c744e"), ("E4", "20261222-175056-cbb33b")]
 TAIL_S = {"salad": 1860.0, "vast": 600.0, "runpod": 300.0}
@@ -139,6 +140,7 @@ def main() -> int:
 
     # ------------------------------------------------------------------ E1-E4 split
     e_split = {}
+    e_prov: dict[str, set] = {}
     for lab, rid in E_RUNS:
         st = json.loads((ERUNS / rid / "fleet_state.json").read_text())
         end = ts(st["observed_at"])
@@ -155,6 +157,7 @@ def main() -> int:
         spent = fv(f"en.{lab}.spent_usd")
         assert abs(rented + tail - spent) < 0.005, (lab, rented, tail, spent)
         e_split[lab] = (rented, tail)
+        e_prov[lab] = {m["provider"] for m in st["machines"].values()}
         src = f"e-run/runs/{rid}/fleet_state.json (billed_dph x rented time; x tail)"
         fact(f"en.{lab}.machine", rented, "USD", "derived", src)
         fact(f"en.{lab}.tail", tail, "USD", "assumed", src + "; tail assumed")
@@ -213,7 +216,10 @@ def main() -> int:
         fact(f"cost.{key}.cap", caps[key], "USD", "measured", SOURCES["caps"][2])
         fact(f"cost.{key}.share_of_cap", part_total[key] / caps[key], "fraction", "derived",
              "part total / cap")
-    spend_rows.append([DROPLETS, "Watcher droplets (listed price)", round(droplet1 + d2_usd, 4)])
+        fact(f"cost.{key}.runs_share_of_cap", runs_total / caps[key], "fraction", "derived",
+             "the phase's runs (machine time + assumed tails) / cap")
+    # The watcher droplets ($0.21, facts cmp.cost.droplet1/2) are not a row here: CMP-F2 draws the
+    # four phases, and the chart library builds a stack's legend from every row, filtered or not.
     fact("cost.droplet1", droplet1, "USD", "derived",
          "p1.cost.watcher.accounted (listed $0.009/h x 13.3 h; spend.md:12)")
     fact("cost.droplet2", d2_usd, "USD", "estimated",
@@ -224,6 +230,10 @@ def main() -> int:
          SOURCES["droplet_price"][2])
     tot = {c: sum(spend[k][c] for k in spend) for c in ("machine", "salad_tail", "other_tail")}
     runs_all = sum(tot.values())
+    # CMP-F2's fifth bar: every run of the campaign, so the Salad-tail callout points at the
+    # $57.03 it names (round 2c, critic-fable-figures m3)
+    for c, cl in comp:
+        spend_rows.append(["All runs", cl, tot[c]])
     parts_all = sum(part_total.values())
     ledger_all = sum(ledger.values())
     fact("cost.machine", tot["machine"], "USD", "derived", "sum of cmp.cost.*.machine")
@@ -253,6 +263,11 @@ def main() -> int:
          "parts' totals if Salad billed no tail")
     fact("cost.salad_tail_x2", parts_all + tot["salad_tail"], "USD", "derived",
          "parts' totals if Salad's tail were twice the assumed 1,860 s")
+    # the same scenarios on the runs' basis (plan section 2: the campaign's spend is cmp.cost.runs)
+    fact("cost.salad_tail_x0_runs", runs_all - tot["salad_tail"], "USD", "derived",
+         "every run's spend if Salad billed no tail: cmp.cost.runs - cmp.cost.salad_tail")
+    fact("cost.salad_tail_x2_runs", runs_all + tot["salad_tail"], "USD", "derived",
+         "every run's spend if Salad's tail were twice the assumed 1,860 s: cmp.cost.runs + cmp.cost.salad_tail")
     fact("cost.droplets", droplet1 + d2_usd, "USD", "estimated", "droplet 1 + droplet 2")
     fact("cost.salad_tail_pre_d64", tot["salad_tail"] - spend["d64"]["salad_tail"], "USD",
          "assumed", "phases 1-3 Salad tails")
@@ -305,11 +320,31 @@ def main() -> int:
              "machine $ / (tries / 2^40)")
         fact(f"cpt.{k}.accounted", row[4], "USD per 2^40 tries", "derived",
              "accounted $ / (tries / 2^40); tails assumed")
+    # providers each run rented (CMP-F4 colours its bars by them)
+    def mix(salad, vast):
+        assert salad or vast
+        return "Salad and Vast" if salad and vast else "Salad only" if salad else "Vast only"
+    p2d = load("p2.json")["p2_params_d"]
+    p2prov = {r[0]: r[p2d["columns"].index("providers")] for r in p2d["rows"]}
+    vendor_mix = {
+        "P1-D56": mix(fv("p1.d56.rented_salad") > 0, fv("p1.d56.rented_vast") > 0),
+        "D2": mix(fv("p2.d2.rented_salad") > 0, fv("p2.d2.rented_vast") > 0),
+        "D4": mix("salad" in p2prov["D4"], "vast" in p2prov["D4"]),
+        "D5": mix("salad" in p2prov["D5"], "vast" in p2prov["D5"]),
+        "Block 5": mix(fv("d64.cost.block5.salad") > 0, fv("d64.cost.block5.vast") > 0),
+    }
+    for lab, _ in E_RUNS:
+        assert e_prov[lab] <= {"salad", "vast"}, (lab, e_prov[lab])
+        vendor_mix[lab] = mix("salad" in e_prov[lab], "vast" in e_prov[lab])
+    assert vendor_mix["E2"] == "Vast only" and vendor_mix["P1-D56"] == "Salad and Vast"
+    display = {"Block 5": "D=64 main run"}
     cpt_ds_rows = []
     for row in cpt:
-        cpt_ds_rows.append([row[0], row[1], "Machine time", round(row[3], 5), row[5]])
-        cpt_ds_rows.append([row[0], row[1], "Accounted (with assumed tails)",
-                            round(row[4], 5), row[5]])
+        name = display.get(row[0], row[0])
+        cpt_ds_rows.append([name, row[1], "Machine time", round(row[3], 5), row[5],
+                            vendor_mix[row[0]]])
+        cpt_ds_rows.append([name, row[1], "Accounted (with assumed tails)",
+                            round(row[4], 5), row[5], vendor_mix[row[0]]])
 
     # ------------------------------------------------------------------ rate per card
     def rate(label, card, provider, kernel, run, phase, k, lo=None, hi=None, n=None, method=""):
@@ -328,22 +363,31 @@ def main() -> int:
                 v.get("n"), method, k]
 
     IT, SU = "in-task (verified tasks)", "sustained (stat lines)"
+    # machines behind the phase-1 rates: the audit's card-rate claims (n = "k machines / t tasks");
+    # run 1's rate is the run's tries over its machines' search time, all 11 rented machines
+    import csv as _csv
+    perf_n = {}
+    with open(PERF_CLAIMS, newline="") as fh:
+        for row in _csv.DictReader(fh):
+            if row["id"].startswith("card.") and row["id"].endswith(".rate"):
+                perf_n[row["id"]] = int(row["n"].split()[0])
     cr = [
         rate("run 1, Vast, mont32", "RTX 4080", "Vast", "mont32", "run 1", "Phase 1",
-             "p1.run1.card_rate_log2", method=IT),
+             "p1.run1.card_rate_log2", n=int(fv("p1.run1.machines_rented")),
+             method="in-task (run's tries over its machines' search time)"),
         rate("R0, Vast, mont32 (1 machine)", "RTX 5080", "Vast", "mont32", "R0", "Phase 1",
              "p1.r0.rate_log2", n=1, method=IT),
         rate("run 5, Vast, mont32", "RTX 5080", "Vast", "mont32", "run 5", "Phase 1",
              "p1.run5.vast_rate_log2", "p1.run5.vast_rate_lo_log2", "p1.run5.vast_rate_hi_log2",
-             method=IT),
+             n=perf_n["card.run5.vast.RTX5080.rate"], method=IT),
         rate("R0b, Vast, eo (1 machine)", "RTX 5080", "Vast", "eo", "R0b", "Phase 1",
              "p1.r0b.rate_log2", n=1, method=IT),
         rate("P1-D56, Vast, eo", "RTX 5080", "Vast", "eo", "P1-D56", "Phase 1",
              "p1.d56.vast_rate_log2", "p1.d56.vast_rate_lo_log2", "p1.d56.vast_rate_hi_log2",
-             method=IT),
+             n=perf_n["card.P1-D56.vast.RTX5080.rate"], method=IT),
         rate("P1-D56, Salad, eo", "RTX 5080", "Salad", "eo", "P1-D56", "Phase 1",
              "p1.d56.salad_rate_log2", "p1.d56.salad_rate_lo_log2", "p1.d56.salad_rate_hi_log2",
-             method=IT),
+             n=perf_n["card.P1-D56.salad.RTX5080.rate"], method=IT),
         rate("D2, Vast, shoup", "RTX 5080", "Vast", "shoup", "D2", "Phase 2",
              "p2.rate.d2_5080_vast_log2", "p2.rate.d2_5080_vast_log2_lo",
              "p2.rate.d2_5080_vast_log2_hi", n=fv("p2.rate.d2_5080_vast_n"), method=IT),
@@ -373,8 +417,11 @@ def main() -> int:
         rate_ci("Block 2, Salad, D=64", "RTX 3090", "Salad", "shoup + pipe_csb_fence", "block 2",
                 "Phase 4", "d64.hw.3090.salad.D64.rate", SU),
     ]
+    # the report's kernel numbers: 1 mont32, 2 eo, 3 shoup, 4 shoup + the lookup schedule
+    KNO = {"mont32": 1, "eo": 2, "shoup": 3, "shoup + pipe": 4, "shoup + pipe_csb_fence": 4}
+    cr = [r + [KNO[r[3]]] for r in cr]
     rate_cols = ["label", "card", "provider", "kernel", "run", "phase", "log2_rate", "lo", "hi",
-                 "n", "method", "fact"]
+                 "n", "method", "fact", "kernel_no"]
     # derived gains (ratios of rates; log2 differences)
     g5080_mont_shoup_pipe = 2 ** (fv("p2.rate.d5_5080_salad_log2") - fv("p1.run5.vast_rate_log2"))
     g5080_eo = 2 ** (fv("p1.d56.salad_rate_log2") - fv("p1.run5.vast_rate_log2"))
@@ -384,6 +431,8 @@ def main() -> int:
          "2^(p2.rate.d5_5080_salad_log2 - p1.run5.vast_rate_log2); different hosts and vendors")
     fact("rate.5080.mont32_to_eo", g5080_eo, "x", "derived",
          "2^(p1.d56.salad_rate_log2 - p1.run5.vast_rate_log2)")
+    fact("rate.5080.mont32_to_eo_vast", 2 ** (fv("p1.d56.vast_rate_log2") - fv("p1.run5.vast_rate_log2")), "x",
+         "derived", "2^(p1.d56.vast_rate_log2 - p1.run5.vast_rate_log2); same vendor, different hosts")
     fact("rate.5080.d5_to_b5_salad", g5080_b5, "x", "derived",
          "2^(d64.b5.salad.rate - p2.rate.d5_5080_salad_log2); in-task against sustained")
     fact("rate.3090.d5_to_b3", g3090_b3, "x", "derived",
@@ -514,8 +563,9 @@ def main() -> int:
                     "lab's assumed billing after each delete (Salad 1,860 s, Vast 600 s, RunPod "
                     "300 s per machine). Phase 1 from p1.cost.* less its watcher droplet; phase 2 "
                     "from p2.spend.*; phase 3 from E1-E4 fleet_state.json; phase 4 from "
-                    "d64_cost_by_block. Watcher droplets: droplet 1 as booked by phase 1 ($0.12), "
-                    "droplet 2 estimated at the listed price (in no part's total). build_cmp.py.",
+                    "d64_cost_by_block; 'All runs' is the sum of the four. The two watcher droplets (droplet 1 as booked by phase 1, "
+                    "$0.12; droplet 2 estimated at the listed price, in no part's total) are in "
+                    "facts cmp.cost.droplet1 and cmp.cost.droplet2, not in this dataset. build_cmp.py.",
             "columns": ["phase", "component", "usd"],
             "rows": spend_rows,
         },
@@ -533,8 +583,11 @@ def main() -> int:
                     "(phases 1-2, partly estimated) or measured stat-line tries (phases 3-4). "
                     "Sources: p1.d56.usd2p40_*, p2.d*.usd40_*, p2.d*.accounted / tries, "
                     "E1-E4 fleet_state.json split / en.E*.tries_log2, d64.cost.block5.* / "
-                    "d64.b5.log2_tries. build_cmp.py.",
-            "columns": ["run", "phase", "basis", "usd_per_2p40", "tries"],
+                    "d64.b5.log2_tries. vendor_mix: the providers the run rented (P1-D56: "
+                    "p1.d56.rented_*; D2: p2.d2.rented_*; D4, D5: p2_params_d providers; E1-E4: "
+                    "their fleet_state.json machines; the D=64 main run, block 5: "
+                    "d64.cost.block5.salad and .vast). build_cmp.py.",
+            "columns": ["run", "phase", "basis", "usd_per_2p40", "tries", "vendor_mix"],
             "rows": cpt_ds_rows,
         },
         "cmp_card_rates": {
@@ -543,8 +596,11 @@ def main() -> int:
                     "median over machines, bootstrap 95% interval where the part gives one) and "
                     "sustained rates from stat lines (phase 4, median over machines, bootstrap "
                     "95% interval). Phase 4 ran the code's auto kernel choice (no override in "
-                    "scripts/powchain_programme_d64.json), as D5. Each row names its fact id. "
-                    "build_cmp.py.",
+                    "scripts/powchain_programme_d64.json), as D5. Each row names its fact id. n: "
+                    "machines behind the rate (phase 1: the audit's facts/perf/claims.csv card.*.rate "
+                    "n; run 1: its 11 rented machines, the rate being the run's tries over their "
+                    "search time). kernel_no: the report's kernel numbers (1 mont32, 2 eo, 3 shoup, "
+                    "4 shoup with the lookup schedule pipe or pipe_csb_fence). build_cmp.py.",
             "columns": rate_cols,
             "rows": cr,
         },
@@ -559,70 +615,93 @@ def main() -> int:
                       round(r[9], 4), r[10], r[11], round(100 * r[8], 2)] for r in d56],
         },
     }
+    def cv(k: str) -> float:
+        return float(facts["cmp." + k]["value"])
+
+    phase_names = {"Phase 1": "1. Proof of concept", "Phase 2": "2. Vendors, kernels, hardware",
+                   "Phase 3": "3. Slow D=56 endings", "Phase 4": "4. D=64 measurement",
+                   "All runs": f"All {cv('runs.total'):.0f} runs"}
     figures = [
-        {"id": "CMP-F1", "type": "timeline", "dataset": "cmp_runs",
-         "title": "Every run of the campaign, 21–23 December 2026 (UTC)",
-         "headline": "117 runs in four phases over 34 hours; the two watcher droplets ran "
-                     "beside the Salad runs",
-         "caption": "One bar per run from its start to its end (phases 1–3: the manifest's start "
-                    "and end, the loop clock; phase 4: the orchestrator's launch and done "
-                    "events). Probes of a few minutes are drawn at a minimum width. The second "
-                    "droplet's end is a lower bound (deleted between 00:50 and 00:59).",
-         "source": "Data: p1-runs.json, p2-runs.json, en-runs.json, d64-runs.json (merged in "
-                   "cmp-runs.json by build_cmp.py)",
-         "x": {"label": "UTC", "scale": "time"}, "y": {"label": "Phase"},
-         "roles": {"label": "label", "start": "start_utc", "end": "end_utc", "group": "group",
-                   "note": "notes"},
-         "filter": None, "reference": None, "annotations": [],
-         "facts": ["cmp.runs.total", "cmp.span.hours"]},
         {"id": "CMP-F2", "type": "bars", "dataset": "cmp_spend",
-         "title": "Accounted spend by phase and component",
-         "headline": "Of the $274.44 the 117 runs cost, $196.31 was machine time and $78.12 "
-                     "assumed billing tails, $57.03 of them Salad's",
-         "caption": "USD. Machine time: billed $/h × rented time (Salad at its list price, "
-                    "assumed billed). Tails: the lab's assumed billing after each delete (Salad "
-                    "1,860 s, Vast 600 s, RunPod 300 s per machine), not invoices. Watcher "
-                    "droplets: the first as booked by phase 1, the second estimated at the "
-                    "listed price.",
-         "source": "Data: cmp_spend (build_cmp.py from p1-facts, p2-facts, d64.json and E1–E4 "
-                   "fleet_state.json)",
-         "x": {"label": "Phase"}, "y": {"label": "Accounted $", "unit": "$", "scale": "linear",
-                                        "min": 0},
+         "title": "Spend by phase in the lab's accounting",
+         "headline": (f"${cv('cost.salad_tail'):.2f} of the runs' ${cv('cost.runs'):.2f} "
+                      f"({cv('cost.salad_tail_share') * 100:.0f}%) is Salad billing time that was assumed, "
+                      "never read"),
+         "reads": ("Each bar is one phase's spend in the lab's accounting, and the last bar all 117 runs, split "
+                   "into machine time and the billing assumed after each machine was deleted."),
+         "why": (f"Conclusion 5: if Salad bills no tail the runs cost ${cv('cost.salad_tail_x0_runs'):.2f}, "
+                 f"and if it bills twice the assumed tail ${cv('cost.salad_tail_x2_runs'):.2f}, so one "
+                 "Salad invoice settles the true spend."),
+         "caption": (f"Tails: Salad {fv('p2.salad_tail_s'):,.0f} s, Vast {fv('p2.vast_tail_s'):,.0f} s, "
+                     f"RunPod {fv('p2.runpod_tail_s'):,.0f} s per machine, assumed."),
+         "source": ("Data: every run's manifest and fleet record (machines, $/h, rented time), summed by "
+                    "phase."),
+         "orientation": "h",
+         "x": {"col": "usd", "label": "Spend in the lab's accounting", "unit": "$", "scale": "linear",
+               "min": 0, "max": 300},
+         "y": {"col": "phase", "label": "Phase"},
          "roles": {"label": "phase", "value": "usd", "stack": "component"},
-         "filter": None, "reference": None, "annotations": [],
-         "facts": ["cmp.cost.runs", "cmp.cost.machine", "cmp.cost.tails",
-                   "cmp.cost.salad_tail", "cmp.runs.total"]},
-        {"id": "CMP-F3", "type": "interval_dots", "dataset": "cmp_card_rates",
-         "title": "Try rate per card through the kernel versions, phase 1 to phase 4",
-         "headline": "The RTX 5080 went from 2^28.91 tries/s on mont32 to 2^29.45 on shoup with "
-                     "the pipe schedule (1.46 times); the D=64 programme's Salad RTX 5080s ran at "
-                     "0.99 of D5's rate",
-         "caption": "Median per-card rate over the machines of a run, with its bootstrap 95% "
-                    "interval over machines where one exists (R0, R0b and run 1: no interval). "
-                    "Phases 1–2: in-task rates of verified tasks; phase 4: sustained rates from "
-                    "the stat lines, a different estimator. Rates of different runs also differ "
-                    "by host population and vendor, so a step between two rows is not a paired "
-                    "kernel gain (those are in [[tab:P2-T5]] and [[tab:P2-T6]]).",
-         "source": "Data: cmp_card_rates (each row names its fact id)",
-         "x": {"label": "Rate per card", "unit": "tries/s", "scale": "pow2"},
-         "y": {"label": "Run, vendor, kernel"},
-         "roles": {"label": "label", "value": "log2_rate", "lo": "lo", "hi": "hi",
-                   "group": "card"},
-         "filter": None, "reference": None, "annotations": [],
-         "facts": ["cmp.rate.5080.mont32_to_shoup_pipe"]},
+         "filter": None,
+         "labels": phase_names,
+         "colors": {"Machine time": 6, "Assumed Salad tail": 4, "Assumed Vast and RunPod tails": 5},
+         "value_labels": False,
+         "column_labels": {"phase": "Phase", "component": "Component", "usd": "USD"},
+         "reference": None,
+         "callouts": [
+             {"label": "Phase 1", "side": "e", "text": (f"${cv('cost.p1.runs'):.2f} of a "
+                                                        f"${cv('cost.p1.cap'):.0f} cap")},
+             {"label": "Phase 2", "side": "e", "text": (f"${cv('cost.p2.runs'):.2f} of "
+                                                        f"${cv('cost.p2.cap'):.0f}")},
+             {"label": "Phase 3", "side": "e", "text": (f"${cv('cost.en.runs'):.2f} of "
+                                                        f"${cv('cost.en.cap'):.0f}")},
+             {"label": "Phase 4", "side": "e", "text": (f"${fv('d64.cost.total_ledger'):.2f} of "
+                                                        f"${cv('cost.d64.cap'):.0f}")},
+             {"label": "All runs", "series": "Assumed Salad tail", "side": "n",
+              "text": (f"Salad tails: ${cv('cost.salad_tail'):.2f} = "
+                       f"{cv('cost.salad_tail_share') * 100:.0f}% of ${cv('cost.runs'):.2f}")}],
+         "facts": ["cmp.cost.salad_tail", "cmp.cost.runs", "cmp.cost.salad_tail_share",
+                   "cmp.cost.salad_tail_x0_runs", "cmp.cost.salad_tail_x2_runs", "cmp.cost.p1.runs",
+                   "cmp.cost.p1.cap", "cmp.cost.p2.runs", "cmp.cost.p2.cap", "cmp.cost.en.runs",
+                   "cmp.cost.en.cap", "d64.cost.total_ledger", "cmp.cost.d64.cap", "p2.salad_tail_s",
+                   "p2.vast_tail_s", "p2.runpod_tail_s", "cmp.runs.total"]},
         {"id": "CMP-F4", "type": "bars", "dataset": "cmp_cost_per_try",
-         "title": "Dollars per 2^40 tries of every D=56 run and the D=64 main run",
-         "headline": "Machine time per 2^40 tries ran from $0.066 (D5, Salad only) to $0.194 "
-                     "(E2, Vast only); D=64 block 5, mostly Vast, sat between at $0.125",
-         "caption": "Machine time = billed $/h × rented time over tries; accounted adds the "
-                    "assumed billing tails. Tries: searched, partly estimated, in phases 1–2; "
-                    "measured stat-line tries in phases 3–4. One run per bar, no interval.",
-         "source": "Data: cmp_cost_per_try (build_cmp.py)",
-         "x": {"label": "Run"}, "y": {"label": "$ per 2^40 tries", "unit": "$",
-                                      "scale": "linear", "min": 0},
-         "roles": {"label": "run", "value": "usd_per_2p40", "series": "basis"},
-         "filter": None, "reference": None, "annotations": [],
-         "facts": ["cmp.cpt.d5.machine", "cmp.cpt.e2.machine", "cmp.cpt.block5.machine"]},
+         "title": "Machine cost per try, every D=56 run and the D=64 main run",
+         "headline": (f"Salad-only runs cost ${cv('cpt.d5.machine'):.3f}–{cv('cpt.d4.machine'):.3f} per 2^40 "
+                      f"tries; the Vast-only run ${cv('cpt.e2.machine'):.3f}"),
+         "reads": ("Each bar is one run's machine time per 2^40 tries, coloured by the providers it rented: the "
+                   "phase-1 D=56 run P1-D56, the phase-2 D=56 runs D2, D4 and D5, the four pre-registered "
+                   "phase-3 runs E1–E4 (E2 the Vast-only control) and the D=64 main run."),
+         "why": ("Conclusion 4: these runs differ in cards as well as providers, so the provider's own share is "
+                 "read on one card in the D=64 main run, where Vast cost "
+                 f"{fv('d64.b5.vast_over_salad.intask'):.2f} times Salad while searching."),
+         "caption": ("Machine time = billed $/h × rented time, over tries searched (partly estimated) in "
+                     "phases 1–2 and measured stat-line tries in phases 3–4; one run per bar, no "
+                     "interval. The phase-3 Salad runs added RTX 5090s to D5's card mix; E2 rented "
+                     "RTX 5080s only."),
+         "source": ("Data: each run's fleet record (machines, $/h, rented time) and its tries searched or "
+                    "counted in stat lines."),
+         "orientation": "h",
+         "x": {"col": "usd_per_2p40", "label": "Machine time per 2^40 tries", "unit": "$",
+               "scale": "linear", "min": 0, "max": 0.25, "decimals": 3},
+         "y": {"col": "run", "label": "Run, in time order"},
+         "roles": {"label": "run", "value": "usd_per_2p40", "series": "vendor_mix"},
+         "filter": [{"col": "basis", "eq": "Machine time"}],
+         "colors": {"Salad only": 1, "Vast only": 2, "Salad and Vast": 5},
+         "column_labels": {"run": "Run", "vendor_mix": "Providers rented", "phase": "Phase",
+                           "usd_per_2p40": "$ per 2^40 tries, machine time", "basis": "Basis"},
+         "reference": None,
+         # one callout: a leader from a bar's end crosses that bar's own value label unless it climbs
+         # steeply into a row whose bar is short, which only the D=64 main run's row has (above it,
+         # E4); the 46% fall to D5 is in the text, not on this chart (round 2c)
+         "callouts": [
+             {"label": "D=64 main run", "side": "ne", "dx": 6, "dy": -24, "width": 120,
+              "text": (f"${fv('d64.cost.block5.vast'):.2f} of its "
+                       f"${fv('d64.cost.block5.ledger_delta'):.2f} on Vast")}],
+         "facts": ["cmp.cpt.d5.machine", "cmp.cpt.d4.machine", "cmp.cpt.e2.machine",
+                   "d64.b5.vast_over_salad.intask",
+                   "cmp.cpt.block5.machine", "d64.cost.block5.vast", "d64.cost.block5.ledger_delta",
+                   "p1.d56.rented_vast", "p1.d56.rented_salad", "p2.d2.rented_salad",
+                   "p2.d2.rented_vast", "d64.cost.block5.salad"]},
     ]
     (OUT / "cmp.json").write_text(json.dumps(datasets, indent=1, ensure_ascii=False) + "\n")
     (OUT / "cmp-figures.json").write_text(json.dumps(figures, indent=1, ensure_ascii=False) + "\n")

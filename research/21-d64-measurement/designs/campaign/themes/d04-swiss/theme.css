@@ -23,17 +23,22 @@
   --c-hover: light-dark(rgba(0, 0, 0, .04), rgba(255, 255, 255, .06));
   --c-tip-bg: var(--bg);
   --c-tip-border: var(--ink);
-  --series-1: var(--red);
-  --series-2: var(--ink);
-  --series-3: light-dark(#8c8c8c, #8c8c8c);
-  --series-4: light-dark(#8f0013, #ffa198);
-  --series-5: light-dark(#c4c4c4, #555555);
-  --series-6: light-dark(#474747, #cacaca);
-  --series-7: light-dark(#f2939c, #a1251e);
-  --series-8: light-dark(#a8a8a8, #6e6e6e);
-  --c-observed: var(--red);
-  --c-expected: var(--ink);
-  --c-band: var(--band);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (red), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#005dca, #3789fd);
+  --series-2: light-dark(#e07a03, #e27b00);
+  --series-3: light-dark(#007835, #037936);
+  --series-4: light-dark(#db0118, #dd0118);
+  --series-5: light-dark(#8f8f8f, #8a8a8a);
+  --series-6: light-dark(#333333, #d6d5d0);
+  --series-7: light-dark(#707070, #a0a0a0);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--ink2);
   --c-hist: light-dark(#c9c9c9, #4a4a4a);
   --c-font: var(--sans);
@@ -181,15 +186,17 @@ ol.c-list > li::before { content: counter(d04) "."; position: absolute; left: 0;
   column-gap: var(--gap); margin: 38px 0 34px calc(-1 * var(--m)); }
 .c-figure > * { min-width: 0; }
 .c-figure > .c-fig-head, .c-fig-head > .c-fig-title { display: contents; }
-.c-figure > .c-chart { grid-column: 2; grid-row: 1; max-width: var(--fig); }
+/* the finding leads: row 1 is the headline, large, with the figure label in the margin column;
+   the short title is the quiet line under it; then what it shows, the chart, why it matters */
+.c-figure > .c-chart { grid-column: 2; grid-row: 4; max-width: var(--fig); margin-top: 14px; }
 .c-figure[data-type=timeseries_band] > .c-chart,
 .c-figure[data-type=timeline] > .c-chart { max-width: none; }
-.c-fig-head .c-fig-label-head { display: block; grid-column: 1; grid-row: 2; font-size: 15px;
-  line-height: 1.45; font-weight: 700; margin-top: 14px; }
-.c-fig-title-text { grid-column: 2; grid-row: 2; font-size: 15px; line-height: 1.45; font-weight: 600;
-  margin-top: 14px; max-width: var(--cap); }
-.c-fig-headline { grid-column: 2; grid-row: 3; font-size: 15px; line-height: 1.45; margin: 2px 0 0;
-  max-width: var(--cap); }
+.c-fig-head .c-fig-label-head { display: block; grid-column: 1; grid-row: 1; font-size: 15px;
+  line-height: 1.45; font-weight: 700; margin-top: 4px; }
+.c-fig-title-text { grid-column: 2; grid-row: 2; font-size: 15px; line-height: 1.45; font-weight: 400;
+  color: var(--ink2); margin-top: 3px; max-width: var(--cap); }
+.c-fig-headline { grid-column: 2; grid-row: 1; font-size: 22px; line-height: 1.22; font-weight: 700;
+  letter-spacing: -.01em; margin: 0; max-width: var(--cap); }
 .c-fig-caption { grid-column: 2; grid-row: 4; font-size: 15px; line-height: 1.45; margin: 6px 0 0;
   max-width: var(--cap); }
 .c-fig-caption .c-fig-label-cap { display: none; }
@@ -296,10 +303,11 @@ ol.c-list > li::before { content: counter(d04) "."; position: absolute; left: 0;
   /* figure and table labels leave the one-column margin and run in with the caption */
   .c-tablefig { display: block; margin-left: 0; }
   .c-figure { display: flex; flex-direction: column; margin-left: 0; }
-  .c-figure > .c-chart { order: -1; }
+  .c-figure > .c-chart { order: -1; margin-top: 10px; }
+  .c-fig-headline { order: -4; font-size: 20px; }
   .c-fig-head .c-fig-label-head { display: inline; margin: 0 .5em 0 0; }
   .c-fig-title-text { display: inline; margin: 0; }
-  .c-fig-head > .c-fig-title { display: block; margin: 12px 0 0; font-size: 15px; line-height: 1.45; }
+  .c-fig-head > .c-fig-title { display: block; order: -3; margin: 4px 0 0; font-size: 15px; line-height: 1.45; }
   .c-tab-caption { display: block; font-size: 15px; line-height: 1.45; margin: 0 0 10px; }
   .c-tab-label { margin-right: .5em; }
   .c-tab-text { display: inline; }
@@ -334,3 +342,32 @@ ol.c-list > li::before { content: counter(d04) "."; position: absolute; left: 0;
   .d04-runhead-in { padding: 9px 16px 8px; }
   .d04-rh-title { display: none; }
 }
+
+/* reading aids in the grid: the label sits in the margin column, the sentence beside it;
+   chart, title, headline, what it shows, why it matters, then the caption */
+.c-figure > .c-fig-reads, .c-figure > .c-fig-why { display: contents; }
+.c-fig-reads > .c-fig-note-label, .c-fig-why > .c-fig-note-label { grid-column: 1; font-size: 14px; line-height: 1.45;
+  font-weight: 700; margin-top: 8px; }
+.c-fig-reads > .c-fig-note-label::after, .c-fig-why > .c-fig-note-label::after { content: none; }
+.c-fig-reads > .c-fig-reads-text, .c-fig-why > .c-fig-why-text { grid-column: 2; font-size: 15px; line-height: 1.45;
+  margin-top: 8px; max-width: var(--cap); }
+.c-fig-reads > * { grid-row: 3; }
+.c-fig-why > * { grid-row: 5; }
+.c-fig-why > .c-fig-why-text { font-weight: 600; }
+.c-figure > .c-fig-caption { grid-row: 6; }
+.c-figure > .c-fig-source { grid-row: 7; }
+.c-figure > .c-data { grid-row: 8; }
+@media (max-width: 959px) {
+  .c-figure > .c-fig-reads, .c-figure > .c-fig-why { display: block; font-size: 15px; line-height: 1.45; margin: 8px 0 0; }
+  .c-figure > .c-fig-reads { order: -2; }
+  .c-fig-reads > *, .c-fig-why > * { display: inline; margin: 0; }
+  .c-fig-reads > .c-fig-note-label, .c-fig-why > .c-fig-note-label { font-size: 15px; margin-right: .4em; }
+}
+
+/* the head steps aside while a figure or table starts under it (genre.js) */
+.d04-runhead.c-head-clear { visibility: hidden; }
+
+/* the contents list is closed until asked for, so the conclusions open the report */
+.d04-contents > summary { cursor: pointer; }
+.d04-contents:not([open]) > summary { margin-bottom: 0; }
+.d04-contents:not([open]) { padding-bottom: 0; }

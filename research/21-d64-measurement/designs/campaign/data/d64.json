@@ -7887,7 +7887,7 @@
   ]
  },
  "d64_cost_card_provider": {
-  "note": "In-task $ per 2^40 tries (billed $/h over sustained tries/s, median over machines, 95% bootstrap over 3 machines per run) and all-rented + one tail. Rows: block-2 D=52 and D=64 runs, their mean (lo/hi there are the two runs' values, not a CI), and block 5 per provider. RTX 4090 Salad had no supply (both runs cancelled, $0). Salad $/h is an assumed list price (0.09/0.15/0.25); tails assumed (Salad 1,860 s, Vast 600 s). Source: facts hw.*, b5.* Converted from research/21-d64-measurement/designs/kit/report-data.json key cost_card_provider. Columns row_label and provider_name added (labels only).",
+  "note": "In-task $ per 2^40 tries (billed $/h over sustained tries/s, median over machines, 95% bootstrap over 3 machines per run) and all-rented + one tail. Rows: block-2 D=52 and D=64 runs, their mean (lo/hi there are the two runs' values, not a CI), and block 5 per provider. RTX 4090 Salad had no supply (both runs cancelled, $0). Salad $/h is an assumed list price (0.09/0.15/0.25); tails assumed (Salad 1,860 s, Vast 600 s). Source: facts hw.*, b5.* Converted from research/21-d64-measurement/designs/kit/report-data.json key cost_card_provider. Columns row_label, provider_name, card_label and card_group added (labels only; card_label marks a card no Salad run rented; card_group adds the card's Vast / Salad ratio of the mean in-task cost, facts hw.<card>.vast_over_salad.in_task). Rows ordered by card, a one-provider card last.",
   "columns": [
    "card",
    "provider",
@@ -7902,7 +7902,9 @@
    "tail_hi",
    "kind",
    "row_label",
-   "provider_name"
+   "provider_name",
+   "card_label",
+   "card_group"
   ],
   "rows": [
    [
@@ -7919,7 +7921,9 @@
     0.2576,
     "assumed",
     "Salad, D=52 run",
-    "Salad"
+    "Salad",
+    "RTX 3090",
+    "RTX 3090: Vast 2.0 × Salad"
    ],
    [
     "RTX 3090",
@@ -7935,7 +7939,9 @@
     0.14,
     "assumed",
     "Salad, D=64 run",
-    "Salad"
+    "Salad",
+    "RTX 3090",
+    "RTX 3090: Vast 2.0 × Salad"
    ],
    [
     "RTX 3090",
@@ -7951,7 +7957,9 @@
     0.161,
     "assumed",
     "Salad, mean of the two runs",
-    "Salad"
+    "Salad",
+    "RTX 3090",
+    "RTX 3090: Vast 2.0 × Salad"
    ],
    [
     "RTX 3090",
@@ -7967,7 +7975,9 @@
     0.2681,
     "derived",
     "Vast, D=52 run",
-    "Vast"
+    "Vast",
+    "RTX 3090",
+    "RTX 3090: Vast 2.0 × Salad"
    ],
    [
     "RTX 3090",
@@ -7983,7 +7993,9 @@
     0.2413,
     "derived",
     "Vast, D=64 run",
-    "Vast"
+    "Vast",
+    "RTX 3090",
+    "RTX 3090: Vast 2.0 × Salad"
    ],
    [
     "RTX 3090",
@@ -7999,55 +8011,9 @@
     0.204,
     "derived",
     "Vast, mean of the two runs",
-    "Vast"
-   ],
-   [
-    "RTX 4090",
-    "vast",
-    "D52",
-    30.269,
-    0.356,
-    0.0838,
-    0.0836,
-    0.0948,
-    0.253,
-    0.2371,
-    0.27,
-    "derived",
-    "Vast, D=52 run",
-    "Vast"
-   ],
-   [
-    "RTX 4090",
-    "vast",
-    "D64",
-    30.319,
-    0.382,
-    0.0866,
-    0.083,
-    0.092,
-    0.1605,
-    0.1422,
-    0.1883,
-    "derived",
-    "Vast, D=64 run",
-    "Vast"
-   ],
-   [
-    "RTX 4090",
-    "vast",
-    "mean",
-    30.294,
-    null,
-    0.0852,
-    0.0838,
-    0.0866,
-    0.2067,
-    0.1605,
-    0.253,
-    "derived",
-    "Vast, mean of the two runs",
-    "Vast"
+    "Vast",
+    "RTX 3090",
+    "RTX 3090: Vast 2.0 × Salad"
    ],
    [
     "RTX 5080",
@@ -8063,7 +8029,9 @@
     0.8817,
     "assumed",
     "Salad, D=52 run",
-    "Salad"
+    "Salad",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
    ],
    [
     "RTX 5080",
@@ -8079,7 +8047,9 @@
     0.1849,
     "assumed",
     "Salad, D=64 run",
-    "Salad"
+    "Salad",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
    ],
    [
     "RTX 5080",
@@ -8095,7 +8065,9 @@
     0.2688,
     "assumed",
     "Salad, mean of the two runs",
-    "Salad"
+    "Salad",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
    ],
    [
     "RTX 5080",
@@ -8111,7 +8083,9 @@
     0.2554,
     "derived",
     "Vast, D=52 run",
-    "Vast"
+    "Vast",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
    ],
    [
     "RTX 5080",
@@ -8127,7 +8101,9 @@
     0.2118,
     "derived",
     "Vast, D=64 run",
-    "Vast"
+    "Vast",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
    ],
    [
     "RTX 5080",
@@ -8143,7 +8119,45 @@
     0.2113,
     "derived",
     "Vast, mean of the two runs",
-    "Vast"
+    "Vast",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
+   ],
+   [
+    "RTX 5080",
+    "salad",
+    "block 5 (D64, 51/84 machines)",
+    29.438,
+    0.15,
+    0.063,
+    0.0615,
+    0.0657,
+    0.1323,
+    0.1194,
+    0.1517,
+    "assumed",
+    "Salad, the D=64 main run",
+    "Salad",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
+   ],
+   [
+    "RTX 5080",
+    "vast",
+    "block 5 (D64, 51/84 machines)",
+    29.337,
+    0.262,
+    0.119,
+    0.1119,
+    0.1261,
+    0.1717,
+    0.1606,
+    0.1855,
+    "derived",
+    "Vast, the D=64 main run",
+    "Vast",
+    "RTX 5080",
+    "RTX 5080: Vast 1.5 × Salad"
    ],
    [
     "RTX 5090",
@@ -8159,7 +8173,9 @@
     0.3894,
     "assumed",
     "Salad, D=52 run",
-    "Salad"
+    "Salad",
+    "RTX 5090",
+    "RTX 5090: Vast 1.7 × Salad"
    ],
    [
     "RTX 5090",
@@ -8175,7 +8191,9 @@
     0.1813,
     "assumed",
     "Salad, D=64 run",
-    "Salad"
+    "Salad",
+    "RTX 5090",
+    "RTX 5090: Vast 1.7 × Salad"
    ],
    [
     "RTX 5090",
@@ -8191,7 +8209,9 @@
     0.3441,
     "assumed",
     "Salad, mean of the two runs",
-    "Salad"
+    "Salad",
+    "RTX 5090",
+    "RTX 5090: Vast 1.7 × Salad"
    ],
    [
     "RTX 5090",
@@ -8207,7 +8227,9 @@
     0.3097,
     "derived",
     "Vast, D=52 run",
-    "Vast"
+    "Vast",
+    "RTX 5090",
+    "RTX 5090: Vast 1.7 × Salad"
    ],
    [
     "RTX 5090",
@@ -8223,7 +8245,9 @@
     0.172,
     "derived",
     "Vast, D=64 run",
-    "Vast"
+    "Vast",
+    "RTX 5090",
+    "RTX 5090: Vast 1.7 × Salad"
    ],
    [
     "RTX 5090",
@@ -8239,39 +8263,63 @@
     0.2976,
     "derived",
     "Vast, mean of the two runs",
-    "Vast"
+    "Vast",
+    "RTX 5090",
+    "RTX 5090: Vast 1.7 × Salad"
    ],
    [
-    "RTX 5080",
-    "salad",
-    "block 5 (D64, 51/84 machines)",
-    29.438,
-    0.15,
-    0.063,
-    0.0615,
-    0.0657,
-    0.1323,
-    0.1194,
-    0.1517,
-    "assumed",
-    "Salad, block 5",
-    "Salad"
-   ],
-   [
-    "RTX 5080",
+    "RTX 4090",
     "vast",
-    "block 5 (D64, 51/84 machines)",
-    29.337,
-    0.262,
-    0.119,
-    0.1119,
-    0.1261,
-    0.1717,
-    0.1606,
-    0.1855,
+    "D52",
+    30.269,
+    0.356,
+    0.0838,
+    0.0836,
+    0.0948,
+    0.253,
+    0.2371,
+    0.27,
     "derived",
-    "Vast, block 5",
-    "Vast"
+    "Vast, D=52 run",
+    "Vast",
+    "RTX 4090 (Vast only)",
+    "RTX 4090 (Vast only)"
+   ],
+   [
+    "RTX 4090",
+    "vast",
+    "D64",
+    30.319,
+    0.382,
+    0.0866,
+    0.083,
+    0.092,
+    0.1605,
+    0.1422,
+    0.1883,
+    "derived",
+    "Vast, D=64 run",
+    "Vast",
+    "RTX 4090 (Vast only)",
+    "RTX 4090 (Vast only)"
+   ],
+   [
+    "RTX 4090",
+    "vast",
+    "mean",
+    30.294,
+    null,
+    0.0852,
+    0.0838,
+    0.0866,
+    0.2067,
+    0.1605,
+    0.253,
+    "derived",
+    "Vast, mean of the two runs",
+    "Vast",
+    "RTX 4090 (Vast only)",
+    "RTX 4090 (Vast only)"
    ]
   ]
  },
@@ -13429,7 +13477,7 @@
   ]
  },
  "d64_b5_provider_cost": {
-  "note": "Block 5 $ per 2^40 tries per provider on three bases, long form of d64_b5_providers (in_task, all_rented, all_rented_tail with its 95% interval tail_lo/tail_hi). Salad price and all tails assumed. Source: facts b5.salad.*, b5.vast.*, b5.all.*",
+  "note": "Block 5 $ per 2^40 tries per provider on three bases, long form of d64_b5_providers (in_task, all_rented, all_rented_tail with its 95% interval tail_lo/tail_hi), Salad and Vast rows only (the whole fleet's row is in d64_b5_providers). Salad price and all tails assumed. Source: facts b5.salad.*, b5.vast.*",
   "columns": [
    "provider",
    "basis",
@@ -13479,67 +13527,1763 @@
     0.1717,
     0.1606,
     0.1855
+   ]
+  ]
+ },
+ "d64_b5_vast_over_salad": {
+  "note": "The D=64 main run (block 5): Vast's $ per 2^40 tries / Salad's, on four bases: while searching (in-task), machine time (all rented), machine time + one assumed tail per machine, and the same with Salad's assumed tail twice as long (Salad k = 2, Vast k = 1). lo/hi = the 95% intervals of facts b5.vast_over_salad.intask and .tail (none computed for the other two). Salad price and all tails assumed. Source: facts b5.vast_over_salad.*, b5.salad.usd_per_2p40_*, b5.vast.usd_per_2p40_*.",
+  "columns": [
+   "basis",
+   "label",
+   "kind",
+   "ratio",
+   "lo",
+   "hi",
+   "vast_usd",
+   "salad_usd"
+  ],
+  "rows": [
+   [
+    "While searching",
+    "Vast $0.119 ÷ Salad $0.063 = 1.89",
+    "Vast ÷ Salad",
+    1.8899,
+    1.7648,
+    2.0239,
+    0.119,
+    0.063
    ],
    [
-    "all",
-    "in-task",
-    0.0998,
+    "Machine time",
+    "Vast $0.151 ÷ Salad $0.095 = 1.59",
+    "Vast ÷ Salad",
+    1.5928,
     null,
-    null
-   ],
-   [
-    "all",
-    "all rented",
-    0.1253,
     null,
-    null
+    0.1515,
+    0.0951
    ],
    [
-    "all",
-    "all rented + one tail",
-    0.1534,
-    0.1427,
-    0.1655
+    "Machine time + one assumed tail",
+    "Vast $0.172 ÷ Salad $0.132 = 1.30",
+    "Vast ÷ Salad",
+    1.2975,
+    1.1284,
+    1.4919,
+    0.1717,
+    0.1323
+   ],
+   [
+    "Machine time + one assumed tail, Salad's twice as long",
+    "Vast $0.172 ÷ Salad $0.170 = 1.01",
+    "Vast ÷ Salad",
+    1.0126,
+    null,
+    null,
+    0.1717,
+    0.1696
+   ]
+  ]
+ },
+ "d64_scaling_vs_one": {
+  "note": "Speed per machine (the fleet's median tries/s over steady minutes / machines alive) against the one-machine run's (block 4, Salad, D=52, K = 2^22): 2^(log2_per_machine - the one-machine run's). Fleets 1 to 94 are block 4 (D=52, K = 2^22; 62 and 94 Salad and Vast); 115 is the D=64 main run (block 5, K = 2^26). Source: facts scale.n*.log2_per_machine, scale.per_machine_vs_one.n*.",
+  "columns": [
+   "machines_alive",
+   "per_machine_vs_one",
+   "log2_per_machine",
+   "fleet"
+  ],
+  "rows": [
+   [
+    1.0,
+    1.0,
+    29.453,
+    "machine-count runs (D=52, K = 2^22)"
+   ],
+   [
+    4.0,
+    1.088,
+    29.575,
+    "machine-count runs (D=52, K = 2^22)"
+   ],
+   [
+    16.0,
+    0.9698,
+    29.409,
+    "machine-count runs (D=52, K = 2^22)"
+   ],
+   [
+    62.0,
+    0.9679,
+    29.406,
+    "machine-count runs (D=52, K = 2^22)"
+   ],
+   [
+    94.0,
+    0.9718,
+    29.412,
+    "machine-count runs (D=52, K = 2^22)"
+   ],
+   [
+    115.0,
+    0.9107,
+    29.318,
+    "the D=64 main run (K = 2^26)"
    ]
   ]
  },
  "d64_projection_cost": {
-  "note": "Projected cost to solve every group at D=64, N = 1,024, long form of d64_projection_table: in-task and all rented + one tail, with the 2.5%/97.5% spread of the random completion time (price at its point value). Projection; Salad price and tails assumed. Source: facts proj.*",
+  "note": "Projected cost of a complete D=64 solve (all N = 1,024 groups solved), at the main run's measured speed per card and prices: with 2^16 keys per group on machine time + one assumed tail per machine (all rented + one tail), on machine time + two assumed tails, and while searching only (in-task: a floor no run reaches, as every run also pays boot, idle time and dead launches); with 2^12 keys per group the while-searching floor only (its with-tail figure at the main run's ~90-minute machine lives overstates a 4-day run; see the projection text). lo/hi = the 2.5% and 97.5% points of the random completion time (price at its point value). Salad price and tails assumed. Source: facts proj.M2p16.usd_rented_tail, .usd_rented_tail_2x, .usd_in_task, proj.M2p12.usd_in_task, proj.*.wall_hours_135 / wall_hours_115 / wall_days_135.",
   "columns": [
    "setup",
    "basis",
+   "label",
+   "kind",
    "usd",
    "lo",
    "hi"
   ],
   "rows": [
    [
-    "M = 2^12 (K = 2^22)",
-    "in-task",
-    3069.0,
-    2300.0,
-    4335.0
+    "2^16 keys per group: about 6.3 h on 135 machines, 7.4 h on 115",
+    "machine time + one assumed tail",
+    "machine time + one assumed tail: $295",
+    "projected cost",
+    294.9,
+    221.02,
+    416.59
    ],
    [
-    "M = 2^12 (K = 2^22)",
-    "all rented + one tail",
-    4718.0,
-    3536.0,
-    6665.0
+    "2^16 keys per group: about 6.3 h on 135 machines, 7.4 h on 115",
+    "machine time + two assumed tails",
+    "machine time + two assumed tails: $349",
+    "projected cost",
+    348.98,
+    261.55,
+    492.98
    ],
    [
-    "M = 2^16 (K = 2^26)",
-    "in-task",
-    192.0,
-    144.0,
-    271.0
+    "2^16 keys per group: about 6.3 h on 135 machines, 7.4 h on 115",
+    "while searching only, a floor",
+    "while searching only, a floor: $192",
+    "projected cost",
+    191.79,
+    143.74,
+    270.93
    ],
    [
-    "M = 2^16 (K = 2^26)",
-    "all rented + one tail",
-    295.0,
-    221.0,
-    417.0
+    "2^12 keys per group: about 4.2 days on 135 machines",
+    "while searching only, a floor",
+    "while searching only, a floor: $3,069",
+    "projected cost",
+    3068.67,
+    2299.9,
+    4334.92
+   ]
+  ]
+ },
+ "d64_b5_ratio_t": {
+  "note": "The D=64 main run (block 5): cumulative matches found / expected at each minute mark, from the first minute with at least 100 matches expected (minute 16) to the end; lo/hi = the 95% Poisson band of the expected count / the expected count; law = 1. Derived from d64_b5_matches_t (block5/matches_t.csv).",
+  "columns": [
+   "minute",
+   "ratio",
+   "law",
+   "lo",
+   "hi",
+   "machines_reporting",
+   "observed",
+   "expected"
+  ],
+  "rows": [
+   [
+    16,
+    1.127,
+    1.0,
+    0.8197,
+    1.1923,
+    88,
+    121,
+    107.36
+   ],
+   [
+    17,
+    1.0915,
+    1.0,
+    0.8269,
+    1.1825,
+    89,
+    132,
+    120.93
+   ],
+   [
+    18,
+    1.0677,
+    1.0,
+    0.8378,
+    1.1715,
+    91,
+    144,
+    134.87
+   ],
+   [
+    19,
+    1.0548,
+    1.0,
+    0.8398,
+    1.1623,
+    92,
+    157,
+    148.84
+   ],
+   [
+    20,
+    1.0741,
+    1.0,
+    0.847,
+    1.1539,
+    92,
+    175,
+    162.92
+   ],
+   [
+    21,
+    1.0282,
+    1.0,
+    0.8531,
+    1.1525,
+    92,
+    182,
+    177.0
+   ],
+   [
+    22,
+    1.021,
+    1.0,
+    0.8587,
+    1.1467,
+    92,
+    195,
+    190.99
+   ],
+   [
+    23,
+    1.0152,
+    1.0,
+    0.8639,
+    1.1372,
+    91,
+    208,
+    204.89
+   ],
+   [
+    24,
+    1.0419,
+    1.0,
+    0.8683,
+    1.1333,
+    92,
+    228,
+    218.83
+   ],
+   [
+    25,
+    1.0348,
+    1.0,
+    0.8717,
+    1.1293,
+    93,
+    241,
+    232.89
+   ],
+   [
+    26,
+    1.0601,
+    1.0,
+    0.878,
+    1.1249,
+    93,
+    262,
+    247.14
+   ],
+   [
+    27,
+    1.0635,
+    1.0,
+    0.8799,
+    1.1247,
+    93,
+    278,
+    261.4
+   ],
+   [
+    28,
+    1.0709,
+    1.0,
+    0.8821,
+    1.1181,
+    94,
+    295,
+    275.47
+   ],
+   [
+    29,
+    1.0629,
+    1.0,
+    0.8869,
+    1.1181,
+    95,
+    308,
+    289.77
+   ],
+   [
+    30,
+    1.0638,
+    1.0,
+    0.8892,
+    1.1132,
+    93,
+    323,
+    303.63
+   ],
+   [
+    31,
+    1.0458,
+    1.0,
+    0.8914,
+    1.1119,
+    93,
+    332,
+    317.47
+   ],
+   [
+    32,
+    1.0351,
+    1.0,
+    0.8933,
+    1.1106,
+    94,
+    343,
+    331.36
+   ],
+   [
+    33,
+    1.0138,
+    1.0,
+    0.8951,
+    1.1065,
+    98,
+    350,
+    345.22
+   ],
+   [
+    34,
+    1.0091,
+    1.0,
+    0.8973,
+    1.1042,
+    88,
+    361,
+    357.73
+   ],
+   [
+    35,
+    0.9953,
+    1.0,
+    0.8985,
+    1.103,
+    97,
+    370,
+    371.73
+   ],
+   [
+    36,
+    0.9897,
+    1.0,
+    0.9016,
+    1.1011,
+    98,
+    382,
+    385.97
+   ],
+   [
+    37,
+    0.9998,
+    1.0,
+    0.9023,
+    1.0998,
+    98,
+    400,
+    400.09
+   ],
+   [
+    38,
+    0.9893,
+    1.0,
+    0.9048,
+    1.0979,
+    98,
+    410,
+    414.44
+   ],
+   [
+    39,
+    1.0067,
+    1.0,
+    0.9062,
+    1.0954,
+    101,
+    431,
+    428.14
+   ],
+   [
+    40,
+    1.0247,
+    1.0,
+    0.9071,
+    1.0949,
+    94,
+    453,
+    442.06
+   ],
+   [
+    41,
+    1.0282,
+    1.0,
+    0.91,
+    1.0916,
+    101,
+    470,
+    457.12
+   ],
+   [
+    42,
+    1.0212,
+    1.0,
+    0.9113,
+    1.091,
+    101,
+    483,
+    472.96
+   ],
+   [
+    43,
+    1.0217,
+    1.0,
+    0.9132,
+    1.0893,
+    103,
+    499,
+    488.4
+   ],
+   [
+    44,
+    1.0157,
+    1.0,
+    0.9145,
+    1.089,
+    104,
+    512,
+    504.11
+   ],
+   [
+    45,
+    1.0098,
+    1.0,
+    0.9155,
+    1.0867,
+    105,
+    525,
+    519.91
+   ],
+   [
+    46,
+    1.0135,
+    1.0,
+    0.9166,
+    1.0861,
+    107,
+    544,
+    536.76
+   ],
+   [
+    47,
+    1.0271,
+    1.0,
+    0.9168,
+    1.085,
+    107,
+    568,
+    553.01
+   ],
+   [
+    48,
+    1.0399,
+    1.0,
+    0.9187,
+    1.0821,
+    108,
+    592,
+    569.26
+   ],
+   [
+    49,
+    1.0467,
+    1.0,
+    0.9204,
+    1.0826,
+    108,
+    613,
+    585.63
+   ],
+   [
+    50,
+    1.0364,
+    1.0,
+    0.9202,
+    1.0813,
+    109,
+    624,
+    602.06
+   ],
+   [
+    51,
+    1.0344,
+    1.0,
+    0.9213,
+    1.0797,
+    109,
+    640,
+    618.71
+   ],
+   [
+    52,
+    1.0333,
+    1.0,
+    0.9231,
+    1.079,
+    107,
+    656,
+    634.84
+   ],
+   [
+    53,
+    1.033,
+    1.0,
+    0.924,
+    1.0775,
+    109,
+    673,
+    651.51
+   ],
+   [
+    54,
+    1.0212,
+    1.0,
+    0.9253,
+    1.0766,
+    110,
+    682,
+    667.87
+   ],
+   [
+    55,
+    1.0214,
+    1.0,
+    0.9264,
+    1.0755,
+    111,
+    699,
+    684.34
+   ],
+   [
+    56,
+    1.0383,
+    1.0,
+    0.9269,
+    1.0754,
+    108,
+    727,
+    700.2
+   ],
+   [
+    57,
+    1.0346,
+    1.0,
+    0.9271,
+    1.0737,
+    107,
+    741,
+    716.23
+   ],
+   [
+    58,
+    1.0369,
+    1.0,
+    0.9278,
+    1.0724,
+    111,
+    760,
+    732.95
+   ],
+   [
+    59,
+    1.0341,
+    1.0,
+    0.9286,
+    1.0727,
+    112,
+    775,
+    749.48
+   ],
+   [
+    60,
+    1.0374,
+    1.0,
+    0.9301,
+    1.0714,
+    112,
+    793,
+    764.42
+   ],
+   [
+    61,
+    1.032,
+    1.0,
+    0.9307,
+    1.0704,
+    105,
+    805,
+    780.07
+   ],
+   [
+    62,
+    1.0313,
+    1.0,
+    0.9308,
+    1.0703,
+    112,
+    821,
+    796.05
+   ],
+   [
+    63,
+    1.0378,
+    1.0,
+    0.9319,
+    1.0698,
+    113,
+    843,
+    812.29
+   ],
+   [
+    64,
+    1.0323,
+    1.0,
+    0.9322,
+    1.0684,
+    113,
+    856,
+    829.25
+   ],
+   [
+    65,
+    1.0337,
+    1.0,
+    0.9332,
+    1.068,
+    110,
+    874,
+    845.47
+   ],
+   [
+    66,
+    1.0358,
+    1.0,
+    0.9337,
+    1.0671,
+    111,
+    893,
+    862.13
+   ],
+   [
+    67,
+    1.0328,
+    1.0,
+    0.9349,
+    1.067,
+    111,
+    907,
+    878.2
+   ],
+   [
+    68,
+    1.0338,
+    1.0,
+    0.9354,
+    1.0663,
+    109,
+    924,
+    893.76
+   ],
+   [
+    69,
+    1.0256,
+    1.0,
+    0.9355,
+    1.0652,
+    106,
+    933,
+    909.68
+   ],
+   [
+    70,
+    1.0254,
+    1.0,
+    0.9358,
+    1.0654,
+    112,
+    950,
+    926.44
+   ],
+   [
+    71,
+    1.022,
+    1.0,
+    0.9372,
+    1.0644,
+    113,
+    964,
+    943.28
+   ],
+   [
+    72,
+    1.0236,
+    1.0,
+    0.9372,
+    1.0632,
+    113,
+    983,
+    960.29
+   ],
+   [
+    73,
+    1.0253,
+    1.0,
+    0.9373,
+    1.0632,
+    113,
+    1002,
+    977.25
+   ],
+   [
+    74,
+    1.016,
+    1.0,
+    0.9385,
+    1.0623,
+    113,
+    1010,
+    994.1
+   ],
+   [
+    75,
+    1.0099,
+    1.0,
+    0.9387,
+    1.0623,
+    114,
+    1021,
+    1010.99
+   ],
+   [
+    76,
+    1.0118,
+    1.0,
+    0.9389,
+    1.0614,
+    111,
+    1040,
+    1027.84
+   ],
+   [
+    77,
+    1.0134,
+    1.0,
+    0.9397,
+    1.0612,
+    114,
+    1059,
+    1045.03
+   ],
+   [
+    78,
+    1.0159,
+    1.0,
+    0.9406,
+    1.0601,
+    113,
+    1079,
+    1062.14
+   ],
+   [
+    79,
+    1.0145,
+    1.0,
+    0.9404,
+    1.0599,
+    115,
+    1095,
+    1079.31
+   ],
+   [
+    80,
+    1.0106,
+    1.0,
+    0.9413,
+    1.0598,
+    114,
+    1108,
+    1096.41
+   ],
+   [
+    81,
+    1.0126,
+    1.0,
+    0.9416,
+    1.0593,
+    114,
+    1127,
+    1112.96
+   ],
+   [
+    82,
+    1.0163,
+    1.0,
+    0.9419,
+    1.0588,
+    110,
+    1148,
+    1129.62
+   ],
+   [
+    83,
+    1.0146,
+    1.0,
+    0.9422,
+    1.0582,
+    112,
+    1163,
+    1146.31
+   ],
+   [
+    84,
+    1.0127,
+    1.0,
+    0.9431,
+    1.0575,
+    114,
+    1178,
+    1163.17
+   ],
+   [
+    85,
+    1.0175,
+    1.0,
+    0.9437,
+    1.0574,
+    114,
+    1200,
+    1179.36
+   ],
+   [
+    86,
+    1.0243,
+    1.0,
+    0.944,
+    1.0569,
+    110,
+    1225,
+    1195.96
+   ],
+   [
+    87,
+    1.0248,
+    1.0,
+    0.9439,
+    1.057,
+    108,
+    1242,
+    1211.94
+   ],
+   [
+    88,
+    1.0274,
+    1.0,
+    0.9444,
+    1.0559,
+    116,
+    1262,
+    1228.33
+   ],
+   [
+    89,
+    1.0248,
+    1.0,
+    0.9445,
+    1.0561,
+    114,
+    1276,
+    1245.11
+   ],
+   [
+    90,
+    1.0262,
+    1.0,
+    0.9454,
+    1.0555,
+    112,
+    1295,
+    1261.96
+   ],
+   [
+    91,
+    1.0199,
+    1.0,
+    0.9456,
+    1.0551,
+    114,
+    1304,
+    1278.5
+   ],
+   [
+    92,
+    1.0212,
+    1.0,
+    0.9455,
+    1.0551,
+    116,
+    1323,
+    1295.56
+   ],
+   [
+    93,
+    1.0202,
+    1.0,
+    0.9463,
+    1.0545,
+    115,
+    1339,
+    1312.45
+   ],
+   [
+    94,
+    1.0219,
+    1.0,
+    0.9467,
+    1.0543,
+    116,
+    1359,
+    1329.83
+   ],
+   [
+    95,
+    1.0194,
+    1.0,
+    0.9467,
+    1.0536,
+    117,
+    1373,
+    1346.85
+   ],
+   [
+    96,
+    1.0251,
+    1.0,
+    0.9474,
+    1.0537,
+    118,
+    1398,
+    1363.76
+   ],
+   [
+    97,
+    1.0265,
+    1.0,
+    0.9475,
+    1.0533,
+    115,
+    1417,
+    1380.44
+   ],
+   [
+    98,
+    1.0261,
+    1.0,
+    0.9481,
+    1.0525,
+    115,
+    1434,
+    1397.57
+   ],
+   [
+    99,
+    1.0236,
+    1.0,
+    0.9481,
+    1.0526,
+    119,
+    1449,
+    1415.53
+   ],
+   [
+    100,
+    1.0252,
+    1.0,
+    0.9485,
+    1.0524,
+    119,
+    1469,
+    1432.86
+   ],
+   [
+    101,
+    1.0252,
+    1.0,
+    0.9486,
+    1.0521,
+    122,
+    1487,
+    1450.5
+   ],
+   [
+    102,
+    1.0233,
+    1.0,
+    0.9491,
+    1.0512,
+    122,
+    1503,
+    1468.81
+   ],
+   [
+    103,
+    1.0201,
+    1.0,
+    0.9495,
+    1.0511,
+    122,
+    1517,
+    1487.07
+   ],
+   [
+    104,
+    1.0211,
+    1.0,
+    0.95,
+    1.051,
+    122,
+    1537,
+    1505.3
+   ]
+  ]
+ },
+ "d64_rate_ratio_k": {
+  "note": "Speed while searching at each table size K / the same card's speed at K = 2^22, block 3 (Salad, three machines per size, D=52, N = 2^10). ratio = 2^(log2_rate - log2_rate at 2^22); lo/hi = 2^(ci_lo - ci_hi at 2^22) and 2^(ci_hi - ci_lo at 2^22), the ends of the two bootstrap intervals (the method of fact k.3090.ratio_2p26_over_2p22; crude, wider than a proper interval); none at 2^22, where the ratio is 1 by definition. The series 'RTX 3090 against 24 earlier machines' is fact k.3090.machines.ratio_2p26_over_le2p24 (the three 2^26 machines against 24 earlier RTX 3090 machines at 2^24 or less; n = machines), measured at K = 2^26 and drawn at x_drawn, a quarter step right of it, so that its whisker does not cover the three-machine one. Derived from d64_rate_vs_k.",
+  "columns": [
+   "series",
+   "log2_K",
+   "x_drawn",
+   "ratio",
+   "lo",
+   "hi",
+   "log2_rate",
+   "n_machines"
+  ],
+  "rows": [
+   [
+    "RTX 3090",
+    18,
+    18,
+    0.9526,
+    0.9056,
+    1.2457,
+    28.991,
+    3
+   ],
+   [
+    "RTX 3090",
+    20,
+    20,
+    1.0281,
+    0.9292,
+    1.351,
+    29.101,
+    3
+   ],
+   [
+    "RTX 3090",
+    22,
+    22,
+    1.0,
+    null,
+    null,
+    29.061,
+    3
+   ],
+   [
+    "RTX 3090",
+    24,
+    24,
+    0.9298,
+    0.8253,
+    1.3213,
+    28.956,
+    3
+   ],
+   [
+    "RTX 3090",
+    26,
+    26,
+    0.8145,
+    0.7474,
+    1.0747,
+    28.765,
+    3
+   ],
+   [
+    "RTX 3090 against 24 earlier machines",
+    26,
+    26.25,
+    0.8933,
+    0.8176,
+    0.9759,
+    null,
+    27
+   ],
+   [
+    "RTX 5080",
+    18,
+    18,
+    1.057,
+    0.9754,
+    1.1527,
+    29.446,
+    3
+   ],
+   [
+    "RTX 5080",
+    20,
+    20,
+    1.1663,
+    0.9787,
+    1.1983,
+    29.588,
+    3
+   ],
+   [
+    "RTX 5080",
+    22,
+    22,
+    1.0,
+    null,
+    null,
+    29.366,
+    3
+   ],
+   [
+    "RTX 5080",
+    24,
+    24,
+    1.0747,
+    0.8621,
+    1.1696,
+    29.47,
+    3
+   ],
+   [
+    "RTX 5080",
+    26,
+    26,
+    0.9794,
+    0.8055,
+    1.086,
+    29.336,
+    3
+   ]
+  ]
+ },
+ "d64_proj_norm": {
+  "note": "Groups solved at D=64 with 2^16 keys per group (N = 1,024 equal groups) against tries / the law's mean tries to solve every group (2^50.91 tries, fact proj.M2p16.tries_all_solved). The law: N (1 - e^(-x H_N)), H_N = fact proj.H_N (the closed form of d64_projection_curves, rescaled; checked against it). The main run: x = 2^(fact proj.block5_log2_tries_over_M16_all_solved), groups = fact b5.solved_observed. Projection (curve) and measured (point).",
+  "columns": [
+   "x",
+   "groups",
+   "series"
+  ],
+  "rows": [
+   [
+    0.0,
+    0.0,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.0125,
+    91.74,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.025,
+    175.27,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.0375,
+    251.31,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.05,
+    320.54,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.0625,
+    383.56,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.075,
+    440.94,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.0875,
+    493.18,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.1,
+    540.74,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.1125,
+    584.04,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.125,
+    623.46,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.1375,
+    659.34,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.15,
+    692.01,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.1625,
+    721.76,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.175,
+    748.84,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.1875,
+    773.49,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.2,
+    795.93,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.2125,
+    816.37,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.225,
+    834.97,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.2375,
+    851.91,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.25,
+    867.32,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.2625,
+    881.36,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.275,
+    894.14,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.2875,
+    905.78,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.3,
+    916.37,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.3125,
+    926.01,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.325,
+    934.79,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.3375,
+    942.78,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.35,
+    950.06,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.3625,
+    956.68,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.375,
+    962.72,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.3875,
+    968.21,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.4,
+    973.2,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.4125,
+    977.76,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.425,
+    981.9,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.4375,
+    985.67,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.45,
+    989.11,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.4625,
+    992.23,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.475,
+    995.08,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.4875,
+    997.67,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.5,
+    1000.03,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.5125,
+    1002.18,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.525,
+    1004.13,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.5375,
+    1005.91,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.55,
+    1007.53,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.5625,
+    1009.01,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.575,
+    1010.35,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.5875,
+    1011.57,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.6,
+    1012.69,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.6125,
+    1013.7,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.625,
+    1014.62,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.6375,
+    1015.46,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.65,
+    1016.23,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.6625,
+    1016.92,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.675,
+    1017.56,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.6875,
+    1018.14,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.7,
+    1018.66,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.7125,
+    1019.14,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.725,
+    1019.57,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.7375,
+    1019.97,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.75,
+    1020.33,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.7625,
+    1020.66,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.775,
+    1020.96,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.7875,
+    1021.23,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.8,
+    1021.48,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.8125,
+    1021.71,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.825,
+    1021.91,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.8375,
+    1022.1,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.85,
+    1022.27,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.8625,
+    1022.42,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.875,
+    1022.57,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.8875,
+    1022.69,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.9,
+    1022.81,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.9125,
+    1022.92,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.925,
+    1023.01,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.9375,
+    1023.1,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.95,
+    1023.18,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.9625,
+    1023.26,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.975,
+    1023.32,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.9875,
+    1023.38,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.0,
+    1023.44,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.0125,
+    1023.49,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.025,
+    1023.53,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.0375,
+    1023.58,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.05,
+    1023.61,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.0625,
+    1023.65,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.075,
+    1023.68,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.0875,
+    1023.71,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.1,
+    1023.74,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.1125,
+    1023.76,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.125,
+    1023.78,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.1375,
+    1023.8,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.15,
+    1023.82,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.1625,
+    1023.83,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.175,
+    1023.85,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.1875,
+    1023.86,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.2,
+    1023.88,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.2125,
+    1023.89,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.225,
+    1023.9,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.2375,
+    1023.91,
+    "the law: groups solved, expected"
+   ],
+   [
+    1.25,
+    1023.91,
+    "the law: groups solved, expected"
+   ],
+   [
+    0.1958,
+    809.0,
+    "the D=64 main run"
+   ]
+  ]
+ },
+ "d64_law_pooled": {
+  "note": "Matches found / matches the law expects (tries x K / 2^D), pooled, one row per difficulty and set of runs, with the exact (Garwood) Poisson 95% interval: the 26 D=52 runs of the D=64 programme; the D=64 main run (block 5); the pre-registered D=56 runs E1-E4 with 50 or fewer groups open (interval from en_detection_bins); the earlier D=56 runs' verified tasks (phase 2). Copied from the facts named in column fact.",
+  "columns": [
+   "set",
+   "label",
+   "kind",
+   "ratio",
+   "lo",
+   "hi",
+   "matches",
+   "fact"
+  ],
+  "rows": [
+   [
+    "D=52, 26 runs pooled",
+    "260,761 matches: 1.002",
+    "pooled ratio",
+    1.0021,
+    0.9982,
+    1.0059,
+    260761,
+    "d64.all.D52.match_ratio"
+   ],
+   [
+    "D=64 main run",
+    "1,537 matches: 1.021",
+    "pooled ratio",
+    1.0211,
+    0.9706,
+    1.0734,
+    1537,
+    "d64.b5.match_ratio"
+   ],
+   [
+    "D=56 pre-registered runs, 50 or fewer groups open",
+    "15,327 matches: 1.016",
+    "pooled ratio",
+    1.0161,
+    1.0001,
+    1.0323,
+    15327,
+    "en.det.pooled.le50"
+   ],
+   [
+    "D=56 earlier runs, verified tasks",
+    "3,765 matches: 0.980",
+    "pooled ratio",
+    0.9798,
+    0.9488,
+    1.0117,
+    3765,
+    "p2.detect.pooled"
    ]
   ]
  }

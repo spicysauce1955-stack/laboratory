@@ -33,20 +33,25 @@
   --c-tick-size: 14px;
   --c-line-width: 2px;
   --c-observed-width: 2.25px;
-  --c-observed: var(--teal);
-  --c-expected: var(--expl);
-  --c-band: var(--wash);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (teal), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#3c65b1, #507ac8);
+  --series-2: light-dark(#b85207, #af4e03);
+  --series-3: light-dark(#83a651, #749742);
+  --series-4: light-dark(#1d97a3, #3dadb9);
+  --series-5: light-dark(#868e93, #8b9499);
+  --series-6: light-dark(#2f3539, #c9ced2);
+  --series-7: light-dark(#646d73, #a3acb2);
+  --series-8: light-dark(#c2273d, #ec6a78);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#646d73, #a3acb2);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--ink3);
-  --c-hist: light-dark(#93c0c7, #2f6c75);
+  --c-hist: light-dark(#c3cacd, #4a5257);
   /* teal and orange first; the rest muted, for the few figures with more series */
-  --series-1: var(--teal);
-  --series-2: var(--orange);
-  --series-3: light-dark(#3d6fa8, #8db4e2);
-  --series-4: light-dark(#6c7a1f, #b9c76a);
-  --series-5: light-dark(#5f676d, #a9b1b6);
-  --series-6: light-dark(#2c8fa0, #84d6e2);
-  --series-7: light-dark(#8a5a1c, #d9a868);
-  --series-8: light-dark(#a33a46, #ec8c96);
 }
 
 * { box-sizing: border-box; }
@@ -146,8 +151,19 @@ h3.b-finding-h { font-size: 20px; line-height: 1.35; }
 /* main points */
 .b-mainpoints > h1.c-h { border-top: 0; padding-top: 0; }
 .c-section.b-mainpoints { margin-top: 44px; }
-.b-points { padding-left: 1.2em; margin: 0 0 1.4em; }
-.b-points > li { margin: 0 0 14px; }
+/* main points: the conclusions. Verdict first, its label as a tag, the evidence under it. */
+.b-kicker { font-size: 17px; font-weight: 700; color: var(--teal); margin: 0 0 4px; }
+.b-points { list-style: none; padding: 0; margin: 20px 0 1.4em; counter-reset: bpt; }
+.b-points > .b-pt { counter-increment: bpt; position: relative; margin: 0 0 22px; padding: 0 0 0 16px; border-left: 4px solid var(--rule); }
+.b-points > .b-pt[data-verdict="Established"] { border-left-color: var(--teal); }
+.b-points > .b-pt[data-verdict="Likely"] { border-left-color: var(--ink3); }
+.b-points > .b-pt[data-verdict="Open"] { border-left-color: var(--orange); }
+.b-pt::before { content: counter(bpt) ". " attr(data-verdict); display: block; font-size: 15px; font-weight: 700;
+  color: var(--ink2); margin: 0 0 2px; }
+.b-verdict { display: block; font-size: 21px; line-height: 1.32; font-weight: 700; margin: 0 0 6px; }
+.b-detail { display: block; font-size: 17px; line-height: 1.5; color: var(--ink); }
+.b-detail .b-label { font-style: normal; font-weight: 700; }
+@media (max-width: 600px) { .b-verdict { font-size: 19px; } }
 .b-unit > h2.c-h { font-size: 28px; }
 .c-list { padding-left: 1.3em; margin: 0 0 1em; }
 .c-list li { margin: 0 0 .45em; }
@@ -259,3 +275,10 @@ h3.b-finding-h { font-size: 20px; line-height: 1.35; }
   color: var(--ink2); max-width: 760px; }
 .b-foot p { margin: 0 0 6px; }
 .b-foot .b-back { margin: 0; }
+
+/* reading aids: what the chart shows under its title; why it matters after it, set off by a rule */
+.c-fig-reads, .c-fig-why { font-size: 17px; line-height: 1.45; color: var(--ink); }
+.c-fig-reads { margin: 4px 0 12px; }
+.c-fig-why { margin: 14px 0 0; padding-left: 12px; border-left: 3px solid var(--orange); }
+.c-fig-note-label { font-weight: 700; }
+@media (max-width: 600px) { .c-fig-reads, .c-fig-why { font-size: 16px; } }

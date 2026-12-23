@@ -577,8 +577,34 @@ DS["p1_chain_swaps"] = {
     "columns": ["expected_search_s", "series", "interval_s", "swaps"],
     "rows": rows,
 }
-for b in bins:
-    pass
+# P1-F2: the time each solution added beyond its expected search (interval - E[X]), for the bins
+# with E[X] <= 16 s. The 95% range is that of a mean of n exponential searches of mean E[X]
+# (sd E[X] / sqrt(n)); the overlap model is drawn on the same scale, without a range.
+OVERLAP = "if search and round trip overlapped (rejected)"
+rows = []
+shown = [b for b in bins if b["ex"] <= 16]
+assert len(shown) == 6, len(shown)
+for b in shown:
+    ex, exc = b["ex"], b["iv"] - b["ex"]
+    half = 1.96 * ex / math.sqrt(b["n"])
+    # no point carries a label on the chart (round 2c: all six or none); the swaps are in the data table
+    rows.append([rnd(ex, 4), "observed", rnd(exc, 4), rnd(exc - half, 4), rnd(exc + half, 4), b["n"]])
+    rows.append([rnd(ex, 4), OVERLAP, rnd(R_fit + ex * math.exp(-R_fit / ex) - ex, 4), None, None, None])
+DS["p1_chain_excess"] = {
+    "note": ("Run 1 (chain mode, D=52): mean interval between accepted solutions minus the expected search time "
+             "E[X], in the bins of p1_chain_swaps with E[X] <= 16 s (the three bins above, of 14, 5 and 3 swaps, "
+             "are in p1_chain_swaps). observed: mean(interval) - mean(E[X]) of the bin; lo/hi: that value -/+ "
+             "1.96 x mean(E[X]) / sqrt(swaps), the 95% range of a mean of exponential searches. Overlap model: "
+             "E[max(R, X)] - E[X] = R + E[X] exp(-R / E[X]) - E[X], R = p1.run1.R_fit. swaps on the observed rows "
+             "only. R is fitted on the bins with E[X] < 2 s. Source: powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl."),
+    "columns": ["expected_search_s", "series", "excess_s", "lo", "hi", "swaps"],
+    "rows": rows,
+}
+mid_in = sum(1 for b in bins if 2 <= b["ex"] < 16
+             and b["iv"] - b["ex"] - 1.96 * b["ex"] / math.sqrt(b["n"]) <= R_fit
+             <= b["iv"] - b["ex"] + 1.96 * b["ex"] / math.sqrt(b["n"]))
+fact("p1.run1.bins_mid_r_in_range", mid_in, "bins", "derived",
+     "bins with E[X] 2-16 s whose 95% range of the mean search (1.96 E[X] / sqrt(n)) around interval - E[X] contains R_fit")
 fact("p1.run1.bins", len(bins), "bins", "derived", "bins of E[X] with >= 3 swaps")
 lowbin = bins[0]
 fact("p1.run1.bin_low_ex", lowbin["ex"], "s", "derived", "lowest E[X] bin, mean E[X]")
@@ -703,6 +729,24 @@ def x_for(k):
         else:
             hi = mid
     return (lo + hi) / 2
+# P1-F4: the four D=52 runs as series against tries searched / E[W], and the law (the same curve and
+# band for every N = 1,024 run in these units), drawn at run 1's points. P1-D56 is left out: its
+# basis in the report is the calibrated work (en.prior.P1.*), drawn in the endings part.
+F4_NAMES = {"run 1": "chain run 1", "R1": "rotate R1", "run 3": "rotate run 3", "scale": "rotate scale"}
+rows = [[F4_NAMES[r[0]], r[1], r[2], None, None] for r in DS_rows if r[0] in F4_NAMES]
+# the law's curve stops where its expected count is within half a group of 1,024: past that it is a flat
+# line at 1,024 that read as a connector between the rotate runs' ends and chain run 1's (round 2c)
+LAW_NAME = "the law's expected count"
+rows += [[LAW_NAME, r[1], r[3], r[4], r[5]] for r in DS_rows if r[0] == "run 1" and r[3] <= 1023.5]
+DS["p1_solved_vs_work_long"] = {
+    "note": ("The phase-1 D=52 runs of p1_solved_vs_work (run 1 in chain mode; R1, run 3 and scale in rotate mode) "
+             "as one series per run: groups solved against tries searched / E[W]; series 'the law's expected count': the "
+             "expected count and its 95% band (+-1.96 sd) at run 1's points up to an expected count of 1,023.5, the "
+             "same curve for every run of 1,024 groups. "
+             "P1-D56 is in p1_solved_vs_work."),
+    "columns": ["series", "tries_over_ew", "solved", "lo", "hi"],
+    "rows": rows,
+}
 fact("p1.law.x_for_512", x_for(512), "x E[W]", "derived", "x at which E S = 512")
 fact("p1.law.x_for_1000", x_for(1000), "x E[W]", "derived", "x at which E S = 1,000")
 DS["p1_solved_vs_work"] = {
@@ -750,6 +794,47 @@ DS["p1_d56_solved_t"] = {
     "columns": ["minute", "solved", "expected", "band_lo", "band_hi", "machines_searching"],
     "rows": rows,
 }
+# P1-F3: groups still open, on a log axis. The expected open count is computed directly as
+# sum_g exp(-x c m_g) (not 1,024 minus a rounded solved count, which loses the tail); the band is
+# the solved band turned over (open_lo = 1,024 - band_hi, open_hi = 1,024 - band_lo). Values below
+# the axis floor 2^-6 are stored at the floor, so a 0 is drawn there.
+OPEN_FLOOR = 2.0 ** -6
+
+
+def expected_open(x):
+    m = 0.0
+    v = 0.0
+    for size in SIZES.values():
+        qg = math.exp(-x * C_EW * size)
+        m += qg
+        v += qg * (1 - qg)
+    return m, math.sqrt(v)
+
+
+def _fl(v):
+    return max(OPEN_FLOOR, rnd(v, 4))
+
+
+rows = []
+for row in DS["p1_d56_solved_t"]["rows"][:-1]:
+    t = 60.0 * row[0]
+    eo, sdo = expected_open(f(t) / D_OF[56])
+    rows.append([row[0], _fl(1024 - row[1]), _fl(eo), _fl(max(0.0, eo - 1.96 * sdo)), _fl(min(1024.0, eo + 1.96 * sdo)), row[5]])
+last = DS["p1_d56_solved_t"]["rows"][-1]
+eo, sdo = expected_open(f(goal_s) / D_OF[56])
+rows.append([last[0], _fl(1024 - last[1]), _fl(eo), _fl(max(0.0, eo - 1.96 * sdo)), _fl(min(1024.0, eo + 1.96 * sdo)), last[5]])
+DS["p1_d56_open_t"] = {
+    "note": ("P1-D56: groups still open (1,024 - solved) at each whole minute after the version-0 publish and at the "
+             "last solution (312.57 min), from p1_d56_solved_t; expected open = sum_g exp(-T m_g / 2^56) for the tries "
+             "searched by then (facts/perf/data/fleet_per_minute.csv, 4% estimated), computed at full precision; "
+             "band = expected -/+ 1.96 sd (sd^2 = sum_g p_g (1 - p_g)), the solved band turned over. Values below "
+             "2^-6 (the figure's axis floor) are stored as 2^-6; the observed count is 0 only in the last row. Aux: "
+             "machines searching (minute average)."),
+    "columns": ["minute", "open", "expected_open", "open_lo", "open_hi", "machines_searching"],
+    "rows": rows,
+}
+
+
 # points the text uses
 def at_min(mn):
     t = mn * 60
@@ -776,6 +861,8 @@ for k in range(1, 4):
     for c in combinations(lam3, k):
         emax += (-1) ** (k + 1) / sum(c)
 fact("p1.d56.last3_exp_min", emax / 60, "min", "derived", "E[max] of the three open groups' exponential waits at the last 30 min fleet rate (facts/perf/data/run_expected_time.csv last30min_rate_G)")
+fact("p1.d56.law_end3_min", t1021 / 60 + emax / 60, "min", "derived",
+     "minute at which the law's mean puts the end, from solution 1,021: p1.d56.t1021_min + p1.d56.last3_exp_min")
 fact("p1.d56.last30_rate_g", last30 / 1e9, "G tries/s", "derived", "facts/perf/data/run_expected_time.csv:P1-D56 last30min_rate_G")
 fact("p1.d56.open3_groups", ", ".join(str(g) for g in sorted(open3)), "groups", "measured", "groups not among the first 1,021 solutions")
 fact("p1.d56.open3_keys", ", ".join(str(SIZES[g]) for g in sorted(open3)), "keys", "derived", "facts/stats/data/group_exposure_by_run.csv")
@@ -1100,6 +1187,23 @@ fact("p1.run1.bins_mid_excess_hi", max(b["iv"] / (R_fit + b["ex"]) - 1 for b in 
 fact("p1.run1.bins_mid_overlap_short_lo", min(1 - (R_fit + b["ex"] * math.exp(-R_fit / b["ex"])) / b["iv"] for b in bins if 2 <= b["ex"] < 16), "relative", "derived", "bins with E[X] 2-16 s: 1 - overlap / observed, minimum")
 fact("p1.run1.bins_mid_overlap_short_hi", max(1 - (R_fit + b["ex"] * math.exp(-R_fit / b["ex"])) / b["iv"] for b in bins if 2 <= b["ex"] < 16), "relative", "derived", "bins with E[X] 2-16 s: 1 - overlap / observed, maximum")
 fact("p1.run1.bins_mid_n", sum(b["n"] for b in bins if 2 <= b["ex"] < 16), "swaps", "derived", "swaps in bins with E[X] 2-16 s")
+# P1-F2's zone label and last-point callout (round 2c): the gap drawn in the zone is between the plotted
+# quantities, time added beyond E[X]: 1 - (overlap model's added time) / (observed added time)
+fact("p1.run1.bins_mid_added_gap_lo", min(1 - (R_fit + b["ex"] * math.exp(-R_fit / b["ex"]) - b["ex"]) / (b["iv"] - b["ex"])
+                                          for b in bins if 2 <= b["ex"] < 16), "relative", "derived",
+     "bins with E[X] 2-16 s: 1 - (overlap model's interval - E[X]) / (observed interval - E[X]), minimum")
+fact("p1.run1.bins_mid_added_gap_hi", max(1 - (R_fit + b["ex"] * math.exp(-R_fit / b["ex"]) - b["ex"]) / (b["iv"] - b["ex"])
+                                          for b in bins if 2 <= b["ex"] < 16), "relative", "derived",
+     "bins with E[X] 2-16 s: 1 - (overlap model's interval - E[X]) / (observed interval - E[X]), maximum")
+fact("p1.run1.bins_fit_n", sum(b["n"] for b in bins if b["ex"] < 2), "swaps", "derived",
+     "swaps in bins with E[X] < 2 s (the ones R is fitted on)")
+_top = [b for b in bins if b["ex"] <= 16][-1]
+fact("p1.run1.top_bin.swaps", _top["n"], "swaps", "derived", "P1-F2's last bin (largest E[X] <= 16 s): swaps")
+fact("p1.run1.top_bin.added_s", _top["iv"] - _top["ex"], "s", "derived", "P1-F2's last bin: mean interval - mean E[X]")
+fact("p1.run1.top_bin.added_lo_s", _top["iv"] - _top["ex"] - 1.96 * _top["ex"] / math.sqrt(_top["n"]), "s", "derived",
+     "P1-F2's last bin: 95% range of a mean of exponential searches, low")
+fact("p1.run1.top_bin.added_hi_s", _top["iv"] - _top["ex"] + 1.96 * _top["ex"] / math.sqrt(_top["n"]), "s", "derived",
+     "P1-F2's last bin: 95% range of a mean of exponential searches, high")
 
 # The planned series (design spec section 5) and other quoted numbers used by the text.
 for nm, val, unit, needle in (
@@ -1258,108 +1362,133 @@ DS["p1_params"] = {
 }
 
 # --------------------------------------------------------------------------------------------
+FX = lambda k: FACTS[k]["value"]
 FIGS = [
-    {"id": "P1-F1", "type": "interval_dots", "dataset": "p1_latency",
-     "title": "Live-path latency per phase-1 run",
-     "headline": f"Every phase-1 run, from 1 to 32 machines, had median live-path latencies between {FACTS['p1.saladfix.up_med']['value']:.1f} and {FACTS['p1.r0.down_med']['value']:.1f} s; only run 0, before the pass-thread fix, had an up tail of {FACTS['p1.run0v.up_max']['value']:.1f} s.",
-     "caption": ("Median (dot) and 10th to 90th percentile (bar) of the up latency (worker reads a message line to referee commit, "
-                 "one value per message) and the down latency (publish of a version to the worker writing it, one value per "
-                 "machine and version), per live run in time order. n per run in the dataset (up 73 to 26,544; down 20 to 13,741). "
-                 "Run 0 used code before the live pass moved to its own thread; its up maximum, 35.4 s, is off this scale."),
-     "source": "Data: live/log.jsonl of each of the eleven phase-1 live runs (dataset p1_latency).",
-     "x": {"col": "median_s", "label": "Latency", "unit": "s", "scale": "linear", "min": 0},
-     "y": {"label": "Run"},
-     "roles": {"label": "run", "value": "median_s", "lo": "p10_s", "hi": "p90_s", "group": "direction"},
-     "filter": None, "reference": None, "annotations": []},
-    {"id": "P1-F2", "type": "lines", "dataset": "p1_chain_swaps",
-     "title": "Chain mode, run 1: swap interval against expected search time",
-     "headline": f"In chain mode every swap paid a round trip of {FACTS['p1.run1.R_fit']['value']:.2f} s on top of the search, as the additive model says; the overlap model falls {FACTS['p1.run1.bins_mid_overlap_short_lo']['value']*100:.0f}–{FACTS['p1.run1.bins_mid_overlap_short_hi']['value']*100:.0f}% short where the expected search is 2 to 16 s.",
-     "caption": ("Run 1 (D=52, chain mode). Each point is the mean over swaps in a bin of expected search time "
-                 "E[X] = 2^52 / (fleet tries/s x keys in open groups); bins are powers of 2, swaps after the first 600 s. "
-                 "The additive model is R + E[X]; the overlap model is E[max(R, X)] = R + E[X] exp(-R / E[X]); R is the mean of "
-                 "interval minus E[X] over the same swaps. Both axes log2."),
-     "source": "Data: powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl; facts/perf/data/fleet_per_minute.csv; facts/stats/data/group_exposure_by_run.csv (dataset p1_chain_swaps).",
-     "x": {"col": "expected_search_s", "label": "Expected search time E[X]", "unit": "s", "scale": "log2"},
-     "y": {"label": "Interval between accepted solutions", "unit": "s", "scale": "log2"},
-     "roles": {"x": "expected_search_s", "y": "interval_s", "series": "series"},
-     "filter": None, "reference": None, "annotations": []},
-    {"id": "P1-F3", "type": "timeseries_band", "dataset": "p1_d56_solved_t",
-     "title": "P1-D56: groups solved through time against the law",
-     "headline": f"P1-D56 tracked the law until {FACTS['p1.d56.solved']['value'] - 3:,} groups at {FACTS['p1.d56.t1021_min']['value']:.1f} minutes; the last three groups then took {FACTS['p1.d56.last3_min']['value']:.1f} more minutes, against {FACTS['p1.d56.last3_exp_min']['value']:.1f} expected.",
-     "caption": ("Groups solved by the end of each minute after the version-0 publish (observed), and the count the law expects "
-                 "for the tries the fleet had searched by then, with a 95% band (1.96 sd of a sum of independent "
-                 "Bernoulli groups, the 1,024 real group sizes). The band is pointwise; consecutive points are not "
-                 "independent. Lower panel: machines searching (minute average). 4% of the tries are estimated (attempts "
-                 "cut off at the goal)."),
-     "source": "Data: rotate-run/runs/20261221-175959-dcc264/live/log.jsonl; facts/perf/data/fleet_per_minute.csv (dataset p1_d56_solved_t).",
-     "x": {"col": "minute", "label": "Minutes since version 0", "scale": "linear", "min": 0},
-     "y": {"label": "Groups solved", "scale": "linear", "min": 0, "max": 1024},
-     "roles": {"x": "minute", "observed": "solved", "expected": "expected", "lo": "band_lo", "hi": "band_hi", "aux": "machines_searching"},
-     "aux_axis": {"label": "Machines searching", "scale": "linear"},
-     "filter": None, "reference": None,
-     "annotations": [{"x": rnd(FACTS["p1.d56.t1021_min"]["value"], 4), "y": 1021, "text": "1,021 solved"},
-                     {"x": rnd(FACTS["p1.d56.goal_min"]["value"], 5), "y": 1024, "text": "last group"}]},
-    {"id": "P1-F4", "type": "timeseries_band", "dataset": "p1_solved_vs_work",
-     "title": "Groups solved against tries searched, in units of the expected total",
-     "headline": f"The four rotate runs followed the law's curve; chain run 1 needed {FACTS['p1.run1.searched_over_ew']['value']:.2f} times the expected tries to solve the same 1,024 groups.",
-     "caption": ("Each panel is one run that reached its goal. x: cumulative tries searched divided by the law's mean total "
-                 "E[W] = 1.9858e-3 x 2^D (D=52 for R1, run 3, scale and run 1; D=56 for P1-D56), so one curve and one 95% band "
-                 "serve every panel. Tries include an estimated share for attempts with no result: R1 30%, run 3 62%, scale 100% "
-                 "(the goal came before any task finished; rates taken from P1-D56's Salad machines), P1-D56 4%, run 1 5%. "
-                 "In chain mode (run 1) tries searched under a replaced value count for nothing, which the law does not model."),
-     "source": "Data: each run's live/log.jsonl; facts/perf/data/solve_times.csv and attempts.csv; facts/stats/data/group_exposure_by_run.csv (dataset p1_solved_vs_work).",
-     "x": {"col": "tries_over_ew", "label": "Tries searched / E[W]", "scale": "linear", "min": 0},
-     "y": {"label": "Groups solved", "scale": "linear", "min": 0, "max": 1024},
-     "roles": {"x": "tries_over_ew", "observed": "solved", "expected": "expected", "lo": "band_lo", "hi": "band_hi", "facet": "run"},
-     "filter": None, "reference": None, "annotations": []},
-    {"id": "P1-F5", "type": "interval_dots", "dataset": "p1_completion",
-     "title": "Time to the last solution: projections, the law for the fleet that ran, and observed",
-     "headline": f"R1 and run 3 ended inside the law's 5–95% range for their fleets and scale below it; P1-D56 took {FACTS['p1.d56.goal_min']['value']:.0f} minutes against {FACTS['p1.d56.exp_mean_min']['value']:.0f} expected, past its 95th percentile.",
-     "caption": ("Minutes from the version-0 publish to the last solution (log2 axis). Projection before the run: run 1 from the probe "
-                 "analysis (bar = overlap to additive chain model, 12 x RTX 4080); R1 and run 3 from the mid-run analysis (low to "
-                 "high, made for 12 and 30 cards); P1-D56 from ruling R-L20 (about 2.9 h, no range); none was recorded for scale. "
-                 "Law for this fleet: when the fleet's own cumulative tries reached the law's mean (dot) and its 5th and 95th "
-                 "percentiles (bar). Chain model for this fleet: time to the first solution plus the sum over the 1,023 later swaps of R + E[X], R fitted on run 1 itself; bar = ±1.96 sd of the exponential search parts."),
-     "source": "Data: each run's live/log.jsonl; research/20-live-tasks/probe-analysis.md and run1-run5-midrun.md; ledger progress.md (R-L20); facts/perf/data/run_expected_time.csv (dataset p1_completion).",
-     "x": {"col": "minutes", "label": "Minutes from version 0 to the last solution", "unit": "min", "scale": "log2"},
-     "y": {"label": ""},
-     "roles": {"label": "kind", "value": "minutes", "lo": "lo", "hi": "hi", "group": "run"},
-     "filter": None, "reference": None, "annotations": []},
-    {"id": "P1-F6", "type": "bars", "dataset": "p1_verdicts",
-     "title": "Referee verdicts per accepted solution",
-     "headline": f"Chain run 1 sent {FACTS['p1.run1.msgs_per_solution']['value']:.1f} messages per solution, {FACTS['p1.run1.stale']['value']:,} of them stale; every rotate run sent 1.00 to 1.23.",
-     "caption": ("Messages the referee judged, per accepted solution, split by verdict: accepted (one per solution), stale (found "
-                 "under a value already replaced; chain mode only) and already solved (a match on a group solved before it "
-                 "arrived). No run had an invalid or duplicate message. The tiny D=40 runs have 64 groups; the others 1,024. "
-                 "Run 5 was cancelled at 226 solutions."),
-     "source": "Data: call lines of each run's live/log.jsonl (dataset p1_verdicts).",
-     "x": {"col": "run", "label": "Run"},
-     "y": {"label": "Messages per accepted solution", "scale": "linear", "min": 0},
-     "roles": {"label": "run", "value": "per_solution", "stack": "verdict"},
-     "filter": None, "reference": None, "annotations": []},
-    {"id": "P1-F7", "type": "bars", "dataset": "p1_spend",
-     "title": "Budget, accounted spend and machine time per run",
-     "headline": f"Every phase-1 run stayed inside its budget; P1-D56 came within ${FACTS['p1.money.d56_left']['value']:.2f} of its $25.",
-     "caption": ("USD per run. Accounted spend is the lab's own figure: billed $/h x rented time plus an assumed billing tail per "
-                 "machine (Vast 600 s, Salad 1,860 s, unmeasured). Machine time is billed $/h x rented time alone. Salad's price is "
-                 "its list price, assumed billed (Salad has no spend API). Run 5 was cancelled at 226 of 1,024 groups."),
-     "source": "Data: each run's fleet_spec.json and manifest.json; facts/perf/data/run_summary.csv (dataset p1_spend).",
-     "x": {"col": "run", "label": "Run"},
-     "y": {"label": "USD", "unit": "$", "scale": "linear", "min": 0},
-     "roles": {"label": "run", "value": "usd", "series": "basis"},
-     "filter": None, "reference": None, "annotations": []},
-    {"id": "P1-F8", "type": "bars", "dataset": "p1_usd_per_2p40",
-     "title": "Cost per 2^40 tries searched",
-     "headline": f"P1-D56 bought tries at ${FACTS['p1.d56.usd2p40_machine']['value']:.3f} per 2^40 in machine time, the cheapest of phase 1; assumed Salad tails quadrupled the short scale run's accounted cost.",
-     "caption": ("USD per 2^40 tries searched (converted from $ per 10^12 by x 1.0995). Machine time: billed $/h x rented time over "
-                 "tries searched. Accounted: the lab's spend, including the assumed billing tails. Tries include the estimated share "
-                 "for attempts with no result (R1 30%, run 3 62%, scale 100%). Run 1 and run 5 used the mont32 kernel on RTX 4080 / "
-                 "RTX 5080; R1 and run 3 mont32 on RTX 5080; P1-D56 and scale the eo kernel on RTX 5080."),
-     "source": "Data: facts/perf/data/run_summary.csv (dataset p1_usd_per_2p40).",
-     "x": {"col": "run", "label": "Run"},
-     "y": {"label": "USD per 2^40 tries", "unit": "$", "scale": "linear", "min": 0},
-     "roles": {"label": "run", "value": "usd_per_2p40", "series": "basis"},
-     "filter": None, "reference": None, "annotations": []},
+    {"id": "P1-F2", "type": "lines", "dataset": "p1_chain_excess",
+     "title": "Chain mode, run 1: time added to each search",
+     "headline": f"Every chain-mode solution paid a {FX('p1.run1.R_fit'):.2f} s round trip on top of its search",
+     "reads": ("Each point is the mean time between solutions minus the search time the law expects, for solutions "
+               "grouped by expected search time, with its 95% range; the dashed line is the round trip fitted on the "
+               "unshaded bins, the grey line is what a model in which search and round trip overlap would give, and "
+               f"in the shaded bins, not used for the fit, that model gives "
+               f"{FX('p1.run1.bins_mid_added_gap_lo') * 100:.0f}–{FX('p1.run1.bins_mid_added_gap_hi') * 100:.0f}% "
+               "less added time than observed."),
+     "why": (f"Conclusion 9: the round trip took {FX('p1.run1.rt_share') * 100:.0f}% of chain run 1's "
+             f"{FX('p1.run1.goal_min'):.1f} minutes, so chain mode measures the round trip, not the search."),
+     "caption": ("Run 1 (D=52, chain mode), swaps after the first 600 s, binned by expected search time "
+                 "E[X] = 2^52 ÷ (fleet tries per second × keys in open groups), with the overlap model "
+                 "E[max(R, X)] = R + E[X] exp(−R ÷ E[X]) and the 95% range of a mean of exponential searches, "
+                 "±1.96 E[X] ÷ √n; the solutions in each bin are in the data table."),
+     "source": ("Data: run 1's live message log (`live/log.jsonl`), its fleet's tries per minute "
+                "(`fleet_per_minute.csv`) and the 1,024 group sizes."),
+     "x": {"col": "expected_search_s", "label": "Expected search time per solution", "unit": "s", "scale": "log2",
+           "ticks": "plain", "min": 0.25, "max": 16},
+     "y": {"label": "Time added beyond the expected search", "unit": "s", "scale": "linear", "min": 0, "max": 14},
+     "roles": {"x": "expected_search_s", "y": "excess_s", "series": "series", "lo": "lo", "hi": "hi"},
+     "table_columns": ["swaps"],
+     "labels": {"0.25": "0.25", "0.5": "0.5"},
+     "colors": {"observed": 4, OVERLAP: 6},
+     "highlight": {"series": ["observed"]},
+     "column_labels": {"expected_search_s": "Expected search (s)", "excess_s": "Time added (s)",
+                       "lo": "95% range, low (s)", "hi": "95% range, high (s)", "swaps": "Solutions in the bin"},
+     # the line's label is a callout pinned at the left edge, below the lines: placed by the library it
+     # sat on the observed line at 1280 px and on the overlap line at 400 px (round 2c)
+     "reference": [{"kind": "y", "value": rnd(FX("p1.run1.R_fit"), 4)}],
+     "zones": [{"axis": "x", "from": 2, "to": 16,
+                "label": (f"overlap model {FX('p1.run1.bins_mid_added_gap_lo') * 100:.0f}–"
+                          f"{FX('p1.run1.bins_mid_added_gap_hi') * 100:.0f}% too low")}],
+     "callouts": [{"x": 0.3, "y": rnd(FX("p1.run1.R_fit"), 4), "side": "s", "dx": 4, "dy": 40, "width": 180,
+                   "text": f"round trip R = {FX('p1.run1.R_fit'):.2f} s, fitted on {FX('p1.run1.R_fit_n'):,} swaps"},
+                  {"series": "observed",
+                   "text": (f"{FX('p1.run1.top_bin.swaps'):.0f} solutions: {FX('p1.run1.top_bin.added_s'):.1f} s "
+                            f"({FX('p1.run1.top_bin.added_lo_s'):.1f}–{FX('p1.run1.top_bin.added_hi_s'):.1f}), "
+                            f"consistent with {FX('p1.run1.R_fit'):.2f}"),
+                   "width": 120}],
+     "filter": None,
+     "facts": ["p1.run1.R_fit", "p1.run1.R_fit_n", "p1.run1.rt_share", "p1.run1.goal_min",
+               "p1.run1.bins_mid_added_gap_lo", "p1.run1.bins_mid_added_gap_hi", "p1.run1.bins_mid_n",
+               "p1.run1.bins_fit_n", "p1.run1.top_bin.swaps", "p1.run1.top_bin.added_s",
+               "p1.run1.top_bin.added_lo_s", "p1.run1.top_bin.added_hi_s"]},
+    {"id": "P1-F4", "type": "lines", "dataset": "p1_solved_vs_work_long",
+     "title": "Groups solved against tries searched, phase-1 D=52 runs",
+     "headline": (f"Chain mode searched {FX('p1.run1.searched_over_ew'):.2f} times the law's mean work; rotate mode "
+                  f"{FX('p1.scale.searched_over_ew'):.2f} to {FX('p1.run3.searched_over_ew'):.2f}"),
+     "reads": ("Each line is one D=52 run's groups solved against the tries it searched, in units of the law's mean "
+               "work: chain run 1 in colour, the three rotate runs in grey, and the law's expected count."),
+     "why": (f"Conclusion 9: chain mode searched {FX('p1.run1.searched_over_ew'):.2f} times the law's mean work for "
+             f"the same 1,024 groups, {FX('p1.run1.stale_work_over_ew'):.2f} of it under a value already replaced, "
+             "so every later run used rotate mode."),
+     "caption": (f"Tries searched include an estimated share for attempts with no result (R1 "
+                 f"{FX('p1.r1.tries_est_share') * 100:.0f}%, run 3 {FX('p1.run3.tries_est_share') * 100:.0f}%, scale "
+                 f"{FX('p1.scale.tries_est_share') * 100:.0f}%, run 1 {FX('p1.run1.tries_est_share') * 100:.0f}%); the "
+                 "law's curve is the same for every run of the 1,024 real group sizes, and the data table gives its "
+                 "95% band (±1.96 sd of the solved count)."),
+     "source": ("Data: each run's live message log (`live/log.jsonl`), its solve times and attempts, and the 1,024 "
+                "group sizes."),
+     "x": {"col": "tries_over_ew", "label": "Tries searched ÷ the law's mean work", "scale": "linear", "min": 0,
+           "max": 3.25},
+     "y": {"label": "Groups solved (of 1,024)", "scale": "linear", "min": 0, "max": 1150},
+     "roles": {"x": "tries_over_ew", "y": "solved", "series": "series", "lo": "lo", "hi": "hi"},
+     "colors": {"chain run 1": 4, "rotate R1": 6, "rotate run 3": 7, "rotate scale": 5, LAW_NAME: 1},
+     "highlight": {"series": ["chain run 1"]},
+     "direct_labels": False,
+     "column_labels": {"tries_over_ew": "Tries searched ÷ the law's mean work", "solved": "Groups solved",
+                       "lo": "Law's 95% band, low", "hi": "Law's 95% band, high"},
+     "reference": [{"kind": "x", "value": 1, "label": "the law's mean work"}],
+     "callouts": [{"series": "chain run 1",
+                   "text": (f"chain run 1: {FX('p1.run1.searched_over_ew'):.2f}; {FX('p1.run1.stale_work_over_ew'):.2f} "
+                            "of it searched under a value already replaced")},
+                  {"series": "rotate run 3", "side": "n", "dy": -6,
+                   "text": (f"rotate runs: {FX('p1.scale.searched_over_ew'):.2f} (scale, estimated) to "
+                            f"{FX('p1.run3.searched_over_ew'):.2f}")}],
+     "filter": None,
+     "facts": ["p1.run1.searched_over_ew", "p1.scale.searched_over_ew", "p1.run3.searched_over_ew",
+               "p1.r1.searched_over_ew", "p1.run1.stale_work_over_ew", "p1.r1.tries_est_share",
+               "p1.run3.tries_est_share", "p1.scale.tries_est_share", "p1.run1.tries_est_share"]},
+    {"id": "P1-F3", "type": "timeseries_band", "aspect": 0.9, "dataset": "p1_d56_open_t",
+     "title": "The phase-1 D=56 run: groups still open",
+     "headline": (f"The phase-1 D=56 run's last three groups took {FX('p1.d56.last3_min'):.1f} min; the law "
+                  f"expects {FX('p1.d56.last3_exp_min'):.1f}"),
+     "reads": ("The step line counts the groups still unsolved minute by minute, on a log scale, against the law's "
+               "expected count and its 95% band; the tinted span is the last three groups, and the dashed line is "
+               "where the law's mean puts their end."),
+     "why": (f"Conclusion 3: no defect of the current code explains this ending (last group P = "
+             f"{FX('p1.d56.last_group_p'):.3f}) and four later runs did not repeat it, so runs are planned at the "
+             "law's mean work with a hard budget stop."),
+     "caption": ("Groups not yet solved at each whole minute after the run's first published value, against the count "
+                 "the law expects for the tries searched by then (4% of them estimated), with ±1.96 sd of a sum of "
+                 "independent groups of the 1,024 real sizes; lower panel: machines searching, minute average."),
+     "source": ("Data: the phase-1 D=56 run's live message log (`live/log.jsonl`) and its fleet's tries per minute "
+                "(`fleet_per_minute.csv`)."),
+     "x": {"col": "minute", "label": "Minutes since the run started", "scale": "linear", "min": 0, "max": 320},
+     "y": {"label": "Groups still open", "scale": "log2", "ticks": [1, 8, 64, 512], "min": OPEN_FLOOR, "max": 1024,
+           "note": "log scale, base 2; 0 is drawn at the floor"},
+     "roles": {"x": "minute", "observed": "open", "expected": "expected_open", "lo": "open_lo", "hi": "open_hi",
+               "aux": "machines_searching"},
+     "aux_axis": {"label": (f"Machines searching; cap {FX('p1.d56.cap20'):.0f} "
+                            f"({FX('p1.d56.searching_mean'):.1f} on average)"), "scale": "linear"},
+     "observed_label": "Observed", "expected_label": "The law's expected count", "band_label": "The law's 95% band",
+     "observed_style": "step",
+     "column_labels": {"minute": "Minute", "open": "Open, observed", "expected_open": "Open, law's expectation",
+                       "open_lo": "Law's 95% band, low", "open_hi": "Law's 95% band, high",
+                       "machines_searching": "Machines searching"},
+     "zones": [{"axis": "x", "from": rnd(FX("p1.d56.t1021_min"), 6), "to": rnd(FX("p1.d56.goal_min"), 6),
+                "style": "accent",
+                "label": (f"last three groups: {FX('p1.d56.last3_min'):.1f} min; law "
+                          f"{FX('p1.d56.last3_exp_min'):.1f}")}],
+     "reference": [{"kind": "x", "value": rnd(FX("p1.d56.law_end3_min"), 6),
+                    "label": "the law's mean end"}],
+     "callouts": [{"x": rnd(FX("p1.d56.t1021_min"), 6),
+                   "text": f"{FX('p1.d56.solved') - 3:,} solved; the law expected {FX('p1.d56.exp_at_1021'):,.1f}",
+                   "side": "nw", "width": 110},
+                  {"x": rnd(FX("p1.d56.goal_min"), 6),
+                   "text": (f"last group: {FX('p1.d56.last_group_min'):.1f} min, law "
+                            f"{FX('p1.d56.last_group_exp_min'):.1f} (P = {FX('p1.d56.last_group_p'):.3f})"),
+                   "side": "n", "dx": 0, "dy": -210, "width": 100}],
+     "filter": None,
+     "facts": ["p1.d56.last3_min", "p1.d56.last3_exp_min", "p1.d56.t1021_min", "p1.d56.goal_min",
+               "p1.d56.exp_at_1021", "p1.d56.last_group_min", "p1.d56.last_group_exp_min", "p1.d56.last_group_p",
+               "p1.d56.exp_open_end", "p1.d56.cap20", "p1.d56.searching_mean", "p1.d56.law_end3_min"]},
 ]
 
 # --------------------------------------------------------------------------------------------

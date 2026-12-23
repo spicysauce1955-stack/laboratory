@@ -695,6 +695,12 @@
   "basis": "measured",
   "source": "facts/build/timeline.csv:50"
  },
+ "p1.d56.law_end3_min": {
+  "value": 243.293,
+  "unit": "min",
+  "basis": "derived",
+  "source": "minute at which the law's mean puts the end, from solution 1,021: p1.d56.t1021_min + p1.d56.last3_exp_min"
+ },
  "p1.d56.loop_min": {
   "value": 313.97,
   "unit": "min",
@@ -4565,6 +4571,24 @@
   "basis": "derived",
   "source": "bins of E[X] with >= 3 swaps"
  },
+ "p1.run1.bins_fit_n": {
+  "value": 774,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "swaps in bins with E[X] < 2 s (the ones R is fitted on)"
+ },
+ "p1.run1.bins_mid_added_gap_hi": {
+  "value": 0.874661,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: 1 - (overlap model's interval - E[X]) / (observed interval - E[X]), maximum"
+ },
+ "p1.run1.bins_mid_added_gap_lo": {
+  "value": 0.510614,
+  "unit": "relative",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s: 1 - (overlap model's interval - E[X]) / (observed interval - E[X]), minimum"
+ },
  "p1.run1.bins_mid_excess_hi": {
   "value": 0.208105,
   "unit": "relative",
@@ -4594,6 +4618,12 @@
   "unit": "relative",
   "basis": "derived",
   "source": "bins with E[X] 2-16 s: 1 - overlap / observed, minimum"
+ },
+ "p1.run1.bins_mid_r_in_range": {
+  "value": 3,
+  "unit": "bins",
+  "basis": "derived",
+  "source": "bins with E[X] 2-16 s whose 95% range of the mean search (1.96 E[X] / sqrt(n)) around interval - E[X] contains R_fit"
  },
  "p1.run1.boot_share": {
   "value": 0.0121869,
@@ -4996,6 +5026,30 @@
   "unit": "tasks",
   "basis": "measured",
   "source": "facts/perf/data/run_summary.csv:run1"
+ },
+ "p1.run1.top_bin.added_hi_s": {
+  "value": 13.2041,
+  "unit": "s",
+  "basis": "derived",
+  "source": "P1-F2's last bin: 95% range of a mean of exponential searches, high"
+ },
+ "p1.run1.top_bin.added_lo_s": {
+  "value": 3.44318,
+  "unit": "s",
+  "basis": "derived",
+  "source": "P1-F2's last bin: 95% range of a mean of exponential searches, low"
+ },
+ "p1.run1.top_bin.added_s": {
+  "value": 8.32362,
+  "unit": "s",
+  "basis": "derived",
+  "source": "P1-F2's last bin: mean interval - mean E[X]"
+ },
+ "p1.run1.top_bin.swaps": {
+  "value": 18,
+  "unit": "swaps",
+  "basis": "derived",
+  "source": "P1-F2's last bin (largest E[X] <= 16 s): swaps"
  },
  "p1.run1.tries_est_share": {
   "value": 0.0534666,

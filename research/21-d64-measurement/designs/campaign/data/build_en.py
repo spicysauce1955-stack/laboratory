@@ -769,16 +769,27 @@ def main() -> int:
 
     # ---------------------------------------------------------------- 11. W/E[W] eight runs
     wew_rows = []
+    # EN-F4 (review/figures-plan.md 5.8): set = the series, group = the row header; the estimated
+    # share range in the earlier runs' header is read from the facts (min and max over the four)
+    est = {p["label"]: facts[f"en.prior.{p['label']}.est_share"]["value"] for p in prior_rows}
+    lo_e, hi_e = min(est, key=est.get), max(est, key=est.get)
+    if (lo_e, hi_e) != ("P1", "D2"):
+        raise SystemExit(f"EN-F4 header facts moved: estimated share min {lo_e}, max {hi_e}")
+    SET_EARLY = "Earlier runs (studied because three ended slowly)"
+    SET_E = "Pre-registered runs E1–E4"
+    GRP_EARLY = f"Four earlier runs (calibrated work, {100 * est[lo_e]:.0f}–{100 * est[hi_e]:.0f}% estimated)"
+    GRP_E = "Pre-registered runs E1–E4 (work measured)"
     for p in prior_rows:
-        wew_rows.append([p["label"], "Phases 1–2: effective tries, calibrated, partly estimated",
-                         r(p["w"], 4), r(q025_1, 4), r(q975_1, 4), r(p["pct"], 3)])
+        wew_rows.append([{"P1": "P1-D56"}.get(p["label"], p["label"]),
+                         "Phases 1–2: effective tries, calibrated, partly estimated",
+                         r(p["w"], 4), r(q025_1, 4), r(q975_1, 4), r(p["pct"], 3), SET_EARLY, GRP_EARLY])
     for lab, rid, _ in RUNS:
         lv = levels[rid]
         wew_rows.append([lab, "E1–E4: measured tries (pre-registered)",
                          r(lv["W_over_EW_derived"], 4),
                          r(lv["W_model_q025_derived"] / lv["E_W_derived"], 4),
                          r(lv["W_model_q975_derived"] / lv["E_W_derived"], 4),
-                         r(100 * lv["percentile_derived"], 3)])
+                         r(100 * lv["percentile_derived"], 3), SET_E, GRP_E])
     # law histogram: expected runs per bin out of eight, under key_seed 1's law
     edges = np.round(np.arange(0.6, 1.8001, 0.1), 2)
     vals = [x[2] for x in wew_rows]
@@ -823,6 +834,21 @@ def main() -> int:
                        float(x["ratio_lo95"]), float(x["ratio_hi95"]), int(x["observed"]),
                        float(x["expected"])])
     detrun = [[x[0], x[5], x[6], x[7], x[3], x[4]] for x in det_rows if x[1] == "≤50"]
+    # EN-F2 (review/figures-plan.md 5.7): the pre-registered test, E1-E4 by bin, and the earlier
+    # runs' one comparable bin (3-50 open, verified tasks only)
+    G_TEST, G_BINS, G_PRIOR = ("The pre-registered test", "E1–E4 by groups open",
+                               "Earlier runs (verified tasks only)")
+    TEST_ROW = "E1–E4, 50 or fewer groups open"
+    pooled = {x[1]: x for x in det_rows if x[0] == "pooled"}
+    det_test = [[G_TEST, TEST_ROW] + [pooled["≤50"][k] for k in (5, 6, 7, 3, 4)]]
+    for b, name in ((">200", "more than 200"), ("51–200", "51–200"), ("11–50", "11–50"),
+                    ("3–10", "3–10"), ("1–2", "1–2")):
+        det_test.append([G_BINS, name] + [pooled[b][k] for k in (5, 6, 7, 3, 4)])
+    x = dbb["3-50"]
+    det_test.append([G_PRIOR, "3–50 groups open", float(x["ratio"]), float(x["ratio_lo95"]),
+                     float(x["ratio_hi95"]), int(x["observed"]), float(x["expected"])])
+    for row in det_test:
+        row.append("matches found ÷ expected")
 
     # ---------------------------------------------------------------- write datasets
     data = {
@@ -834,7 +860,8 @@ def main() -> int:
                     "group's first hit, from the pre-registered analysis (item2/analysis/"
                     "analyse_item2.py re-run on e-run/runs). lo/hi = the law's 2.5% and 97.5% "
                     "quantiles of W/E[W] for that run's own group sizes.",
-            "columns": ["run", "basis", "w_over_ew", "law_lo", "law_hi", "percentile"],
+            "columns": ["run", "basis", "w_over_ew", "law_lo", "law_hi", "percentile", "set",
+                        "group"],
             "rows": wew_rows},
         "en_law_hist": {
             "note": "Law of W/E[W] for key_seed 1's 1,024 group sizes (W = max_g Exp(m_g/2^56)): "
@@ -852,6 +879,15 @@ def main() -> int:
                     "selection and is left out).",
             "columns": ["bin", "series", "ratio", "lo", "hi", "observed", "expected"],
             "rows": detfig},
+        "en_detection_test": {
+            "note": "EN-F2 view: measure 1 (matches found / expected, tries x K / 2^56) as tested: the "
+                    "pre-registered pooled bin with 50 or fewer groups open, E1-E4 pooled by bin (both "
+                    "from en_detection_all, every stat line of every attempt, Garwood 95%), and the fact "
+                    "base's earlier runs on verified tasks with 3-50 groups open (facts/stats/data/"
+                    "detection_by_bin.csv; its other bins are in en_detection_bins). series: one "
+                    "colour for every row.",
+            "columns": ["group", "label", "ratio", "lo", "hi", "observed", "expected", "series"],
+            "rows": det_test},
         "en_detection_runs": {
             "note": "Measure 1 per run and pooled, bin <= 50 groups open (pre-registered; Garwood "
                     "95%). Source: item2/analysis/analyse_item2.py re-run on e-run/runs.",
@@ -893,102 +929,128 @@ def main() -> int:
             "columns": ["run", "minute", "observed", "expected", "band_lo", "band_hi", "log2_tries"],
             "rows": solved_rows},
     }
+    # ---------------------------------------------------------------- figures
+    # review/figures-plan.md 5.7 and 5.8. EN-F1 and EN-F3 were merged into EN-F4 and EN-F2; EN-F5,
+    # EN-F6 and EN-F7 were cut (their numbers are in EN-T8, EN-T11 and the exploratory text).
+    def fv(fid):
+        return facts[fid]["value"]
+
+    def f3(fid, k="value"):
+        return f"{facts[fid][k]:.3f}"
+
+    def f2(fid, k="value"):
+        return f"{facts[fid][k]:.2f}"
+
+    def ordinal(x):
+        n = int(round(x))
+        return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+    def sci(x):
+        e = math.floor(math.log10(abs(x)))
+        return f"{x / 10 ** e:.1f} × 10^−{-e}" if e < 0 else f"{x:g}"
+    le50 = facts["en.det.pooled.le50"]
+    p350 = facts["en.prior.detection_3_50"]
+    if abs(le50["value"] - det_test[0][2]) > 1e-6 or abs(p350["value"] - det_test[-1][2]) > 1e-6:
+        raise SystemExit("en_detection_test does not match its facts")
+    pct_rows = [("P1-D56", "en.prior.P1.pct"), ("D2", "en.prior.D2.pct"), ("D4", "en.prior.D4.pct"),
+                ("D5", "en.prior.D5.pct"), ("E1", "en.E1.pct"), ("E2", "en.E2.pct"), ("E3", "en.E3.pct"),
+                ("E4", "en.E4.pct")]
+    for (lab, fid), row in zip(pct_rows, wew_rows):
+        if row[0] != lab or abs(row[5] - fv(fid)) > 0.01:
+            raise SystemExit(f"en_wew row {row[0]} does not match {fid}")
+    # fix round 2c (R2): the law's spread is open; count the D=56 runs above its 95th percentile
+    above95 = [lab for lab, fid in pct_rows if fv(fid) > 95]
+    add("en.d56.above_p95", len(above95), "runs", "derived",
+        "count of the eight D=56 runs (en.prior.*.pct, en.E*.pct) above the law's 95th percentile: "
+        + ", ".join(above95))
+    add("en.d56.runs", len(pct_rows), "runs", "derived", "P1-D56, D2, D4, D5, E1-E4")
+
+    def pct_label(lab, fid):  # one decimal where a run sits near the law's 95th-99th percentiles
+        x = fv(fid)
+        if x < 95:
+            return ordinal(x)
+        t = f"{x:.1f}"
+        return t + ("th" if t[-1] not in "123" else {"1": "st", "2": "nd", "3": "rd"}[t[-1]])
     figures = [
+        {"id": "EN-F2", "type": "interval_dots", "dataset": "en_detection_test",
+         "title": "Matches found against expected, by groups still open",
+         "headline": f"With 50 or fewer groups open, matches found met the law: {f3('en.det.pooled.le50')} "
+                     f"({f3('en.det.pooled.le50', 'lo')}–{f3('en.det.pooled.le50', 'hi')})",
+         "reads": "Each row is matches found ÷ matches the law expects, pooled over the runs and grouped by "
+                  "how many groups were still open, with an exact (Garwood) 95% range for E1–E4 and a "
+                  "Poisson one for the earlier runs.",
+         "why": "Conclusion 3: a defect that slowed endings would push the 50-or-fewer row below 1, and "
+                f"it sits at {f3('en.det.pooled.le50')}, so the current code loses no matches near the end.",
+         "caption": "E1–E4: every stat line of every attempt, matches against tries × K / 2^56 at the "
+                    "line's span midpoint (Garwood interval); earlier runs: the fact base's verified "
+                    "tasks only (Poisson interval).",
+         "source": "Data: the stat lines of runs E1–E4 (pre-registered analysis, re-run); the audited fact "
+                   "base's detection by groups open for the four earlier runs",
+         "x": {"col": "ratio", "label": "Matches found ÷ matches expected", "scale": "linear",
+               "min": 0.75, "max": 1.15, "note": "1 = exactly as the law predicts"},
+         "y": {"label": "Groups still open"},
+         "roles": {"label": "label", "value": "ratio", "lo": "lo", "hi": "hi", "group": "group",
+                   "series": "series"},
+         "colors": {"matches found ÷ expected": 4},
+         "highlight": {"rows": [TEST_ROW], "label": "the pre-registered test", "others": "other rows"},
+         "zones": [{"axis": "value", "from": 0.75, "to": 1,
+                    "label": "a defect: the whole interval would lie here"}],
+         "reference": [{"kind": "value", "value": 1, "label": "the law"}],
+         "callouts": [
+             {"label": TEST_ROW, "group": G_TEST,
+              "text": f"{le50['n']:,} matches: {f3('en.det.pooled.le50')} ({f3('en.det.pooled.le50', 'lo')}–"
+                      f"{f3('en.det.pooled.le50', 'hi')})"},
+             {"label": "3–50 groups open", "group": G_PRIOR,
+              "text": f"{f3('en.prior.detection_3_50')} ({f3('en.prior.detection_3_50', 'lo')}–"
+                      f"{f3('en.prior.detection_3_50', 'hi')}), verified tasks only"},
+         ],
+         "table_columns": ["observed", "expected"],
+         "column_labels": {"group": "Set", "label": "Groups open", "ratio": "Found ÷ expected",
+                           "lo": "95% low", "hi": "95% high", "observed": "Matches found",
+                           "expected": "Matches expected"},
+         "facts": ["en.det.pooled.le50", "en.det.pooled.gt200", "en.det.pooled.51-200",
+                   "en.det.pooled.11-50", "en.det.pooled.3-10", "en.det.pooled.1-2",
+                   "en.prior.detection_3_50"],
+         "filter": []},
         {"id": "EN-F4", "type": "interval_dots", "dataset": "en_wew",
-         "title": "Work to solve every group, W/E[W], for the eight D=56 runs",
-         "headline": "Three of the four earlier runs sat at the 97th–99th percentile; the four "
-                     "pre-registered runs E1–E4 needed 0.77–1.06 × E[W].",
-         "caption": "Dot: W/E[W] (n = 1 run each). Bar: the law's central 95% range for that "
-                    "run's group sizes. P1–D5 use the fact base's calibrated effective tries "
-                    "(partly estimated: 4–26% of tries); E1–E4 use measured tries at the last "
-                    "group's first hit.",
-         "source": "Data: facts/stats/data/luck_runtime_quantiles.csv; item2/analysis/"
-                   "analyse_item2.py re-run on `e-run/runs/20261222-*`",
-         "x": {"label": "W / E[W]", "scale": "linear"},
+         "title": "Work to solve every group, eight D=56 runs",
+         "headline": f"Three earlier D=56 runs needed {f2('en.prior.P1.w_over_ew')}–{f2('en.prior.D4.w_over_ew')} "
+                     f"× the law's mean work; four new runs {f2('en.E.w_over_ew_min')}–"
+                     f"{f2('en.E.w_over_ew_max')}",
+         "reads": "Each dot is one D=56 run's work to solve every group ÷ the law's mean work, labelled "
+                  "with its percentile under the law; the shaded zone lies above the law's 95th percentile.",
+         "why": f"Conclusion 3: four unselected runs needed {f2('en.E.w_over_ew_min')}–"
+                f"{f2('en.E.w_over_ew_max')} × the law's mean work, so plans use the mean without phase 2's "
+                f"{f2('en.d64.excess')} × hedge (set on tries searched); with {fv('en.d56.above_p95')} of "
+                f"{fv('en.d56.runs')} runs above the 95th percentile, the law's spread is not shown.",
+         "caption": "Earlier runs: the audited fact base's calibrated effective tries; E1–E4: measured "
+                    "tries at the last group's first hit; the zone starts at the law's 95th percentile for "
+                    "key_seed 1's group sizes (E1–E4's own laws differ from it by at most "
+                    f"{100 * fv('en.law.seed_quantile_max_rel_diff'):.2f}% at the 2.5% and 97.5% quantiles).",
+         "source": "Data: the audited fact base's calibrated work of the four earlier runs; the "
+                   "pre-registered analysis of runs E1–E4, re-run; the law for key_seed 1",
+         "x": {"col": "w_over_ew", "label": "Work ÷ the law's mean work", "scale": "linear",
+               "min": 0.6, "max": 1.8},
          "y": {"label": "Run"},
-         "roles": {"label": "run", "value": "w_over_ew", "lo": "law_lo", "hi": "law_hi",
-                   "group": "basis", "reference": 1},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "EN-F1", "type": "histogram", "dataset": "en_law_hist",
-         "title": "Law of the work to solve all 1,024 groups, and where the eight runs fell",
-         "headline": "The law is skewed to the right: its 99th percentile is 1.59 × E[W], and "
-                     "three earlier runs fell between 1.4 and 1.6.",
-         "caption": "Observed: number of the eight D=56 runs per 0.1-wide bin of W/E[W]. "
-                    "Expected: number out of eight under the law for key_seed 1's group sizes "
-                    "(W = max of 1,024 exponential waits); E1–E4's laws differ by at most 0.13% at the 2.5% and 97.5% quantiles.",
-         "source": "Data: item2/analysis/group_sizes.json; en_wew",
-         "x": {"label": "W / E[W]", "scale": "linear"},
-         "y": {"label": "Runs", "scale": "linear"},
-         "roles": {"bin_lo": "bin_lo", "bin_hi": "bin_hi", "count": "runs",
-                   "expected": "expected_runs"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "EN-F2", "type": "interval_dots", "dataset": "en_detection_bins",
-         "title": "Matches found against expected, by groups open",
-         "headline": "With every try measured, detection was 0.99–1.02 in every bin and 1.016 "
-                     "[1.000, 1.032] with ≤ 50 groups open: no late shortfall.",
-         "caption": "Ratio of matches found to tries × K / 2^56, with exact Poisson 95% "
-                    "intervals. E1–E4: every stat line of every attempt, pooled (12,179 lines "
-                    "with ≤ 50 open). P1–D5: the fact base's verified tasks only, the only tries "
-                    "then measured.",
-         "source": "Data: item2/analysis/analyse_item2.py re-run; facts/stats/data/"
-                   "detection_by_bin.csv",
-         "x": {"label": "Observed / expected", "scale": "linear"},
-         "y": {"label": "Groups open"},
-         "roles": {"label": "bin", "value": "ratio", "lo": "lo", "hi": "hi", "group": "series",
-                   "reference": 1},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "EN-F3", "type": "interval_dots", "dataset": "en_detection_runs",
-         "title": "Matches found against expected with ≤ 50 groups open, per run",
-         "headline": "Each run's late-phase detection interval contains 1 (1.012–1.019).",
-         "caption": "Observed / expected matches in stat lines whose span midpoint had ≤ 50 "
-                    "groups open; exact Poisson 95% intervals; n = 2,562–4,181 lines per run.",
-         "source": "Data: item2/analysis/analyse_item2.py re-run on `e-run/runs/20261222-*`",
-         "x": {"label": "Observed / expected", "scale": "linear"},
-         "y": {"label": "Run"},
-         "roles": {"label": "run", "value": "ratio", "lo": "lo", "hi": "hi", "reference": 1},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "EN-F5", "type": "interval_dots", "dataset": "en_endphase",
-         "title": "Solution rate with ≤ 50 groups open, relative to each run's bulk rate",
-         "headline": "The earlier runs ended at 0.85 of their bulk rate; E1–E4 ended at 1.26, "
-                     "faster, not slower.",
-         "caption": "50 solutions per run (200 pooled). Exposure between solutions in units of "
-                    "expected first hits, calibrated per run on solutions 2–974. Earlier runs: "
-                    "fact base (tries partly estimated). E1–E4: pre-registered measure; no "
-                    "decision rule used it.",
-         "source": "Data: facts/stats/data/endphase_bins.csv, facts/stats/claims.csv E1-D56_all; "
-                   "item2/analysis/analyse_item2.py re-run",
-         "x": {"label": "Rate relative to bulk", "scale": "linear"},
-         "y": {"label": "Run"},
-         "roles": {"label": "run", "value": "ratio", "lo": "lo", "hi": "hi", "group": "series",
-                   "reference": 1},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "EN-F6", "type": "interval_dots", "dataset": "en_rate_bins",
-         "title": "Solution rate relative to bulk, by groups open (exploratory for E1–E4)",
-         "headline": "The earlier runs slowed from 11–50 groups open on (0.89, 0.93, 0.42); "
-                     "E1–E4 ran at 1.07–1.64 × their bulk rate in the same bins.",
-         "caption": "Pooled over four runs per series; Gamma 95% intervals given the per-run "
-                    "calibration. The >200 bin is near 1 by construction (it holds most of the "
-                    "calibration span). E1–E4 by bin was not pre-registered.",
-         "source": "Data: facts/stats/data/endphase_bins.csv; build_en.py on e-run/runs",
-         "x": {"label": "Rate relative to bulk", "scale": "linear"},
-         "y": {"label": "Groups open"},
-         "roles": {"label": "bin", "value": "ratio", "lo": "lo", "hi": "hi", "group": "series",
-                   "reference": 1},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "EN-F7", "type": "timeseries_band", "dataset": "en_solved_t",
-         "title": "Groups solved through time, E1–E4, against the law given the measured tries",
-         "headline": "All four runs stayed close to the law given their measured tries: 91% of "
-                     "points inside the pointwise band, the largest excursion −3.25 sd (E1, early).",
-         "caption": "Observed: groups with a delivered hit, at the earliest hit's worker time "
-                    "(as measure 4). Expected and pointwise 95% band (expected ± 1.96 sd): the "
-                    "law applied to each run's measured tries curve (estimated tails 1.2–1.5% "
-                    "of W). Points are serially correlated; the band is not a test.",
-         "source": "Data: `e-run/runs/20261222-*/live/log.jsonl` via item2/analysis/analyse_item2.py",
-         "x": {"col": "minute", "label": "Minutes since version 0", "scale": "linear"},
-         "y": {"label": "Groups solved", "scale": "linear", "min": 0, "max": 1024},
-         "roles": {"observed": "observed", "expected": "expected", "lo": "band_lo",
-                   "hi": "band_hi", "facet": "run"},
-         "filter": [], "reference": None, "annotations": []},
+         "roles": {"label": "run", "value": "w_over_ew", "group": "group", "series": "set"},
+         "colors": {SET_EARLY: 4, SET_E: 6},
+         "zones": [{"axis": "value", "from": fv("en.law.q95"), "to": None,
+                    "label": "above the law's 95th percentile"}],
+         "reference": [{"kind": "value", "value": 1, "label": "the law's mean"}],
+         "callouts": [{"label": lab, "text": pct_label(lab, fid), "ring": False, "side": "e"}
+                      for lab, fid in pct_rows],
+         "table_columns": ["percentile", "law_lo", "law_hi"],
+         "column_labels": {"run": "Run", "group": "Set", "set": "Series",
+                           "w_over_ew": "Work ÷ the law's mean work", "percentile": "Percentile under the law",
+                           "law_lo": "Law 2.5%", "law_hi": "Law 97.5%"},
+         "facts": ["en.prior.P1.w_over_ew", "en.prior.D2.w_over_ew", "en.prior.D4.w_over_ew",
+                   "en.prior.D5.w_over_ew", "en.prior.P1.pct", "en.prior.D2.pct", "en.prior.D4.pct",
+                   "en.prior.D5.pct", "en.prior.P1.est_share", "en.prior.D2.est_share",
+                   "en.E1.w_over_ew", "en.E2.w_over_ew", "en.E3.w_over_ew", "en.E4.w_over_ew",
+                   "en.E1.pct", "en.E2.pct", "en.E3.pct", "en.E4.pct", "en.E.w_over_ew_min",
+                   "en.E.w_over_ew_max", "en.d64.excess", "en.d56.above_p95", "en.d56.runs",
+                   "en.law.q95", "en.law.seed_quantile_max_rel_diff"],
+         "filter": []},
     ]
     runs_ds = {"en_runs": {
         "note": "E1-E4 of the slow-endings investigation (phase 3). start/end = manifest "

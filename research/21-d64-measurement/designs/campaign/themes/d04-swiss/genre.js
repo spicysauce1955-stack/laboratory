@@ -74,3 +74,25 @@ function onScroll() {
 window.addEventListener('scroll', onScroll, { passive: true });
 window.addEventListener('resize', onScroll);
 update();
+
+/* The fixed head never covers the top of a figure or table: while one starts inside the head's
+   band (after a jump that ignores scroll-margin, or in a capture), the head steps aside. */
+(function () {
+  var head = document.querySelector('.d04-runhead');
+  if (!head) return;
+  var blocks = Array.prototype.slice.call(document.querySelectorAll('figure.c-figure, figure.c-tablefig'));
+  var queued = false;
+  function clear() {
+    queued = false;
+    var h = head.offsetHeight || 0, hit = false;
+    for (var k = 0; k < blocks.length && !hit; k++) {
+      var r = blocks[k].getBoundingClientRect();
+      if (r.top > -4 && r.top < h + 2 && r.height > 0) hit = true;
+    }
+    head.classList.toggle('c-head-clear', hit);
+  }
+  function ask() { if (!queued) { queued = true; requestAnimationFrame(clear); } }
+  window.addEventListener('scroll', ask, { passive: true });
+  window.addEventListener('resize', ask);
+  clear();
+})();

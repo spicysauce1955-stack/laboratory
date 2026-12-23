@@ -32,21 +32,26 @@
   --c-font-size: 13px;
   --c-tick-size: 12.5px;
   --c-line-width: 1.75px;
-  --c-observed: var(--blue);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (burgundy), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#0f55a2, #5a9cee);
+  --series-2: light-dark(#c56c21, #db8039);
+  --series-3: light-dark(#39966b, #4faa7e);
+  --series-4: light-dark(#991e4b, #be4469);
+  --series-5: light-dark(#8a9099, #89909a);
+  --series-6: light-dark(#2f3640, #d2d7de);
+  --series-7: light-dark(#6a717a, #9aa2ac);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#6a717a, #9aa2ac);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-observed-width: 2px;
-  --c-expected: var(--expl);
-  --c-band: var(--wash);
   --c-ref: var(--ink3);
   --c-hist: light-dark(#c3cad3, #46505c);
   /* deep blue and grey first (the specimen's Salad and Vast), then muted companions */
-  --series-1: var(--blue);
-  --series-2: var(--grey);
-  --series-3: light-dark(#5b8fd1, #b9d0f2);
-  --series-4: light-dark(#2f3640, #d2d7de);
-  --series-5: light-dark(#2f8577, #6cc3b3);
-  --series-6: light-dark(#a5662a, #dca36a);
-  --series-7: light-dark(#a9b0b9, #5d6672);
-  --series-8: light-dark(#8f3b3b, #e08f8f);
 }
 
 * { box-sizing: border-box; }
@@ -108,10 +113,16 @@ li { overflow-wrap: break-word; }
 .rn-kd .c-doc-meta dd { margin-left: auto; }
 .rn-summary > p { max-width: 46em; }
 .rn-summary .c-list { margin: 0 0 .9em; padding-left: 1.1em; }
-.rn-bullets { list-style: disc; }
-.rn-bullets > li { margin: 0 0 .75em; font-size: 17px; line-height: 1.5; }
-.rn-bullets > li::marker { color: var(--blue); }
-.rn-lead { font-weight: 700; }
+/* front-page points: the conclusions. The tag is the item's own label (data-verdict). */
+.rn-summary .rn-points { list-style: none; padding: 0; margin: 4px 0 .9em; counter-reset: rnpt; }
+.rn-points > .rn-pt { counter-increment: rnpt; margin: 0; padding: 12px 0 13px; border-top: 1px solid var(--rule); }
+.rn-pt::before { content: counter(rnpt) "  " attr(data-verdict); display: block; font-family: var(--sans); font-size: 12.5px;
+  font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink3); margin: 0 0 3px; white-space: pre; }
+.rn-pt[data-verdict="Established"]::before { color: var(--blue); }
+.rn-pt[data-verdict="Open"]::before { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.rn-verdict { display: block; font-size: 18.5px; line-height: 1.32; font-weight: 700; color: var(--ink); margin: 0 0 5px; }
+.rn-detail { display: block; font-size: 15px; line-height: 1.5; color: var(--ink2); }
+.rn-detail .rn-label { font-style: normal; font-weight: 700; color: var(--ink); }
 
 /* ---------------------------------------------------------------- contents */
 .rn-contents { margin-top: 34px; }
@@ -156,11 +167,12 @@ h3.c-h { font-size: 17px; font-weight: 700; margin: 22px 0 6px; }
 
 /* ---------------------------------------------------------------- exhibits */
 .c-figure { margin: 18px 0 10px; }
-.c-fig-head { margin: 0 0 4px; }
-.c-fig-title { font-size: 15px; font-weight: 700; color: var(--blue); margin: 0; line-height: 1.3; }
+/* the finding is the exhibit's headline; "Exhibit n: short title" is the small line over it */
+.c-fig-head { margin: 0 0 4px; display: flex; flex-direction: column; }
+.c-fig-title { order: 1; font-size: 13px; font-weight: 600; color: var(--blue); margin: 0; line-height: 1.3; letter-spacing: .01em; }
 .c-fig-label-head { display: inline; }
 .c-fig-label-head::after { content: ":"; }
-.c-fig-headline { font-size: 14px; color: var(--ink2); margin: 2px 0 6px; line-height: 1.4; }
+.c-fig-headline { order: 2; font-size: 18px; font-weight: 700; color: var(--ink); margin: 2px 0 6px; line-height: 1.28; }
 .c-fig-caption { font-size: 13px; color: var(--ink2); margin: 8px 0 0; line-height: 1.45; }
 .c-fig-caption::before { content: "Note: "; }
 .c-fig-label-cap { display: none; }
@@ -231,8 +243,16 @@ h3.c-h { font-size: 17px; font-weight: 700; margin: 22px 0 6px; }
   .c-doc-subtitle { font-size: 17px; }
   h1.c-h { font-size: 24px; }
   h2.c-h { font-size: 19px; }
-  .rn-bullets > li { font-size: 16.5px; }
+  .rn-verdict { font-size: 17.5px; }
   .c-toc-list { columns: 1; }
   .rn-running-in { padding: 6px 16px 5px; }
   .rn-run-date, .rn-run-title { display: none; }
 }
+
+/* reading aids: under the exhibit's title; the implication after the chart, in the note's blue */
+.c-fig-reads, .c-fig-why { font-size: 14px; line-height: 1.45; margin: 2px 0 8px; color: var(--ink); }
+.c-fig-why { margin: 8px 0 0; }
+.c-fig-note-label { color: var(--blue); font-weight: 700; }
+
+/* the head steps aside while a figure or table starts under it (genre.js) */
+.rn-running.c-head-clear { visibility: hidden; }

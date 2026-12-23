@@ -10,8 +10,11 @@ Moves, wraps and structural labels only; no sentence or number of the content is
    its level-2 sections. Entries copy the headings' own number and title; they are marked as
    cross-references (c-xref), which they are, so the build's number check skips them like any
    other generated reference.
-3. Summary -> "Main points": the findings list comes first (as bullets), then the summary's
-   other paragraphs; its key figures, timeline and spend sub-sections follow as their own units.
+3. "Main points" are the conclusions: `#conclusions` opens the bulletin under that genre label
+   (a structural kicker; the heading keeps its own words), its list set as the main points:
+   each item's verdict sentence as the lead, its Established / Likely / Open label as a tag,
+   the deciding number and consequence under it; the decisions table (`#conclusions-open`)
+   follows as its own unit. The summary keeps its title and order; its sub-sections are units.
 4. "Things you need to know about this release": a wrapper around section 1 (the benchmark: the
    workload, the law, the statistics) and section 2 (live tasks), which already stand in this
    place, plus Appendix B (symbols and terms) moved in after them.
@@ -194,6 +197,41 @@ def inner(n: Node) -> str:
     return "".join(c.html() for c in n.children)
 
 
+VERDICTS = ("Established", "Likely", "Open")
+
+
+def points(sec: Node, prefix: str):
+    """The conclusions list as the front page's main points (structure only; no text is written).
+    Each item's bold verdict sentence is classed `<prefix>-verdict`, the rest of the item is
+    wrapped in `span.<prefix>-detail`, and the item carries its own label (the emphasised
+    Established / Likely / Open of its last sentence) as `data-verdict`, which the CSS prints
+    as the item's badge."""
+    lst = next((k for k in sec.elements() if k.tag == "ol" and k.has("c-list")), None)
+    if lst is None:
+        return None
+    add_class(lst, prefix + "-points")
+    for li in [k for k in lst.elements() if k.tag == "li"]:
+        strong = next((c for c in li.children if c.tag == "strong"), None)
+        if strong is None:
+            continue
+        add_class(strong, prefix + "-verdict")
+        rest = li.children[li.children.index(strong) + 1:]
+        wrap = el(f'<span class="{prefix}-detail"></span>')
+        for c in rest:
+            c.remove()
+            wrap.append(c)
+        li.append(wrap)
+        label = next((e for e in wrap.find_all(lambda n: n.tag == "em")
+                      if re.sub(r"<[^>]+>", "", e.html()).strip() in VERDICTS), None)
+        if label is not None:
+            add_class(label, prefix + "-label")
+            word = re.sub(r"<[^>]+>", "", label.html()).strip()
+            retag(li, "li", add_cls=prefix + "-pt", extra=f'data-verdict="{word}"')
+        else:
+            add_class(li, prefix + "-pt")
+    return lst
+
+
 BACK = '<p class="b-back"><a href="#contents">Back to table of contents</a></p>\n'
 
 
@@ -224,6 +262,7 @@ def transform(h: str, doc: dict) -> str:
     header = next((n for n in top if n.tag == "header" and n.has("c-titleblock")), None)
     parts = [n for n in top if is_sec(n, 1)]
     summary = next((s for s in parts if s.attrs.get("data-section") == "summary"), None)
+    conclusions = next((s for s in parts if s.attrs.get("data-section") == "conclusions"), None)
 
     # --- 5. findings become the headings; neutral number + title become the label
     for sec in root.find_all(lambda n: is_sec(n)):
@@ -300,33 +339,23 @@ def transform(h: str, doc: dict) -> str:
                 retag(sc, sc.tag, extra='tabindex="0" role="region" aria-label="'
                       + (tf.attrs.get("data-label") or "Table") + '"')
 
-    # --- 3. Summary -> Main points
-    if summary is not None:
-        sh = heading_of(summary)
-        t = sh.find(lambda n: n.has("c-title"))
-        if t is not None:
-            t.children = [Node(text="Main points")]
-        add_class(summary, "b-mainpoints")
-        kids = summary.elements()
-        lst = next((k for k in kids if k.tag == "ol" and k.has("c-list")), None)
-        if lst is not None:
-            i = kids.index(lst)
-            lead = kids[i - 1] if i > 0 and kids[i - 1].tag == "p" else None
-            retag(lst, "ul", add_cls="b-points")
-            first = [x for x in (lead, lst) if x is not None]
-            for x in first:
-                x.remove()
-            at = head_block(summary).index() + 1
-            for x in reversed(first):
-                summary.insert(at, Node(text="\n"))
-                summary.insert(at + 1, x)
-        # back link after the summary's own content, before its sub-sections
-        subs = [k for k in summary.elements() if is_sec(k)]
+    # --- 3. Main points = the conclusions; the summary follows under its own title
+    if conclusions is not None:
+        add_class(conclusions, "b-mainpoints")
+        points(conclusions, "b")
+        hb = head_block(conclusions)
+        if hb is not None:
+            conclusions.insert(hb.index(), el('<p class="b-kicker">Main points</p>'))
+    for unit in (conclusions, summary):
+        if unit is None:
+            continue
+        # back link after the unit's own content, before its sub-sections
+        subs = [k for k in unit.elements() if is_sec(k)]
         back = el(BACK)
         if subs:
-            summary.insert(subs[0].index(), back)
+            unit.insert(subs[0].index(), back)
         else:
-            summary.append(back)
+            unit.append(back)
         for s in subs:
             add_class(s, "b-unit")
 
@@ -358,14 +387,11 @@ def transform(h: str, doc: dict) -> str:
 
     # --- 7b. back links at the end of every level-2 section
     for s in root.find_all(lambda n: is_sec(n, 2)):
-        if s.parent is summary:
-            s.append(el(BACK))
-            continue
         s.append(el(BACK))
 
     # --- 2b. part openers: contents of the part
     for p in [n for n in root.walk() if is_sec(n, 1)]:
-        if p is summary:
+        if p is summary or p is conclusions:
             continue
         subs = [s for s in p.elements() if is_sec(s, 2)]
         if len(subs) < 2:
@@ -406,17 +432,17 @@ def transform(h: str, doc: dict) -> str:
 
     # --- 2a. the table of contents
     entries = []
-    if summary is not None:
-        entries.append(toc_entry(summary))
-        for s in [k for k in summary.elements() if is_sec(k)]:
-            entries.append(toc_entry(s))
     for n in root.elements():
-        if n is know:
+        if n is conclusions or n is summary:
+            entries.append(toc_entry(n))
+            for s in [k for k in n.elements() if is_sec(k)]:
+                entries.append(toc_entry(s))
+        elif n is know:
             sub = "".join(toc_entry(s) for s in n.elements() if is_sec(n=s))
             entries.append('<li><a class="c-xref b-toc-link" href="#things-you-need-to-know">'
                            '<span class="c-title">Things you need to know about this release</span>'
                            f'</a><ol class="b-toc-sub">{sub}</ol></li>')
-        elif is_sec(n, 1) and n is not summary:
+        elif is_sec(n, 1):
             if n.has("c-appendix"):
                 sub = "".join(toc_entry(s) for s in n.elements() if is_sec(s, 2))
                 e = toc_entry(n)
@@ -426,7 +452,11 @@ def transform(h: str, doc: dict) -> str:
     nav = el('<nav class="b-toc" id="contents" aria-labelledby="contents-h">'
              '<h2 class="b-toc-h" id="contents-h">Table of contents</h2>'
              f'<ol class="b-toc-list">{"".join(entries)}</ol></nav>')
-    at = header.index() + 1 if header is not None else 0
+    # the contents list follows the conclusions, so the main points open the report
+    if conclusions is not None and conclusions.parent is root:
+        at = conclusions.index() + 1
+    else:
+        at = header.index() + 1 if header is not None else 0
     root.insert(at, nav)
     root.insert(at, Node(text="\n"))
 

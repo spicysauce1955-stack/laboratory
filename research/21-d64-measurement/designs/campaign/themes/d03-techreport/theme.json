@@ -27,10 +27,10 @@
     "barThickness": 20,
     "rowHeight": 22,
     "colorMap": {
-      "Vast": 1,
-      "Salad": 2,
-      "Salad+Vast": 3,
-      "RunPod": 4
+      "Salad": 1,
+      "Vast": 2,
+      "RunPod": 3,
+      "Salad and Vast": 5
     }
   }
 }

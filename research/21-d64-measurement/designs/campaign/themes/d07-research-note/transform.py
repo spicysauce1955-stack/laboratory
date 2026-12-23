@@ -4,9 +4,11 @@ Form only; no text or number is added, removed or changed.
 
 - Masthead: the authors and date lines go on the rule line above the headline; the title
   block's meta rows move into the key-data column.
-- Front page: the key figures (the summary's `<!-- keyfigures -->` section) become the key-data
-  column beside the summary; the summary's findings list becomes the front-page bullets, each
-  item's first sentence wrapped as its bold lead.
+- Front page: the conclusions (`#conclusions`). Its list becomes the front-page points: each
+  item's verdict sentence as the bold lead, its Established / Likely / Open label as the tag
+  over it (the item's own emphasised word, printed from `data-verdict`), the deciding number
+  and consequence under it. The key figures (the summary's `<!-- keyfigures -->` section) are
+  the key-data column beside them; the decisions table (`#conclusions-open`) follows.
 - Exhibits: figures and tables are numbered as one "Exhibit n" sequence in document order
   (labels and cross-references only, which are numbering elements); source lines read
   "Source: ..." (the structural word "Data:" is replaced); a table caption's first sentence is
@@ -244,6 +246,30 @@ def load_figure_specs():
     return out
 
 
+VERDICTS = ("Established", "Likely", "Open")
+
+
+def points(lst):
+    """The conclusions list as front-page points (structure only; no text is written)."""
+    lst.add_class("rn-points")
+    for li in lst.elements():
+        strong = next((c for c in li.children if isinstance(c, El) and c.tag == "strong"), None)
+        if strong is None:
+            continue
+        strong.add_class("rn-verdict")
+        rest = li.children[li.children.index(strong) + 1:]
+        wrap = E("span", "rn-detail")
+        for c in rest:
+            li.remove(c)
+            wrap.append(c)
+        li.append(wrap)
+        li.add_class("rn-pt")
+        label = next((e for e in wrap.walk() if e.tag == "em" and e.text().strip() in VERDICTS), None)
+        if label is not None:
+            label.add_class("rn-label")
+            li.set("data-verdict", label.text().strip())
+
+
 # ----------------------------------------------------------------------------- exhibits
 def renumber_exhibits(root, word):
     """One 'Exhibit n' sequence over figures and tables in document order (labels and
@@ -365,7 +391,10 @@ def transform(h: str, doc: dict) -> str:
                   and heading_of(p).has("c-unnumbered") and not p.has("c-appendix")), None)
     if front is not None:
         front.add_class("rn-front-sec")
-        kf_sec = next((s for s in front.walk() if is_section(s, 2)
+        # key data: the key-figures section, wherever it stands in the front matter (the summary)
+        kf_sec = next((s for p in parts if heading_of(p) is not None
+                       and heading_of(p).has("c-unnumbered") and not p.has("c-appendix")
+                       for s in p.walk() if is_section(s, 2)
                        and s.first(lambda c: c.has("c-keyfigures")) is not None), None)
         aside = E("aside", "rn-kd")
         if kf_sec is not None:
@@ -378,9 +407,7 @@ def transform(h: str, doc: dict) -> str:
         main = E("div", "rn-summary")
         for c in own:
             if isinstance(c, El) and c.tag in ("ol", "ul"):
-                c.add_class("rn-bullets")
-                for li in c.elements():
-                    wrap_first_sentence(li, "rn-lead")
+                points(c)
             main.append(c)
         front.children = []
         front.append(E("div", "rn-front", [aside, main]))

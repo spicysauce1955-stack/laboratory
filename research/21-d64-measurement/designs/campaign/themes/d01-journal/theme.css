@@ -27,9 +27,22 @@
   --c-hover: light-dark(rgba(0, 0, 0, .045), rgba(255, 255, 255, .06));
   --c-tip-bg: var(--bg);
   --c-tip-border: var(--rule);
-  --c-observed: var(--ink);
-  --c-expected: var(--exp);
-  --c-band: var(--band);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (brick red), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#2a669f, #5995d1);
+  --series-2: light-dark(#db8d42, #cd8134);
+  --series-3: light-dark(#39824c, #5ba46c);
+  --series-4: light-dark(#94221d, #b44238);
+  --series-5: light-dark(#8f8f8f, #8a8a8a);
+  --series-6: light-dark(#333333, #d6d5d0);
+  --series-7: light-dark(#707070, #a0a0a0);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--ink2);
   --c-font: var(--serif);
   --c-font-size: 13px;
@@ -38,14 +51,6 @@
   --c-observed-width: 1.15px;
   --c-hist: light-dark(#c4c4c4, #555555);
   /* journal figure inks: blue, black, then muted print colours (shape and dash carry identity too) */
-  --series-1: light-dark(#4d6c8e, #93aecd);
-  --series-2: light-dark(#1d1d1d, #e4e3df);
-  --series-3: light-dark(#a3452e, #e3907a);
-  --series-4: light-dark(#4b7a4e, #8fc193);
-  --series-5: light-dark(#93701f, #d4b663);
-  --series-6: light-dark(#76507a, #c49fc6);
-  --series-7: light-dark(#7a7a7a, #a5a5a5);
-  --series-8: light-dark(#2e7377, #7fc1c4);
 }
 html { background: var(--bg); font-size: 17px; }
 body { margin: 0; padding: 0 16px; background: var(--bg); color: var(--ink);
@@ -65,7 +70,9 @@ strong { font-weight: 700; }
 sup, sub { font-size: max(12px, .72em); line-height: 0; }
 code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: max(12px, .84em);
   overflow-wrap: anywhere; -webkit-hyphens: none; hyphens: none; }
-[id] { scroll-margin-top: calc(var(--rh) + 1em); }
+/* the running head is fixed: anchors stop below it whether or not it is showing yet (--rh-h is
+   its measured height, set once by genre.js; --rh is 0 until it shows) */
+[id] { scroll-margin-top: calc(var(--rh-h, 2.3rem) + 1em); }
 ::selection { background: light-dark(rgba(77, 108, 142, .22), rgba(147, 174, 205, .3)); }
 
 /* ------------------------------------------------------------ title block */
@@ -188,7 +195,10 @@ h1.c-unnumbered, h2.c-unnumbered, h3.c-unnumbered { padding-left: 0; text-indent
 
 /* ------------------------------------------------------------ figures */
 .c-figure { margin: 1.7em 0 1.8em; }
-.c-fig-head { display: none; }
+/* the finding leads the figure: one bold line above the chart; label and short title follow
+   in the caption below */
+.c-fig-head { display: block; margin: 0 0 .55em; }
+.c-fig-headline { margin: 0; font-weight: 700; font-size: 1.04em; line-height: 1.3; text-align: left; hyphens: manual; }
 .c-fig-caption { font-size: .86em; line-height: 1.4; text-align: justify; margin: .6em 0 0; }
 .c-fig-label-cap { letter-spacing: .02em; text-transform: uppercase; }
 .c-fig-label-cap::after { content: "."; }
@@ -258,3 +268,9 @@ h1.c-unnumbered, h2.c-unnumbered, h3.c-unnumbered { padding-left: 0; text-indent
   h1.c-h { padding-left: 1.5em; text-indent: -1.5em; }
   h1.c-h .c-secnum { min-width: 1.5em; }
 }
+
+/* reading aids: "what it shows" runs in after the caption's title; "why it matters" is the line
+   under the caption, set like it, with an italic run-in label */
+.c-fig-note-label { font-style: italic; font-weight: 400; }
+.j-cap-reads.j-stop::after { content: "."; }
+.c-figure > .c-fig-why { font-size: .86em; line-height: 1.4; margin: .35em 0 0; text-align: left; }

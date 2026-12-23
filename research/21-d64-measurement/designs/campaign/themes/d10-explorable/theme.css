@@ -32,20 +32,25 @@
   --c-tick-size: 12.5px;
   --c-line-width: 1.8px;
   --c-observed-width: 2px;
-  --c-observed: var(--accent);
-  --c-expected: var(--model);
-  --c-band: var(--band);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (magenta), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#1762b6, #4b92ea);
+  --series-2: light-dark(#ce6d16, #df7d2d);
+  --series-3: light-dark(#2f9671, #4caf89);
+  --series-4: light-dark(#a9246e, #c44085);
+  --series-5: light-dark(#8a9099, #89909a);
+  --series-6: light-dark(#2f3640, #d2d7de);
+  --series-7: light-dark(#6a717a, #9aa2ac);
+  --series-8: light-dark(#c8321f, #ee6f5c);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#6a717a, #9aa2ac);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--muted);
   --c-hist: light-dark(#c9cdd2, #4a4f55);
   /* the accent and a grey first (Salad, Vast), then muted others for the few busier figures */
-  --series-1: var(--accent);
-  --series-2: light-dark(#6b6f75, #a3a8ae);
-  --series-3: light-dark(#2f8277, #6fc4b7);
-  --series-4: light-dark(#a8741a, #d9ab5c);
-  --series-5: light-dark(#a24c36, #e08f78);
-  --series-6: light-dark(#5f7f2a, #a9c46f);
-  --series-7: light-dark(#3b7ea1, #86bfdd);
-  --series-8: light-dark(#8a6a52, #c8a68c);
 }
 
 * { box-sizing: border-box; }
@@ -114,7 +119,20 @@ h4.c-h { font: 600 15px/1.4 var(--sans); margin-top: 1.5em; margin-bottom: .4em;
   font: 400 15px/1.55 var(--sans); color: var(--ink-2); }
 .c-note p:last-child { margin-bottom: 0; }
 
-/* summary with its key figures in the right gutter */
+/* front page: the conclusions as main points. Each point leads with its verdict; the badge is
+   the item's own Established / Likely / Open label (printed from data-verdict). */
+.x-points { list-style: none; padding: 0; margin: 18px 0 8px; counter-reset: xpt; }
+.x-points > .x-pt { counter-increment: xpt; margin: 0; padding: 16px 0 16px; border-top: 1px solid var(--rule); }
+.x-points > .x-pt:last-child { border-bottom: 1px solid var(--rule); }
+.x-pt::before { content: counter(xpt) " \00b7  " attr(data-verdict); display: block; font: 600 12.5px/1.4 var(--sans);
+  letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 5px; }
+.x-pt[data-verdict="Established"]::before { color: var(--ink); }
+.x-pt[data-verdict="Open"]::before { color: var(--accent); }
+.x-verdict { display: block; font: 600 20px/1.3 var(--serif); color: var(--ink); margin: 0 0 6px; }
+.x-detail { display: block; font: 400 15px/1.55 var(--sans); color: var(--ink-2); }
+.x-detail .x-label { font-style: normal; font-weight: 600; color: var(--ink); }
+@media (max-width: 600px) { .x-verdict { font-size: 18px; } }
+/* the front section with the key figures in the right gutter */
 .x-with-gutter { max-width: none; }
 .x-keyfig h2.c-h { font: 600 13px/1.3 var(--sans); margin: 4px 0 10px; color: var(--ink); }
 .x-keyfig .c-keyfigures { margin: 0; }
@@ -140,6 +158,10 @@ h4.c-h { font: 600 15px/1.4 var(--sans); margin-top: 1.5em; margin-bottom: .4em;
 .c-fig-label-cap { font-weight: 600; color: var(--ink); }
 .c-fig-label-cap::after { content: "."; }
 .x-cap-title { color: var(--ink); }
+/* the finding leads the figure: the serif headline above the chart */
+.c-fig-head { margin: 0 0 10px; max-width: var(--text); }
+.c-fig-headline { margin: 0; font: 600 21px/1.28 var(--serif); color: var(--ink); }
+@media (max-width: 600px) { .c-fig-headline { font-size: 19px; } }
 .c-fig-source { font: 400 13px/1.5 var(--sans); color: var(--muted); margin: 6px 0 0; max-width: var(--text); }
 .c-legend { font: 400 13px/1.4 var(--sans); color: var(--ink-2); }
 .c-data { font: 400 14px/1.45 var(--sans); margin-top: 8px; }
@@ -196,7 +218,7 @@ h4.c-h { font: 600 15px/1.4 var(--sans); margin-top: 1.5em; margin-bottom: .4em;
 .x-readout dd { margin: 0; font: 500 15px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
 .x-readout dd .x-ro-sub { display: block; font: 400 13px/1.4 var(--sans); color: var(--muted); }
 .x-readout dd .x-ro-k { font-weight: 400; color: var(--muted); }
-.x-readout .x-ro-row { display: inline-block; margin: 0 16px 0 0; white-space: nowrap; }
+.x-readout .x-ro-row { display: inline-block; margin: 0 16px 0 0; max-width: 100%; overflow-wrap: anywhere; }
 .x-readout .x-ro-row .c-key { margin-right: 6px; vertical-align: -1px; }
 .x-readout dt sup, .x-readout dd sup { font-size: max(12px, .72em); line-height: 0; }
 @media (max-width: 600px) {
@@ -257,3 +279,12 @@ h4.c-h { font: 600 15px/1.4 var(--sans); margin-top: 1.5em; margin-bottom: .4em;
   .c-finding { font-size: 18.5px; }
   .c-eq-body { font-size: 17px; }
 }
+
+/* reading aids: a "how to read it" kicker above the chart, the takeaway set off under it */
+.c-fig-reads, .c-fig-why { font: 400 15px/1.55 var(--sans); max-width: var(--text); }
+.c-fig-reads { color: var(--ink-2); margin: 0 0 12px; }
+.c-fig-reads .c-fig-note-label { display: block; font: 600 12.5px/1.4 var(--sans); letter-spacing: .06em;
+  text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
+.c-fig-reads .c-fig-note-label::after { content: none; }
+.c-fig-why { color: var(--ink); margin: 14px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent); }

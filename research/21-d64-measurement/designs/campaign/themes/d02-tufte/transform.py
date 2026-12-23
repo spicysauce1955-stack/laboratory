@@ -3,9 +3,11 @@
 Moves only; never changes text or numbers (the build compares the numbers):
 - front matter (title block + the unnumbered sections before section 1) and the body are
   wrapped separately, so the shell's contents list sits between them (CSS order);
-- each figure becomes caption-first: its title, caption, headline and data line go into one
-  figcaption that the CSS sets in the margin beside the chart (main-column figures), below the
-  chart (full-width figures), or under the chart in the margin (margin figures, genre.js);
+- each figure keeps its finding (the headline) as the line above the chart, the most prominent
+  line of the figure; its label, short title, "what it shows" sentence, caption and
+  data line go into one figcaption that the CSS sets in the margin beside the chart (main-column
+  figures), below the chart (full-width figures), or under the chart in the margin (margin
+  figures, genre.js); the "why it matters" sentence stays in the main column under the chart;
   time series, timelines and strips are full width;
 - a table's source line joins its caption, which the CSS sets in the margin;
 - footnotes become numbered sidenotes beside the paragraph that cites them;
@@ -54,8 +56,16 @@ _CAP = re.compile(
 _SRC = re.compile(r'<p class="c-fig-source">.*?</p>\s*', re.S)
 
 
+_READS = re.compile(r'<p class="c-fig-reads">(?P<inner>.*?)</p>\s*', re.S)
+
+
 def _figure(m: re.Match) -> str:
     attrs, body = m.group("attrs"), m.group("body")
+    rd = _READS.search(body)
+    if rd and _CAP.search(body):
+        body = body[:rd.start()] + body[rd.end():]
+    else:
+        rd = None
     hd, cap = _HEAD.search(body), _CAP.search(body)
     if not cap:
         return m.group(0)
@@ -70,13 +80,16 @@ def _figure(m: re.Match) -> str:
     if title and _plain(title).strip():
         parts.append(f'<span class="t-cap-title{" t-stop" if _needs_stop(title) else ""}">'
                      f"{title}</span> ")
+    if rd:
+        parts.append(f'<span class="c-fig-reads t-cap-reads{" t-stop" if _needs_stop(rd.group("inner")) else ""}">'
+                     f'{rd.group("inner")}</span> ')
     parts.append(text)
-    if head and _plain(head).strip():
-        parts.append(f' <span class="t-cap-headline{" t-stop" if _needs_stop(head) else ""}">'
-                     f"{head}</span>")
     if src:
         parts.append(src.group(0).strip())
     parts.append("</figcaption>\n")
+    if head and _plain(head).strip():
+        parts.append('<header class="c-fig-head"><p class="c-fig-headline'
+                     f'{" t-stop" if _needs_stop(head) else ""}">{head}</p></header>\n')
     rest = body
     for span in sorted([x for x in (hd, cap, src) if x], key=lambda x: -x.start()):
         rest = rest[:span.start()] + rest[span.end():]

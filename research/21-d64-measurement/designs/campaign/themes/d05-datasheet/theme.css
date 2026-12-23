@@ -33,20 +33,25 @@
   --c-tick-size: 13px;
   --c-line-width: 1.6px;
   --c-observed-width: 1.8px;
-  --c-observed: var(--acc);
-  --c-expected: var(--ink);
-  --c-band: light-dark(rgba(20, 20, 20, .10), rgba(255, 255, 255, .12));
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (deep green), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#2469af, #5094dd);
+  --series-2: light-dark(#ad5300, #b55804);
+  --series-3: light-dark(#80a236, #86a83d);
+  --series-4: light-dark(#067f60, #028b69);
+  --series-5: light-dark(#8e9391, #868c89);
+  --series-6: light-dark(#3a3f3d, #c3c8c5);
+  --series-7: light-dark(#6c7270, #a0a6a3);
+  --series-8: light-dark(#c2273d, #ec6a78);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#6c7270, #a0a6a3);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--ink2);
   --c-hist: light-dark(#b9bebc, #4d5350);
   /* green and inks only; marker shapes and dashes carry identity as well (charts.js) */
-  --series-1: light-dark(#00694c, #4cc796);
-  --series-2: light-dark(#3a3f3d, #c3c8c5);
-  --series-3: light-dark(#8e9391, #7b817e);
-  --series-4: light-dark(#5aa888, #2f8a66);
-  --series-5: light-dark(#626866, #a0a6a3);
-  --series-6: light-dark(#003b2a, #a6e3c8);
-  --series-7: light-dark(#b9bebc, #5c625f);
-  --series-8: light-dark(#2f7a5e, #73d3ab);
 }
 * { box-sizing: border-box; }
 html { background: var(--bg); -webkit-text-size-adjust: 100%; }
@@ -194,7 +199,10 @@ ul.c-list { list-style: "\2013\00a0\00a0"; }
 .c-fig-caption .ds-ft { display: block; font-family: var(--cond); font-weight: 600; font-size: 15.5px; margin-bottom: 3px; }
 .c-fig-label-cap::after { content: "."; }
 .c-fig-caption .ds-fx { display: block; text-align: left; color: var(--ink2); }
-.c-fig-headline.ds-stop::after { content: "."; }
+/* the finding leads the figure: a condensed bold line on the datasheet's green rule, above the
+   chart; "Figure n. Title" stays centred under it */
+.c-fig-head { margin: 0 0 8px; padding: 0 0 5px; border-bottom: 2px solid var(--acc); }
+.c-fig-headline { margin: 0; font-family: var(--cond); font-weight: 600; font-size: 18px; line-height: 1.28; color: var(--ink); text-align: left; }
 .c-fig-source { font-size: 13px; line-height: 1.4; color: var(--ink2); margin: 4px 0 0; overflow-wrap: anywhere; }
 .c-data { margin: 6px 0 0; font-size: 14px; }
 .c-data > summary { font-family: var(--cond); color: var(--ink2); }
@@ -248,3 +256,12 @@ ul.c-list { list-style: "\2013\00a0\00a0"; }
   .ds-foot { grid-template-columns: 1fr; gap: 2px; }
   .ds-foot > :nth-child(2), .ds-foot > :nth-child(3) { text-align: left; }
 }
+
+/* reading aids: "what it shows" opens the figure's description; "why it matters" is the line
+   under the caption */
+.c-fig-caption .c-fig-reads.ds-stop::after { content: "."; }
+.c-fig-note-label { font-family: var(--cond); font-weight: 600; }
+.c-figure > .c-fig-why { font-size: 14px; line-height: 1.45; margin: 6px 0 0; }
+
+/* the head steps aside while a figure or table starts under it (genre.js) */
+.ds-tabs.c-head-clear { visibility: hidden; }

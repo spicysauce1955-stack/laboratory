@@ -13,20 +13,26 @@
   --c-hover: light-dark(rgba(0, 0, 0, .045), rgba(255, 255, 255, .06));
   --c-tip-bg: light-dark(#ffffff, #222222);
   --c-tip-border: light-dark(#cfcfcf, #444444);
-  /* categorical slots in fixed order (dataviz reference palette). A theme overrides either
-     --series-N (preferred) or --c-sN. Slot N always pairs with marker shape N and dash N. */
-  --c-s1: var(--series-1, light-dark(#257de0, #338ced));
-  --c-s2: var(--series-2, light-dark(#f47230, #e76624));
-  --c-s3: var(--series-3, light-dark(#00b894, #00a888));
-  --c-s4: var(--series-4, light-dark(#f2a600, #d28e05));
-  --c-s5: var(--series-5, light-dark(#ee7fac, #e24d8b));
-  --c-s6: var(--series-6, light-dark(#008a17, #0aac23));
-  --c-s7: var(--series-7, light-dark(#6a4ce2, #9887ef));
-  --c-s8: var(--series-8, light-dark(#ec4647, #eb6263));
-  /* law figures */
+  /* Slots have fixed roles in every theme and figure (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (the finding's marks; the
+     default for a figure without providers), 5 Salad and Vast (mid neutral), 6 secondary marks
+     (dark neutral), 7 the law drawn as a series (mid grey, dashed), 8 warning. A theme overrides
+     --series-N: 1-3 stay in their hue family, 4 is the theme's own accent, 5-7 stay neutral.
+     Slot N always pairs with marker shape N and dash N. */
+  --c-s1: var(--series-1, light-dark(#2c6fae, #579adc));
+  --c-s2: var(--series-2, light-dark(#b65e07, #c1681c));
+  --c-s3: var(--series-3, light-dark(#51a371, #5dae7c));
+  --c-s4: var(--series-4, light-dark(#83346d, #b15d97));
+  --c-s5: var(--series-5, light-dark(#8f8f8f, #8a8a8a));
+  --c-s6: var(--series-6, light-dark(#333333, #d6d5d0));
+  --c-s7: var(--series-7, light-dark(#707070, #a0a0a0));
+  --c-s8: var(--series-8, light-dark(#c2273d, #ec6a78));
+  --c-warn: var(--c-s8);
+  /* law figures: observed in ink, the law grey and dashed, its band light grey; never a
+     provider's colour */
   --c-observed: var(--c-ink);
-  --c-expected: var(--c-s1);
-  --c-band: light-dark(rgba(37, 125, 224, .14), rgba(51, 140, 237, .22));
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--c-ink-2);
   --c-font: inherit;
   --c-font-size: 13px;
@@ -61,7 +67,7 @@
 
 /* marks */
 /* slot classes set --c on a series group, a mark, a legend key or a tooltip key. Marks read
-   var(--c, var(--c-s1)); nothing may set --c with higher specificity than these. */
+   var(--c, var(--c-s4)); nothing may set --c with higher specificity than these. */
 .c-s1 { --c: var(--c-s1); } .c-s2 { --c: var(--c-s2); } .c-s3 { --c: var(--c-s3); } .c-s4 { --c: var(--c-s4); }
 .c-s5 { --c: var(--c-s5); } .c-s6 { --c: var(--c-s6); } .c-s7 { --c: var(--c-s7); } .c-s8 { --c: var(--c-s8); }
 /* secondary encoding: dash per slot for lines without markers (slot 1 solid) */
@@ -70,29 +76,29 @@
 .c-svg .c-line.c-dash-4 { stroke-dasharray: 9 3 2 3; }
 .c-svg .c-line.c-dash-5 { stroke-dasharray: 4 4; }
 .c-svg .c-line.c-dash-6 { stroke-dasharray: 12 4; }
-.c-svg .c-line.c-dash-7 { stroke-dasharray: 2 5; }
+.c-svg .c-line.c-dash-7 { stroke-dasharray: 6 4; }
 .c-svg .c-line.c-dash-8 { stroke-dasharray: 9 3 2 3 2 3; }
-.c-svg .c-line { fill: none; stroke: var(--c, var(--c-s1)); stroke-width: var(--c-line-width); stroke-linejoin: round; stroke-linecap: round; }
+.c-svg .c-line { fill: none; stroke: var(--c, var(--c-s4)); stroke-width: var(--c-line-width); stroke-linejoin: round; stroke-linecap: round; }
 .c-svg .c-line.c-observed { stroke: var(--c-observed); stroke-width: var(--c-observed-width); stroke-linejoin: miter; stroke-linecap: butt; }
-.c-svg .c-line.c-expected { stroke: var(--c-expected); stroke-width: 1.6px; }
+.c-svg .c-line.c-expected { stroke: var(--c-expected); stroke-width: 1.6px; stroke-dasharray: 6 4; }
 .c-svg .c-band { fill: var(--c-band); stroke: none; }
-.c-svg .c-area { fill: var(--c, var(--c-s1)); opacity: .12; stroke: none; }
-.c-svg .c-dot { fill: var(--c, var(--c-s1)); stroke: var(--c-bg); stroke-width: 2; }
-.c-svg .c-dot-open { fill: var(--c-bg); stroke: var(--c, var(--c-s1)); stroke-width: 1.5; }
+.c-svg .c-area { fill: var(--c, var(--c-s4)); opacity: .12; stroke: none; }
+.c-svg .c-dot { fill: var(--c, var(--c-s4)); stroke: var(--c-bg); stroke-width: 2; }
+.c-svg .c-dot-open { fill: var(--c-bg); stroke: var(--c, var(--c-s4)); stroke-width: 1.5; }
 .c-svg .c-strip-dot { stroke-width: .8; opacity: .8; }
-.c-svg .c-errorbar, .c-svg .c-interval { stroke: var(--c, var(--c-s1)); stroke-width: 1.5; }
-.c-svg .c-clip-arrow { fill: none; stroke: var(--c, var(--c-s1)); stroke-width: 1.5; }
-.c-svg .c-bar { fill: var(--c, var(--c-s1)); }
+.c-svg .c-errorbar, .c-svg .c-interval { stroke: var(--c, var(--c-s4)); stroke-width: 1.5; }
+.c-svg .c-clip-arrow { fill: none; stroke: var(--c, var(--c-s4)); stroke-width: 1.5; }
+.c-svg .c-bar { fill: var(--c, var(--c-s4)); }
 .c-svg .c-zero-bin { stroke: var(--c-axis); stroke-width: 2; }
 .c-svg .c-median { stroke: var(--c-ink); stroke-width: 2; }
 .c-svg .c-ref { stroke: var(--c-ref); stroke-width: 1; stroke-dasharray: 4 3; fill: none; }
 .c-svg .c-annot-dot { fill: var(--c-ink-2); }
 .c-svg .c-aux-line { stroke: var(--c-ink-2); stroke-width: 1.2px; }
-.c-svg .c-direct-key { stroke: var(--c, var(--c-s1)); stroke-width: 2; }
+.c-svg .c-direct-key { stroke: var(--c, var(--c-s4)); stroke-width: 2; fill: none; }
 
 /* hover */
 .c-svg .c-crosshair { stroke: var(--c-ink-2); stroke-width: 1; shape-rendering: crispEdges; }
-.c-svg .c-hover-dot { fill: var(--c, var(--c-s1)); stroke: var(--c-bg); stroke-width: 2; }
+.c-svg .c-hover-dot { fill: var(--c, var(--c-s4)); stroke: var(--c-bg); stroke-width: 2; }
 .c-svg .c-hover-dot.c-observed { fill: var(--c-observed); }
 .c-svg .c-hover-dot.c-expected { fill: var(--c-expected); }
 .c-svg .c-row-highlight { fill: var(--c-hover); }
@@ -110,25 +116,25 @@
 .c-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 6px; font-size: 13px; color: var(--c-ink-2); font-family: var(--c-font); }
 .c-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .c-key { display: inline-block; flex: none; width: 16px; height: 10px; position: relative; }
-.c-key-line::before, .c-key-step::before, .c-key-linedot::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; border-top: 2px solid var(--c, var(--c-s1)); }
-.c-key-linedot::after, .c-key-dot::after { content: ""; position: absolute; left: 4px; top: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--c-s1)); }
+.c-key-line::before, .c-key-step::before, .c-key-linedot::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; border-top: 2px solid var(--c, var(--c-s4)); }
+.c-key-linedot::after, .c-key-dot::after { content: ""; position: absolute; left: 4px; top: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--c-s4)); }
 /* marker shapes per slot (1 circle, 2 square, 3 triangle, 4 diamond, 5 triangle down, 6 cross) */
 .c-key.c-shape-2::after { border-radius: 0; width: 7px; height: 7px; top: 1.5px; left: 4.5px; }
 .c-key.c-shape-3::after { border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); width: 9px; height: 9px; top: 0; }
 .c-key.c-shape-4::after { border-radius: 0; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); width: 10px; height: 10px; top: 0; left: 3px; }
 .c-key.c-shape-5::after { border-radius: 0; clip-path: polygon(0 0, 100% 0, 50% 100%); width: 9px; height: 9px; top: 0; }
 .c-key.c-shape-6::after { border-radius: 0; clip-path: polygon(35% 0, 65% 0, 65% 35%, 100% 35%, 100% 65%, 65% 65%, 65% 100%, 35% 100%, 35% 65%, 0 65%, 0 35%, 35% 35%); width: 10px; height: 10px; top: 0; left: 3px; }
-.c-key.c-shape-7::after { border-radius: 50%; background: transparent; border: 2px solid var(--c, var(--c-s1)); width: 5px; height: 5px; }
-.c-key.c-shape-8::after { border-radius: 0; background: transparent; border: 2px solid var(--c, var(--c-s1)); width: 4px; height: 4px; top: 1.5px; }
+.c-key.c-shape-7::after { border-radius: 50%; background: transparent; border: 2px solid var(--c, var(--c-s4)); width: 5px; height: 5px; }
+.c-key.c-shape-8::after { border-radius: 0; background: transparent; border: 2px solid var(--c, var(--c-s4)); width: 4px; height: 4px; top: 1.5px; }
 .c-key-line.c-dash-2::before { border-top-style: dashed; }
-.c-key-line.c-dash-3::before, .c-key-line.c-dash-7::before { border-top-style: dotted; }
-.c-key-line.c-dash-4::before, .c-key-line.c-dash-5::before, .c-key-line.c-dash-6::before, .c-key-line.c-dash-8::before { border-top-style: dashed; }
-.c-svg .c-marker-open { fill: var(--c-bg); stroke: var(--c, var(--c-s1)); stroke-width: 1.8; }
-.c-key-rect { background: var(--c, var(--c-s1)); width: 10px; border-radius: 2px; }
+.c-key-line.c-dash-3::before { border-top-style: dotted; }
+.c-key-line.c-dash-4::before, .c-key-line.c-dash-5::before, .c-key-line.c-dash-6::before, .c-key-line.c-dash-7::before, .c-key-line.c-dash-8::before { border-top-style: dashed; }
+.c-svg .c-marker-open { fill: var(--c-bg); stroke: var(--c, var(--c-s4)); stroke-width: 1.8; }
+.c-key-rect { background: var(--c, var(--c-s4)); width: 10px; border-radius: 2px; }
 .c-key-band { background: var(--c-band); }
 .c-key-median::before { content: ""; position: absolute; left: 7px; top: -1px; height: 12px; border-left: 2px solid var(--c-ink); }
 .c-key.c-observed::before { border-top-color: var(--c-observed); }
-.c-key.c-expected::before { border-top-color: var(--c-expected); }
+.c-key.c-expected::before { border-top-color: var(--c-expected); border-top-style: dashed; }
 
 /* error box */
 .c-chart-error { border: 1px solid var(--c-axis); padding: 10px 12px; color: var(--c-ink); background: var(--c-hover); font-size: 14px; }
@@ -139,14 +145,16 @@
 .c-data .c-scroll { max-height: 26em; overflow: auto; }
 
 /* ---------------------------------------------------------------- doc.html structure */
-.c-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+/* scroll boxes are positioned, so absolutely placed descendants (KaTeX's hidden MathML copy)
+   scroll with them instead of widening the page */
+.c-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; position: relative; }
 .c-table { border-collapse: collapse; font-variant-numeric: lining-nums tabular-nums; }
 .c-table th, .c-table td { padding: .25em .6em; vertical-align: top; text-align: left; }
 .c-table .c-num { text-align: right; white-space: nowrap; }
 .c-table .c-center { text-align: center; }
 .c-tablefig { margin: 1.5em 0; min-width: 0; }
 .c-eq { display: flex; align-items: center; gap: 1em; margin: .8em 0; min-width: 0; }
-.c-eq-body { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; text-align: center; }
+.c-eq-body { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; text-align: center; position: relative; }
 .c-eq-num { flex: none; }
 .c-math-display { display: block; }
 .c-eq .katex-display { margin: 0; }
@@ -165,3 +173,69 @@ sup.c-pow { vertical-align: .55em; }
 .c-key.c-hist-key { background: var(--c-hist); }
 .c-table .c-nw { white-space: nowrap; }
 .c-svg .c-cap { stroke-linecap: butt; }
+
+/* ---------------------------------------------------------------- reading aids (STANDARD round 2)
+   Figure text emitted by the build when a spec has "reads" / "why": title -> what it shows ->
+   chart -> why it matters. Themes restyle or move these (themes/README.md). */
+.c-fig-reads, .c-fig-why { margin: .4rem 0 0; }
+.c-fig-reads { margin-bottom: .5rem; }
+.c-fig-note-label { font-weight: 600; }
+.c-fig-note-label::after { content: ":"; }
+
+/* axis title second line (scale note), muted */
+.c-svg .c-axis-note { fill: var(--c-ink-2); font-size: max(12px, var(--c-tick-size)); font-style: italic; }
+
+/* labels drawn over marks keep a halo of the page colour */
+.c-svg .c-halo { paint-order: stroke fill; stroke: var(--c-bg); stroke-width: 3.5px; stroke-linejoin: round; stroke-linecap: round; }
+
+/* zones: shaded ranges behind the marks (default light grey); style "accent" tints with slot 4
+   (the accent), "warn" with --c-warn (slot 8). Never a provider slot. */
+:root { --c-zone: light-dark(rgba(0, 0, 0, .06), rgba(255, 255, 255, .08)); }
+.c-svg .c-zone { fill: var(--c-zone); stroke: none; }
+.c-svg .c-zone-accent { fill: color-mix(in srgb, var(--c-s4) 15%, transparent); }
+.c-svg .c-zone-warn { fill: color-mix(in srgb, var(--c-warn) 15%, transparent); }
+.c-svg .c-zone-edge { stroke: var(--c-axis); stroke-width: 1; stroke-dasharray: 2 3; shape-rendering: crispEdges; }
+.c-svg .c-zone-label { fill: var(--c-ink-2); font-size: max(12px, var(--c-tick-size)); }
+.c-svg .c-ref-label { fill: var(--c-ink-2); }
+
+/* callouts: wrapped text, short leader, a ring on the point named */
+.c-svg .c-callout { fill: var(--c-ink); font-size: max(12px, var(--c-tick-size)); }
+.c-svg .c-callout-num { font-weight: 700; fill: var(--c-ink); }
+.c-svg .c-callout-note { fill: var(--c-ink); }
+.c-svg .c-callout-leader { stroke: var(--c-ink-2); stroke-width: 1; fill: none; }
+.c-svg .c-callout-ring { fill: none; stroke: var(--c-ink); stroke-width: 1.5; }
+.c-svg .c-callout-rule { stroke: var(--c-ink-2); stroke-width: 1; stroke-dasharray: 3 3; }
+
+/* highlight: the marks named carry the finding; the rest recede */
+/* Muting lowers saturation, never contrast: a muted mark takes its slot's colour mixed into a
+   neutral (--c-muted-ink) that holds 3:1 against the page in light and dark. No opacity. */
+:root { --c-muted-ink: light-dark(#808080, #8e8e8e); --c-muted-mix: 30%; }
+.c-svg .c-muted { --c: color-mix(in oklab, var(--c-s4) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s1, .c-svg .c-muted .c-s1, .c-svg .c-s1 .c-muted { --c: color-mix(in oklab, var(--c-s1) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s2, .c-svg .c-muted .c-s2, .c-svg .c-s2 .c-muted { --c: color-mix(in oklab, var(--c-s2) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s3, .c-svg .c-muted .c-s3, .c-svg .c-s3 .c-muted { --c: color-mix(in oklab, var(--c-s3) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s4, .c-svg .c-muted .c-s4, .c-svg .c-s4 .c-muted { --c: color-mix(in oklab, var(--c-s4) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s5, .c-svg .c-muted .c-s5, .c-svg .c-s5 .c-muted { --c: color-mix(in oklab, var(--c-s5) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s6, .c-svg .c-muted .c-s6, .c-svg .c-s6 .c-muted { --c: color-mix(in oklab, var(--c-s6) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s7, .c-svg .c-muted .c-s7, .c-svg .c-s7 .c-muted { --c: color-mix(in oklab, var(--c-s7) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-muted.c-s8, .c-svg .c-muted .c-s8, .c-svg .c-s8 .c-muted { --c: color-mix(in oklab, var(--c-s8) var(--c-muted-mix), var(--c-muted-ink)); }
+.c-svg .c-hist-bar.c-muted { opacity: .6; }
+.c-svg .c-median.c-muted { stroke: var(--c-muted-ink); }
+.c-svg text.c-muted { opacity: 1; fill: var(--c-ink-2); }
+.c-svg g.c-panel.c-muted { opacity: 1; }
+.c-svg .c-series.c-hl .c-line { stroke-width: calc(var(--c-line-width) + .8px); }
+.c-svg text.c-hl.c-cat-label, .c-svg text.c-hl.c-direct-label { font-weight: 600; fill: var(--c-ink); }
+.c-legend-item.c-legend-muted .c-key { opacity: .7; }
+.c-key.c-key-neutral { --c: var(--c-ink-2); }
+.c-key-rect.c-hist-key.c-key-neutral { background: var(--c-hist-hl); }
+.c-svg .c-hist-bar.c-hl { fill: var(--c-hist-hl); }
+:root { --c-hist-hl: color-mix(in srgb, var(--c-hist) 35%, var(--c-ink)); }
+.c-legend-item.c-legend-hl .c-legend-label { color: var(--c-ink); font-weight: 600; }
+.c-data-table tr.c-row-hl td { font-weight: 600; color: var(--c-ink); }
+.c-data-note { margin: .3em 0; color: var(--c-ink-2); font-size: max(12px, .9em); }
+
+/* row-chart groups as section labels; collapsed groups as one summary row */
+.c-svg .c-group-rule { stroke: var(--c-axis); stroke-width: 1; shape-rendering: crispEdges; }
+.c-svg .c-summary-range { stroke: var(--c-ink-2); stroke-width: 2; stroke-linecap: round; }
+.c-svg .c-summary-dot { stroke-width: 1; }
+.c-svg .c-summary-label { font-style: italic; }

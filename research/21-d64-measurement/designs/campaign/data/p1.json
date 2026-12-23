@@ -172,6 +172,6245 @@
    ]
   ]
  },
+ "p1_chain_excess": {
+  "note": "Run 1 (chain mode, D=52): mean interval between accepted solutions minus the expected search time E[X], in the bins of p1_chain_swaps with E[X] <= 16 s (the three bins above, of 14, 5 and 3 swaps, are in p1_chain_swaps). observed: mean(interval) - mean(E[X]) of the bin; lo/hi: that value -/+ 1.96 x mean(E[X]) / sqrt(swaps), the 95% range of a mean of exponential searches. Overlap model: E[max(R, X)] - E[X] = R + E[X] exp(-R / E[X]) - E[X], R = p1.run1.R_fit. swaps on the observed rows only. R is fitted on the bins with E[X] < 2 s. Source: powchain-probe/runs/20261221-155101-46f3a2/live/log.jsonl.",
+  "columns": [
+   "expected_search_s",
+   "series",
+   "excess_s",
+   "lo",
+   "hi",
+   "swaps"
+  ],
+  "rows": [
+   [
+    0.4741,
+    "observed",
+    4.952,
+    4.884,
+    5.019,
+    189
+   ],
+   [
+    0.4741,
+    "if search and round trip overlapped (rejected)",
+    4.596,
+    null,
+    null,
+    null
+   ],
+   [
+    0.6643,
+    "observed",
+    5.068,
+    5.006,
+    5.13,
+    446
+   ],
+   [
+    0.6643,
+    "if search and round trip overlapped (rejected)",
+    4.406,
+    null,
+    null,
+    null
+   ],
+   [
+    1.411,
+    "observed",
+    5.237,
+    5.003,
+    5.472,
+    139
+   ],
+   [
+    1.411,
+    "if search and round trip overlapped (rejected)",
+    3.698,
+    null,
+    null,
+    null
+   ],
+   [
+    2.833,
+    "observed",
+    5.538,
+    4.921,
+    6.155,
+    81
+   ],
+   [
+    2.833,
+    "if search and round trip overlapped (rejected)",
+    2.71,
+    null,
+    null,
+    null
+   ],
+   [
+    5.611,
+    "observed",
+    6.605,
+    4.797,
+    8.413,
+    37
+   ],
+   [
+    5.611,
+    "if search and round trip overlapped (rejected)",
+    1.732,
+    null,
+    null,
+    null
+   ],
+   [
+    10.56,
+    "observed",
+    8.324,
+    3.443,
+    13.2,
+    18
+   ],
+   [
+    10.56,
+    "if search and round trip overlapped (rejected)",
+    1.043,
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "p1_solved_vs_work_long": {
+  "note": "The phase-1 D=52 runs of p1_solved_vs_work (run 1 in chain mode; R1, run 3 and scale in rotate mode) as one series per run: groups solved against tries searched / E[W]; series 'the law's expected count': the expected count and its 95% band (+-1.96 sd) at run 1's points up to an expected count of 1,023.5, the same curve for every run of 1,024 groups. P1-D56 is in p1_solved_vs_work.",
+  "columns": [
+   "series",
+   "tries_over_ew",
+   "solved",
+   "lo",
+   "hi"
+  ],
+  "rows": [
+   [
+    "rotate R1",
+    0.00038795,
+    1,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.00055398,
+    2,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.00085722,
+    4,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.0022137,
+    8,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.0032592,
+    16,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.0043259,
+    24,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.0053592,
+    32,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.0066676,
+    40,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.0073888,
+    48,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.0088894,
+    56,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.010808,
+    64,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.011172,
+    72,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.011968,
+    80,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.012701,
+    88,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.014255,
+    96,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.014988,
+    104,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.016586,
+    112,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.017461,
+    120,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.018319,
+    128,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.019955,
+    136,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.020899,
+    144,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.021753,
+    152,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.022647,
+    160,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.023438,
+    168,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.024293,
+    176,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.025263,
+    184,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.026994,
+    192,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.026994,
+    200,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.029908,
+    208,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.031789,
+    216,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.031789,
+    224,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.034377,
+    232,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.035775,
+    240,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.037564,
+    248,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.038596,
+    256,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.040743,
+    264,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.041796,
+    272,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.042833,
+    280,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.043587,
+    288,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.044694,
+    296,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.046679,
+    304,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.048129,
+    312,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.049182,
+    320,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.049857,
+    328,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.053474,
+    336,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.054525,
+    344,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.055487,
+    352,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.057659,
+    360,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.059735,
+    368,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.060448,
+    376,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.061575,
+    384,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.062667,
+    392,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.063705,
+    400,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.066789,
+    408,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.068207,
+    416,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.07038,
+    424,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.07141,
+    432,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.073498,
+    440,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.074573,
+    448,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.076723,
+    456,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.077807,
+    464,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.078792,
+    472,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.080906,
+    480,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.082955,
+    488,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.084779,
+    496,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.085823,
+    504,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.089422,
+    512,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.091107,
+    520,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.093682,
+    528,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.094733,
+    536,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.095923,
+    544,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.096971,
+    552,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.1006,
+    560,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.1006,
+    568,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.10393,
+    576,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.10593,
+    584,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.10976,
+    592,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.11205,
+    600,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.11779,
+    608,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.11779,
+    616,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.12131,
+    624,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.1232,
+    632,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.12732,
+    640,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.12943,
+    648,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.13288,
+    656,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.13406,
+    664,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.13644,
+    672,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.13826,
+    680,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.14093,
+    688,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.14449,
+    696,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.14901,
+    704,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.15021,
+    712,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.15255,
+    720,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.15491,
+    728,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.15834,
+    736,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.16144,
+    744,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.16646,
+    752,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.16883,
+    760,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.17229,
+    768,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.17805,
+    776,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.18151,
+    784,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.18393,
+    792,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.18728,
+    800,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.19423,
+    808,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.1977,
+    816,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.20307,
+    824,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.21125,
+    832,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.21591,
+    840,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.22159,
+    848,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.22671,
+    856,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.23475,
+    864,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.24057,
+    872,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.24396,
+    880,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.25217,
+    888,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.25672,
+    896,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.26371,
+    904,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.27261,
+    912,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.27761,
+    920,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.29391,
+    928,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.31111,
+    936,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.31586,
+    944,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.3343,
+    952,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.35158,
+    960,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.37684,
+    968,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.39593,
+    976,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.4213,
+    984,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.45104,
+    992,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.48901,
+    1000,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.49091,
+    1001,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.50808,
+    1002,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.51145,
+    1003,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.5127,
+    1004,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.51407,
+    1005,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.51407,
+    1006,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.51938,
+    1007,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.5203,
+    1008,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.5792,
+    1009,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.5792,
+    1010,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.58407,
+    1011,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.58407,
+    1012,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.60449,
+    1013,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.61312,
+    1014,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.61617,
+    1015,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.62758,
+    1016,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.63022,
+    1017,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.64924,
+    1018,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.65326,
+    1019,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.65326,
+    1020,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.65505,
+    1021,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.68846,
+    1022,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.77146,
+    1023,
+    null,
+    null
+   ],
+   [
+    "rotate R1",
+    0.8783,
+    1024,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.00070612,
+    1,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0017709,
+    2,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0032357,
+    4,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0043523,
+    8,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0056363,
+    16,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0069654,
+    24,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0081838,
+    32,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0094977,
+    40,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.010845,
+    48,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.010845,
+    56,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.012247,
+    64,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.013605,
+    72,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.013605,
+    80,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.016392,
+    88,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.016392,
+    96,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.017881,
+    104,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.019234,
+    112,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.020949,
+    120,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.022564,
+    128,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.022564,
+    136,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.024141,
+    144,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.025667,
+    152,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.027428,
+    160,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.027428,
+    168,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.028934,
+    176,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.03061,
+    184,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.032212,
+    192,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.032212,
+    200,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.033862,
+    208,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.033862,
+    216,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.035557,
+    224,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.035557,
+    232,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.037119,
+    240,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.038593,
+    248,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.0405,
+    256,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.041952,
+    264,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.041952,
+    272,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.045494,
+    280,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.045494,
+    288,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.04941,
+    296,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.04941,
+    304,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.04941,
+    312,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.050986,
+    320,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.052852,
+    328,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.054846,
+    336,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.056724,
+    344,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.058497,
+    352,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.062301,
+    360,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.062301,
+    368,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.062301,
+    376,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.065885,
+    384,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.067715,
+    392,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.069578,
+    400,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.07152,
+    408,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.07152,
+    416,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.075131,
+    424,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.077138,
+    432,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.078927,
+    440,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.082715,
+    448,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.084566,
+    456,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.086312,
+    464,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.088169,
+    472,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.091962,
+    480,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.095789,
+    488,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.095789,
+    496,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.09738,
+    504,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.099372,
+    512,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.10108,
+    520,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.10307,
+    528,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.10497,
+    536,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.10683,
+    544,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.10869,
+    552,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.11235,
+    560,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.11418,
+    568,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.11786,
+    576,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.11786,
+    584,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.12154,
+    592,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.12352,
+    600,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.12536,
+    608,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.12714,
+    616,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.13095,
+    624,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.13299,
+    632,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.13453,
+    640,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.13642,
+    648,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.1402,
+    656,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.14396,
+    664,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.14564,
+    672,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.14945,
+    680,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.15313,
+    688,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.15508,
+    696,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.15892,
+    704,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.16251,
+    712,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.16416,
+    720,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.16616,
+    728,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.17353,
+    736,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.1755,
+    744,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.17908,
+    752,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.18479,
+    760,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.19077,
+    768,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.19263,
+    776,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.19662,
+    784,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.20271,
+    792,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.20655,
+    800,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.21046,
+    808,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.21432,
+    816,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.21624,
+    824,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.22226,
+    832,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.22817,
+    840,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.2321,
+    848,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.23607,
+    856,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.24201,
+    864,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.24594,
+    872,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.25771,
+    880,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.26353,
+    888,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.26945,
+    896,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.27551,
+    904,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.28338,
+    912,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.29914,
+    920,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.30709,
+    928,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.31959,
+    936,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.32681,
+    944,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.33655,
+    952,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.35815,
+    960,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.37017,
+    968,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.40351,
+    976,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.45268,
+    984,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.48423,
+    992,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.52769,
+    1000,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.52956,
+    1001,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.53558,
+    1002,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.53751,
+    1003,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.53751,
+    1004,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.54342,
+    1005,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.54753,
+    1006,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.54753,
+    1007,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.55329,
+    1008,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.56897,
+    1009,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.57096,
+    1010,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.58289,
+    1011,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.60065,
+    1012,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.60651,
+    1013,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.62219,
+    1014,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.6242,
+    1015,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.62641,
+    1016,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.70539,
+    1017,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.73315,
+    1018,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.74639,
+    1019,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.76866,
+    1020,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.79261,
+    1021,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    0.86104,
+    1022,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    1.1007,
+    1023,
+    null,
+    null
+   ],
+   [
+    "rotate run 3",
+    1.1382,
+    1024,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0,
+    1,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0,
+    2,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.00079333,
+    4,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0013298,
+    8,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0015931,
+    16,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0017343,
+    24,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0020149,
+    32,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0029783,
+    40,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0046098,
+    48,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.005694,
+    56,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0068511,
+    64,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0084202,
+    72,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0095325,
+    80,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.011671,
+    88,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.013353,
+    96,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.013855,
+    104,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.015552,
+    112,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.016589,
+    120,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.01875,
+    128,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.019877,
+    136,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.020927,
+    144,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.023164,
+    152,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.024192,
+    160,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.025339,
+    168,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.026413,
+    176,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.028027,
+    184,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.029145,
+    192,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.030752,
+    200,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.031337,
+    208,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.03236,
+    216,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.032943,
+    224,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0335,
+    232,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.035334,
+    240,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.036105,
+    248,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.036955,
+    256,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.037732,
+    264,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.038602,
+    272,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.039411,
+    280,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.041005,
+    288,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.041833,
+    296,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.043476,
+    304,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.045121,
+    312,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.045897,
+    320,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.047666,
+    328,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.047666,
+    336,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.050545,
+    344,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.051515,
+    352,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.053443,
+    360,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.054344,
+    368,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.05629,
+    376,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.058206,
+    384,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.059168,
+    392,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.060016,
+    400,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.063876,
+    408,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.065819,
+    416,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.067715,
+    424,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.069592,
+    432,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.071456,
+    440,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.073376,
+    448,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.074381,
+    456,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.07533,
+    464,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.076277,
+    472,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.079067,
+    480,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.081001,
+    488,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.082904,
+    496,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.083909,
+    504,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.0858,
+    512,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.086707,
+    520,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.08771,
+    528,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.089555,
+    536,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.091787,
+    544,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.09278,
+    552,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.093845,
+    560,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.097144,
+    568,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.099405,
+    576,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.10149,
+    584,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.10266,
+    592,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.10479,
+    600,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.108,
+    608,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.11028,
+    616,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.11134,
+    624,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.11354,
+    632,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.11573,
+    640,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.1179,
+    648,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.12006,
+    656,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.12344,
+    664,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.12706,
+    672,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.13082,
+    680,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.13441,
+    688,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.13692,
+    696,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.14298,
+    704,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.14671,
+    712,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.14918,
+    720,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.15399,
+    728,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.15783,
+    736,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.1603,
+    744,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.1645,
+    752,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.16708,
+    760,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.17247,
+    768,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.17526,
+    776,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.17939,
+    784,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.18383,
+    792,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.1853,
+    800,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.18972,
+    808,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.19427,
+    816,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.19885,
+    824,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.20027,
+    832,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.20881,
+    840,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.21394,
+    848,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.21766,
+    856,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.22469,
+    864,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.23181,
+    872,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.2407,
+    880,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.24233,
+    888,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.25305,
+    896,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.26343,
+    904,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.27422,
+    912,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.2876,
+    920,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.29955,
+    928,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.30936,
+    936,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.31909,
+    944,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.3315,
+    952,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.33874,
+    960,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.35344,
+    968,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.36344,
+    976,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.38521,
+    984,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.4055,
+    992,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.44202,
+    1000,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.45028,
+    1001,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.45316,
+    1002,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.4566,
+    1003,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.46208,
+    1004,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.47881,
+    1005,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.48541,
+    1006,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.48541,
+    1007,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.49096,
+    1008,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.4938,
+    1009,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.50884,
+    1010,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.5149,
+    1011,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.52105,
+    1012,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.527,
+    1013,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.53861,
+    1014,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.54152,
+    1015,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.54152,
+    1016,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.5507,
+    1017,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.55979,
+    1018,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.58081,
+    1019,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.64142,
+    1020,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.64142,
+    1021,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.67061,
+    1022,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.71165,
+    1023,
+    null,
+    null
+   ],
+   [
+    "rotate scale",
+    0.72998,
+    1024,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.00043029,
+    1,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.001618,
+    4,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.0036987,
+    8,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.0057893,
+    12,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.0078503,
+    16,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.010404,
+    20,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.013893,
+    24,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.017381,
+    28,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.021479,
+    32,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.025834,
+    36,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.031053,
+    40,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.036274,
+    44,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.041507,
+    48,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.046743,
+    52,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.051968,
+    56,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.056807,
+    60,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.062014,
+    64,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.066802,
+    68,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.072475,
+    72,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.077275,
+    76,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.082533,
+    80,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.086862,
+    84,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.092983,
+    88,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.097352,
+    92,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.10258,
+    96,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.1078,
+    100,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.11304,
+    104,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.1187,
+    108,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.12511,
+    112,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.13191,
+    116,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.13767,
+    120,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.14284,
+    124,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.14832,
+    128,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.15411,
+    132,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.15991,
+    136,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.16615,
+    140,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.1708,
+    144,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.17606,
+    148,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.18204,
+    152,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.18846,
+    156,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.19421,
+    160,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.20071,
+    164,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.20788,
+    168,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.21385,
+    172,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.21864,
+    176,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.2252,
+    180,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.23236,
+    184,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.23896,
+    188,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.24557,
+    192,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.25338,
+    196,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.25991,
+    200,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.26708,
+    204,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.27367,
+    208,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.28088,
+    212,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.28809,
+    216,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.29585,
+    220,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.30297,
+    224,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.30955,
+    228,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.3147,
+    232,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.32077,
+    236,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.32929,
+    240,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.33737,
+    244,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.34528,
+    248,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.35341,
+    252,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.36105,
+    256,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.36796,
+    260,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.3737,
+    264,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.38286,
+    268,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.39208,
+    272,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.39892,
+    276,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.40541,
+    280,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.41223,
+    284,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.42111,
+    288,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.43031,
+    292,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.43959,
+    296,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.44887,
+    300,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.45719,
+    304,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.46414,
+    308,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.47139,
+    312,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.47968,
+    316,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.48751,
+    320,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.49601,
+    324,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.50444,
+    328,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.51283,
+    332,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.5206,
+    336,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.52977,
+    340,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.53839,
+    344,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.54778,
+    348,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.55465,
+    352,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.56324,
+    356,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.57093,
+    360,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.5784,
+    364,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.58597,
+    368,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.59338,
+    372,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.6033,
+    376,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.61117,
+    380,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.6202,
+    384,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.62794,
+    388,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.63747,
+    392,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.6444,
+    396,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.65209,
+    400,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.66045,
+    404,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.66911,
+    408,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.67769,
+    412,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.68685,
+    416,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.6964,
+    420,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.70567,
+    424,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.716,
+    428,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.7272,
+    432,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.73822,
+    436,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.74772,
+    440,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.75803,
+    444,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.76753,
+    448,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.77607,
+    452,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.78543,
+    456,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.79412,
+    460,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.80344,
+    464,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.81293,
+    468,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.82145,
+    472,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.82921,
+    476,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.8369,
+    480,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.84486,
+    484,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.85255,
+    488,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.8611,
+    492,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.87053,
+    496,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.87979,
+    500,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.8875,
+    504,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.89632,
+    508,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.9047,
+    512,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.91336,
+    516,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.92365,
+    520,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.93193,
+    524,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.9397,
+    528,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.94802,
+    532,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.95723,
+    536,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.96519,
+    540,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.97284,
+    544,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.98198,
+    548,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.99139,
+    552,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    0.99919,
+    556,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0054,
+    560,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0123,
+    564,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0205,
+    568,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0308,
+    572,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0394,
+    576,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0497,
+    580,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0592,
+    584,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0678,
+    588,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0772,
+    592,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0883,
+    596,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.0977,
+    600,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1071,
+    604,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1148,
+    608,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.125,
+    612,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.135,
+    616,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1436,
+    620,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1539,
+    624,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1659,
+    628,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1761,
+    632,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1842,
+    636,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.1926,
+    640,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2008,
+    644,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2097,
+    648,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2218,
+    652,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2326,
+    656,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2429,
+    660,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2537,
+    664,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2624,
+    668,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2744,
+    672,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2836,
+    676,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.2928,
+    680,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3039,
+    684,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3125,
+    688,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3218,
+    692,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3304,
+    696,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3398,
+    700,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3501,
+    704,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3612,
+    708,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3716,
+    712,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3827,
+    716,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.3921,
+    720,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.4024,
+    724,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.4118,
+    728,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.4237,
+    732,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.4344,
+    736,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.4447,
+    740,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.455,
+    744,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.4678,
+    748,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.4807,
+    752,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.49,
+    756,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5012,
+    760,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5101,
+    764,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5216,
+    768,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.53,
+    772,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5397,
+    776,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.551,
+    780,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5603,
+    784,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5709,
+    788,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5837,
+    792,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.5939,
+    796,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6037,
+    800,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6145,
+    804,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6235,
+    808,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6362,
+    812,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6465,
+    816,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.662,
+    820,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6739,
+    824,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6842,
+    828,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.6963,
+    832,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7065,
+    836,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7177,
+    840,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7296,
+    844,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7403,
+    848,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7515,
+    852,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7617,
+    856,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7738,
+    860,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7854,
+    864,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.7975,
+    868,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8092,
+    872,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8181,
+    876,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8297,
+    880,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8455,
+    884,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8574,
+    888,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8698,
+    892,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8827,
+    896,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.8956,
+    900,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.9089,
+    904,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.9206,
+    908,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.9347,
+    912,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.9463,
+    916,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.9608,
+    920,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.9788,
+    924,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    1.9943,
+    928,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.0132,
+    932,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.027,
+    936,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.0409,
+    940,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.0564,
+    944,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.0736,
+    948,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.0907,
+    952,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.1033,
+    956,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.1233,
+    960,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.1396,
+    964,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.1534,
+    968,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.1743,
+    972,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.1922,
+    976,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.2217,
+    980,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.2551,
+    984,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.2836,
+    988,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.2996,
+    992,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.3333,
+    996,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.3852,
+    1000,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.3889,
+    1001,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.3926,
+    1002,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.3951,
+    1003,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.4011,
+    1004,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.4407,
+    1005,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.4493,
+    1006,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.4527,
+    1007,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.4595,
+    1008,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.4773,
+    1009,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.4876,
+    1010,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.491,
+    1011,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.5022,
+    1012,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.5082,
+    1013,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.5168,
+    1014,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.5223,
+    1015,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.5349,
+    1016,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.5959,
+    1017,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.6833,
+    1018,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.7251,
+    1019,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.7522,
+    1020,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.8143,
+    1021,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    2.8384,
+    1022,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    3.0315,
+    1023,
+    null,
+    null
+   ],
+   [
+    "chain run 1",
+    3.1575,
+    1024,
+    null,
+    null
+   ],
+   [
+    "the law's expected count",
+    0.00043029,
+    3.578,
+    0.0,
+    7.2788
+   ],
+   [
+    "the law's expected count",
+    0.001618,
+    13.388,
+    6.2643,
+    20.511
+   ],
+   [
+    "the law's expected count",
+    0.0036987,
+    30.343,
+    19.711,
+    40.975
+   ],
+   [
+    "the law's expected count",
+    0.0057893,
+    47.085,
+    33.955,
+    60.215
+   ],
+   [
+    "the law's expected count",
+    0.0078503,
+    63.309,
+    48.213,
+    78.405
+   ],
+   [
+    "the law's expected count",
+    0.010404,
+    83.031,
+    65.925,
+    100.14
+   ],
+   [
+    "the law's expected count",
+    0.013893,
+    109.31,
+    89.962,
+    128.65
+   ],
+   [
+    "the law's expected count",
+    0.017381,
+    134.83,
+    113.65,
+    156.01
+   ],
+   [
+    "the law's expected count",
+    0.021479,
+    163.89,
+    140.93,
+    186.85
+   ],
+   [
+    "the law's expected count",
+    0.025834,
+    193.71,
+    169.2,
+    218.23
+   ],
+   [
+    "the law's expected count",
+    0.031053,
+    228.07,
+    202.03,
+    254.1
+   ],
+   [
+    "the law's expected count",
+    0.036274,
+    260.98,
+    233.72,
+    288.24
+   ],
+   [
+    "the law's expected count",
+    0.041507,
+    292.57,
+    264.32,
+    320.82
+   ],
+   [
+    "the law's expected count",
+    0.046743,
+    322.86,
+    293.81,
+    351.9
+   ],
+   [
+    "the law's expected count",
+    0.051968,
+    351.8,
+    322.12,
+    381.48
+   ],
+   [
+    "the law's expected count",
+    0.056807,
+    377.51,
+    347.37,
+    407.66
+   ],
+   [
+    "the law's expected count",
+    0.062014,
+    404.06,
+    373.53,
+    434.59
+   ],
+   [
+    "the law's expected count",
+    0.066802,
+    427.49,
+    396.69,
+    458.29
+   ],
+   [
+    "the law's expected count",
+    0.072475,
+    454.09,
+    423.07,
+    485.11
+   ],
+   [
+    "the law's expected count",
+    0.077275,
+    475.65,
+    444.51,
+    506.78
+   ],
+   [
+    "the law's expected count",
+    0.082533,
+    498.31,
+    467.11,
+    529.5
+   ],
+   [
+    "the law's expected count",
+    0.086862,
+    516.24,
+    485.04,
+    547.44
+   ],
+   [
+    "the law's expected count",
+    0.092983,
+    540.54,
+    509.4,
+    571.69
+   ],
+   [
+    "the law's expected count",
+    0.097352,
+    557.16,
+    526.09,
+    588.23
+   ],
+   [
+    "the law's expected count",
+    0.10258,
+    576.27,
+    545.33,
+    607.2
+   ],
+   [
+    "the law's expected count",
+    0.1078,
+    594.56,
+    563.79,
+    625.33
+   ],
+   [
+    "the law's expected count",
+    0.11304,
+    612.16,
+    581.59,
+    642.74
+   ],
+   [
+    "the law's expected count",
+    0.1187,
+    630.36,
+    600.03,
+    660.69
+   ],
+   [
+    "the law's expected count",
+    0.12511,
+    649.95,
+    619.94,
+    679.96
+   ],
+   [
+    "the law's expected count",
+    0.13191,
+    669.67,
+    640.02,
+    699.32
+   ],
+   [
+    "the law's expected count",
+    0.13767,
+    685.52,
+    656.21,
+    714.84
+   ],
+   [
+    "the law's expected count",
+    0.14284,
+    699.13,
+    670.13,
+    728.14
+   ],
+   [
+    "the law's expected count",
+    0.14832,
+    712.96,
+    684.31,
+    741.62
+   ],
+   [
+    "the law's expected count",
+    0.15411,
+    726.92,
+    698.65,
+    755.19
+   ],
+   [
+    "the law's expected count",
+    0.15991,
+    740.27,
+    712.39,
+    768.16
+   ],
+   [
+    "the law's expected count",
+    0.16615,
+    753.94,
+    726.49,
+    781.39
+   ],
+   [
+    "the law's expected count",
+    0.1708,
+    763.67,
+    736.55,
+    790.8
+   ],
+   [
+    "the law's expected count",
+    0.17606,
+    774.27,
+    747.52,
+    801.02
+   ],
+   [
+    "the law's expected count",
+    0.18204,
+    785.79,
+    759.47,
+    812.11
+   ],
+   [
+    "the law's expected count",
+    0.18846,
+    797.55,
+    771.7,
+    823.4
+   ],
+   [
+    "the law's expected count",
+    0.19421,
+    807.58,
+    782.15,
+    833.01
+   ],
+   [
+    "the law's expected count",
+    0.20071,
+    818.37,
+    793.41,
+    843.32
+   ],
+   [
+    "the law's expected count",
+    0.20788,
+    829.63,
+    805.2,
+    854.05
+   ],
+   [
+    "the law's expected count",
+    0.21385,
+    838.53,
+    814.54,
+    862.51
+   ],
+   [
+    "the law's expected count",
+    0.21864,
+    845.36,
+    821.73,
+    869.0
+   ],
+   [
+    "the law's expected count",
+    0.2252,
+    854.31,
+    831.15,
+    877.47
+   ],
+   [
+    "the law's expected count",
+    0.23236,
+    863.56,
+    840.92,
+    886.21
+   ],
+   [
+    "the law's expected count",
+    0.23896,
+    871.63,
+    849.46,
+    893.8
+   ],
+   [
+    "the law's expected count",
+    0.24557,
+    879.29,
+    857.59,
+    900.99
+   ],
+   [
+    "the law's expected count",
+    0.25338,
+    887.84,
+    866.69,
+    908.99
+   ],
+   [
+    "the law's expected count",
+    0.25991,
+    894.59,
+    873.89,
+    915.29
+   ],
+   [
+    "the law's expected count",
+    0.26708,
+    901.62,
+    881.41,
+    921.83
+   ],
+   [
+    "the law's expected count",
+    0.27367,
+    907.73,
+    887.96,
+    927.5
+   ],
+   [
+    "the law's expected count",
+    0.28088,
+    914.06,
+    894.76,
+    933.35
+   ],
+   [
+    "the law's expected count",
+    0.28809,
+    920.03,
+    901.21,
+    938.86
+   ],
+   [
+    "the law's expected count",
+    0.29585,
+    926.09,
+    907.77,
+    944.42
+   ],
+   [
+    "the law's expected count",
+    0.30297,
+    931.34,
+    913.46,
+    949.22
+   ],
+   [
+    "the law's expected count",
+    0.30955,
+    935.93,
+    918.46,
+    953.41
+   ],
+   [
+    "the law's expected count",
+    0.3147,
+    939.37,
+    922.2,
+    956.53
+   ],
+   [
+    "the law's expected count",
+    0.32077,
+    943.24,
+    926.43,
+    960.04
+   ],
+   [
+    "the law's expected count",
+    0.32929,
+    948.37,
+    932.06,
+    964.67
+   ],
+   [
+    "the law's expected count",
+    0.33737,
+    952.92,
+    937.07,
+    968.77
+   ],
+   [
+    "the law's expected count",
+    0.34528,
+    957.11,
+    941.7,
+    972.52
+   ],
+   [
+    "the law's expected count",
+    0.35341,
+    961.15,
+    946.18,
+    976.12
+   ],
+   [
+    "the law's expected count",
+    0.36105,
+    964.72,
+    950.16,
+    979.29
+   ],
+   [
+    "the law's expected count",
+    0.36796,
+    967.78,
+    953.57,
+    981.99
+   ],
+   [
+    "the law's expected count",
+    0.3737,
+    970.19,
+    956.27,
+    984.11
+   ],
+   [
+    "the law's expected count",
+    0.38286,
+    973.83,
+    960.35,
+    987.3
+   ],
+   [
+    "the law's expected count",
+    0.39208,
+    977.23,
+    964.2,
+    990.26
+   ],
+   [
+    "the law's expected count",
+    0.39892,
+    979.61,
+    966.9,
+    992.32
+   ],
+   [
+    "the law's expected count",
+    0.40541,
+    981.74,
+    969.33,
+    994.16
+   ],
+   [
+    "the law's expected count",
+    0.41223,
+    983.88,
+    971.76,
+    995.99
+   ],
+   [
+    "the law's expected count",
+    0.42111,
+    986.49,
+    974.76,
+    998.22
+   ],
+   [
+    "the law's expected count",
+    0.43031,
+    989.02,
+    977.67,
+    1000.4
+   ],
+   [
+    "the law's expected count",
+    0.43959,
+    991.39,
+    980.42,
+    1002.4
+   ],
+   [
+    "the law's expected count",
+    0.44887,
+    993.6,
+    982.99,
+    1004.2
+   ],
+   [
+    "the law's expected count",
+    0.45719,
+    995.45,
+    985.16,
+    1005.7
+   ],
+   [
+    "the law's expected count",
+    0.46414,
+    996.9,
+    986.87,
+    1006.9
+   ],
+   [
+    "the law's expected count",
+    0.47139,
+    998.34,
+    988.58,
+    1008.1
+   ],
+   [
+    "the law's expected count",
+    0.47968,
+    999.89,
+    990.42,
+    1009.4
+   ],
+   [
+    "the law's expected count",
+    0.48751,
+    1001.3,
+    992.06,
+    1010.5
+   ],
+   [
+    "the law's expected count",
+    0.49601,
+    1002.7,
+    993.75,
+    1011.6
+   ],
+   [
+    "the law's expected count",
+    0.50444,
+    1004.0,
+    995.32,
+    1012.6
+   ],
+   [
+    "the law's expected count",
+    0.51283,
+    1005.2,
+    996.8,
+    1013.6
+   ],
+   [
+    "the law's expected count",
+    0.5206,
+    1006.3,
+    998.1,
+    1014.4
+   ],
+   [
+    "the law's expected count",
+    0.52977,
+    1007.4,
+    999.54,
+    1015.3
+   ],
+   [
+    "the law's expected count",
+    0.53839,
+    1008.5,
+    1000.8,
+    1016.1
+   ],
+   [
+    "the law's expected count",
+    0.54778,
+    1009.5,
+    1002.1,
+    1016.9
+   ],
+   [
+    "the law's expected count",
+    0.55465,
+    1010.2,
+    1003.0,
+    1017.4
+   ],
+   [
+    "the law's expected count",
+    0.56324,
+    1011.1,
+    1004.1,
+    1018.1
+   ],
+   [
+    "the law's expected count",
+    0.57093,
+    1011.8,
+    1005.0,
+    1018.6
+   ],
+   [
+    "the law's expected count",
+    0.5784,
+    1012.5,
+    1005.8,
+    1019.1
+   ],
+   [
+    "the law's expected count",
+    0.58597,
+    1013.1,
+    1006.7,
+    1019.5
+   ],
+   [
+    "the law's expected count",
+    0.59338,
+    1013.7,
+    1007.4,
+    1019.9
+   ],
+   [
+    "the law's expected count",
+    0.6033,
+    1014.4,
+    1008.4,
+    1020.4
+   ],
+   [
+    "the law's expected count",
+    0.61117,
+    1014.9,
+    1009.1,
+    1020.8
+   ],
+   [
+    "the law's expected count",
+    0.6202,
+    1015.5,
+    1009.8,
+    1021.2
+   ],
+   [
+    "the law's expected count",
+    0.62794,
+    1016.0,
+    1010.5,
+    1021.5
+   ],
+   [
+    "the law's expected count",
+    0.63747,
+    1016.5,
+    1011.2,
+    1021.9
+   ],
+   [
+    "the law's expected count",
+    0.6444,
+    1016.9,
+    1011.7,
+    1022.1
+   ],
+   [
+    "the law's expected count",
+    0.65209,
+    1017.3,
+    1012.2,
+    1022.3
+   ],
+   [
+    "the law's expected count",
+    0.66045,
+    1017.7,
+    1012.8,
+    1022.6
+   ],
+   [
+    "the law's expected count",
+    0.66911,
+    1018.1,
+    1013.3,
+    1022.8
+   ],
+   [
+    "the law's expected count",
+    0.67769,
+    1018.4,
+    1013.8,
+    1023.0
+   ],
+   [
+    "the law's expected count",
+    0.68685,
+    1018.8,
+    1014.3,
+    1023.2
+   ],
+   [
+    "the law's expected count",
+    0.6964,
+    1019.1,
+    1014.8,
+    1023.4
+   ],
+   [
+    "the law's expected count",
+    0.70567,
+    1019.5,
+    1015.3,
+    1023.6
+   ],
+   [
+    "the law's expected count",
+    0.716,
+    1019.8,
+    1015.8,
+    1023.8
+   ],
+   [
+    "the law's expected count",
+    0.7272,
+    1020.1,
+    1016.3,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.73822,
+    1020.4,
+    1016.7,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.74772,
+    1020.7,
+    1017.1,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.75803,
+    1020.9,
+    1017.4,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.76753,
+    1021.1,
+    1017.8,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.77607,
+    1021.3,
+    1018.0,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.78543,
+    1021.5,
+    1018.3,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.79412,
+    1021.6,
+    1018.6,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.80344,
+    1021.8,
+    1018.8,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.81293,
+    1021.9,
+    1019.1,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.82145,
+    1022.0,
+    1019.3,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.82921,
+    1022.1,
+    1019.5,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.8369,
+    1022.2,
+    1019.6,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.84486,
+    1022.3,
+    1019.8,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.85255,
+    1022.4,
+    1020.0,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.8611,
+    1022.5,
+    1020.1,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.87053,
+    1022.6,
+    1020.3,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.87979,
+    1022.7,
+    1020.5,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.8875,
+    1022.8,
+    1020.6,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.89632,
+    1022.8,
+    1020.7,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.9047,
+    1022.9,
+    1020.9,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.91336,
+    1023.0,
+    1021.0,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.92365,
+    1023.0,
+    1021.1,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.93193,
+    1023.1,
+    1021.3,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.9397,
+    1023.2,
+    1021.3,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.94802,
+    1023.2,
+    1021.4,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.95723,
+    1023.3,
+    1021.6,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.96519,
+    1023.3,
+    1021.6,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.97284,
+    1023.3,
+    1021.7,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.98198,
+    1023.4,
+    1021.8,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.99139,
+    1023.4,
+    1021.9,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    0.99919,
+    1023.4,
+    1022.0,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    1.0054,
+    1023.5,
+    1022.0,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    1.0123,
+    1023.5,
+    1022.1,
+    1024.0
+   ],
+   [
+    "the law's expected count",
+    1.0205,
+    1023.5,
+    1022.2,
+    1024.0
+   ]
+  ]
+ },
  "p1_solved_vs_work": {
   "note": "Groups solved against tries searched, in units of the law's mean total E[W] = 1.9858e-3 x 2^D (D=52: 2^43.02; D=56: 2^47.02). Rotate runs: cumulative tries searched at solutions 1, 2, 4, 8, every 8th and every solution from 1,000, as audited in facts/perf/data/solve_times.csv (estimated share of the run's tries: R1 30%, run 3 62%, scale 100%, P1-D56 4%). Run 1 (not in that file): the attempts' search intervals x rate from facts/perf/data/attempts.csv, integrated to each accepted solution's time in live/log.jsonl (every fourth solution and every one from 1,000). Expected and band: E S = sum_g (1 - exp(-x c m_g)) and +-1.96 sd, sd^2 = sum_g p_g (1 - p_g), with c = 1.9858e-3 and the 1,024 group sizes of key_seed 1 (facts/stats/data/group_exposure_by_run.csv); the same curve for every D.",
   "columns": [
@@ -9770,6 +16009,2531 @@
     1024.0,
     1023.7,
     1024.0,
+    7.81
+   ]
+  ]
+ },
+ "p1_d56_open_t": {
+  "note": "P1-D56: groups still open (1,024 - solved) at each whole minute after the version-0 publish and at the last solution (312.57 min), from p1_d56_solved_t; expected open = sum_g exp(-T m_g / 2^56) for the tries searched by then (facts/perf/data/fleet_per_minute.csv, 4% estimated), computed at full precision; band = expected -/+ 1.96 sd (sd^2 = sum_g p_g (1 - p_g)), the solved band turned over. Values below 2^-6 (the figure's axis floor) are stored as 2^-6; the observed count is 0 only in the last row. Aux: machines searching (minute average).",
+  "columns": [
+   "minute",
+   "open",
+   "expected_open",
+   "open_lo",
+   "open_hi",
+   "machines_searching"
+  ],
+  "rows": [
+   [
+    0.0,
+    1024,
+    1024.0,
+    1024.0,
+    1024.0,
+    0.0
+   ],
+   [
+    1.0,
+    1024,
+    1024.0,
+    1024.0,
+    1024.0,
+    0.0
+   ],
+   [
+    2.0,
+    1024,
+    1024.0,
+    1024.0,
+    1024.0,
+    7.36
+   ],
+   [
+    3.0,
+    1008,
+    1009.0,
+    1002.0,
+    1017.0,
+    14.14
+   ],
+   [
+    4.0,
+    974,
+    981.2,
+    968.7,
+    993.8,
+    15.14
+   ],
+   [
+    5.0,
+    938,
+    952.3,
+    936.3,
+    968.3,
+    16.71
+   ],
+   [
+    6.0,
+    910,
+    921.2,
+    902.4,
+    940.0,
+    18.0
+   ],
+   [
+    7.0,
+    883,
+    888.6,
+    867.3,
+    909.8,
+    18.0
+   ],
+   [
+    8.0,
+    847,
+    857.1,
+    834.0,
+    880.2,
+    18.99
+   ],
+   [
+    9.0,
+    819,
+    825.3,
+    800.5,
+    850.0,
+    19.0
+   ],
+   [
+    10.0,
+    798,
+    794.6,
+    768.5,
+    820.7,
+    19.0
+   ],
+   [
+    11.0,
+    776,
+    765.1,
+    737.9,
+    792.3,
+    19.0
+   ],
+   [
+    12.0,
+    753,
+    736.7,
+    708.6,
+    764.8,
+    19.0
+   ],
+   [
+    13.0,
+    726,
+    709.4,
+    680.6,
+    738.3,
+    19.0
+   ],
+   [
+    14.0,
+    694,
+    683.1,
+    653.7,
+    712.6,
+    19.0
+   ],
+   [
+    15.0,
+    673,
+    657.9,
+    627.9,
+    687.8,
+    19.0
+   ],
+   [
+    16.0,
+    648,
+    633.5,
+    603.2,
+    663.9,
+    19.0
+   ],
+   [
+    17.0,
+    630,
+    610.1,
+    579.5,
+    640.8,
+    19.0
+   ],
+   [
+    18.0,
+    609,
+    587.6,
+    556.7,
+    618.5,
+    19.0
+   ],
+   [
+    19.0,
+    593,
+    565.9,
+    534.9,
+    597.0,
+    19.0
+   ],
+   [
+    20.0,
+    567,
+    545.0,
+    513.9,
+    576.2,
+    19.0
+   ],
+   [
+    21.0,
+    548,
+    525.0,
+    493.8,
+    556.2,
+    19.0
+   ],
+   [
+    22.0,
+    524,
+    505.6,
+    474.5,
+    536.8,
+    19.41
+   ],
+   [
+    23.0,
+    503,
+    486.6,
+    455.5,
+    517.8,
+    20.0
+   ],
+   [
+    24.0,
+    481,
+    467.7,
+    436.7,
+    498.8,
+    20.0
+   ],
+   [
+    25.0,
+    465,
+    449.6,
+    418.6,
+    480.5,
+    20.0
+   ],
+   [
+    26.0,
+    445,
+    432.2,
+    401.4,
+    463.0,
+    20.0
+   ],
+   [
+    27.0,
+    435,
+    415.4,
+    384.8,
+    446.0,
+    20.0
+   ],
+   [
+    28.0,
+    420,
+    399.3,
+    368.9,
+    429.8,
+    20.0
+   ],
+   [
+    29.0,
+    403,
+    383.9,
+    353.7,
+    414.1,
+    20.0
+   ],
+   [
+    30.0,
+    390,
+    369.1,
+    339.1,
+    399.0,
+    20.0
+   ],
+   [
+    31.0,
+    378,
+    354.8,
+    325.2,
+    384.5,
+    18.28
+   ],
+   [
+    32.0,
+    364,
+    342.4,
+    313.0,
+    371.8,
+    18.86
+   ],
+   [
+    33.0,
+    351,
+    330.1,
+    300.9,
+    359.2,
+    19.19
+   ],
+   [
+    34.0,
+    336,
+    317.9,
+    289.1,
+    346.7,
+    17.15
+   ],
+   [
+    35.0,
+    327,
+    307.3,
+    278.8,
+    335.9,
+    18.86
+   ],
+   [
+    36.0,
+    314,
+    296.2,
+    267.9,
+    324.4,
+    17.59
+   ],
+   [
+    37.0,
+    299,
+    286.0,
+    258.1,
+    314.0,
+    19.16
+   ],
+   [
+    38.0,
+    289,
+    275.5,
+    247.9,
+    303.1,
+    19.73
+   ],
+   [
+    39.0,
+    277,
+    265.1,
+    237.8,
+    292.4,
+    20.0
+   ],
+   [
+    40.0,
+    264,
+    254.9,
+    228.0,
+    281.8,
+    20.0
+   ],
+   [
+    41.0,
+    252,
+    245.1,
+    218.6,
+    271.7,
+    19.05
+   ],
+   [
+    42.0,
+    244,
+    236.2,
+    209.9,
+    262.4,
+    19.15
+   ],
+   [
+    43.0,
+    237,
+    227.5,
+    201.6,
+    253.4,
+    20.0
+   ],
+   [
+    44.0,
+    225,
+    218.8,
+    193.3,
+    244.3,
+    20.0
+   ],
+   [
+    45.0,
+    218,
+    210.5,
+    185.3,
+    235.6,
+    20.0
+   ],
+   [
+    46.0,
+    210,
+    202.4,
+    177.6,
+    227.2,
+    20.0
+   ],
+   [
+    47.0,
+    206,
+    194.7,
+    170.3,
+    219.2,
+    20.0
+   ],
+   [
+    48.0,
+    201,
+    187.3,
+    163.2,
+    211.4,
+    20.0
+   ],
+   [
+    49.0,
+    195,
+    180.2,
+    156.5,
+    203.9,
+    20.0
+   ],
+   [
+    50.0,
+    187,
+    173.3,
+    150.0,
+    196.7,
+    20.0
+   ],
+   [
+    51.0,
+    180,
+    166.7,
+    143.7,
+    189.7,
+    19.52
+   ],
+   [
+    52.0,
+    174,
+    160.6,
+    137.9,
+    183.2,
+    20.0
+   ],
+   [
+    53.0,
+    170,
+    154.5,
+    132.2,
+    176.8,
+    20.0
+   ],
+   [
+    54.0,
+    161,
+    148.6,
+    126.7,
+    170.6,
+    20.0
+   ],
+   [
+    55.0,
+    157,
+    143.0,
+    121.4,
+    164.6,
+    20.0
+   ],
+   [
+    56.0,
+    151,
+    137.6,
+    116.3,
+    158.8,
+    20.0
+   ],
+   [
+    57.0,
+    148,
+    132.4,
+    111.5,
+    153.3,
+    20.0
+   ],
+   [
+    58.0,
+    143,
+    127.4,
+    106.8,
+    148.0,
+    20.0
+   ],
+   [
+    59.0,
+    135,
+    122.6,
+    102.4,
+    142.8,
+    19.7
+   ],
+   [
+    60.0,
+    130,
+    118.0,
+    98.14,
+    137.9,
+    18.05
+   ],
+   [
+    61.0,
+    123,
+    114.1,
+    94.47,
+    133.7,
+    19.07
+   ],
+   [
+    62.0,
+    120,
+    110.0,
+    90.7,
+    129.3,
+    20.0
+   ],
+   [
+    63.0,
+    111,
+    105.9,
+    86.88,
+    124.8,
+    19.58
+   ],
+   [
+    64.0,
+    107,
+    102.0,
+    83.3,
+    120.6,
+    19.42
+   ],
+   [
+    65.0,
+    103,
+    98.24,
+    79.89,
+    116.6,
+    19.92
+   ],
+   [
+    66.0,
+    97,
+    94.57,
+    76.52,
+    112.6,
+    19.56
+   ],
+   [
+    67.0,
+    94,
+    91.1,
+    73.35,
+    108.8,
+    17.42
+   ],
+   [
+    68.0,
+    91,
+    88.1,
+    70.62,
+    105.6,
+    19.51
+   ],
+   [
+    69.0,
+    88,
+    84.88,
+    67.69,
+    102.1,
+    19.16
+   ],
+   [
+    70.0,
+    87,
+    81.82,
+    64.92,
+    98.73,
+    18.09
+   ],
+   [
+    71.0,
+    83,
+    79.03,
+    62.39,
+    95.67,
+    19.68
+   ],
+   [
+    72.0,
+    81,
+    76.13,
+    59.77,
+    92.48,
+    20.0
+   ],
+   [
+    73.0,
+    77,
+    73.28,
+    57.21,
+    89.36,
+    20.0
+   ],
+   [
+    74.0,
+    74,
+    70.55,
+    54.75,
+    86.34,
+    20.0
+   ],
+   [
+    75.0,
+    71,
+    67.92,
+    52.4,
+    83.44,
+    19.9
+   ],
+   [
+    76.0,
+    71,
+    65.4,
+    50.15,
+    80.65,
+    19.0
+   ],
+   [
+    77.0,
+    68,
+    63.08,
+    48.08,
+    78.08,
+    19.53
+   ],
+   [
+    78.0,
+    66,
+    60.78,
+    46.04,
+    75.52,
+    20.0
+   ],
+   [
+    79.0,
+    63,
+    58.52,
+    44.04,
+    73.01,
+    20.0
+   ],
+   [
+    80.0,
+    59,
+    56.35,
+    42.12,
+    70.58,
+    19.62
+   ],
+   [
+    81.0,
+    56,
+    54.3,
+    40.32,
+    68.29,
+    20.0
+   ],
+   [
+    82.0,
+    55,
+    52.29,
+    38.55,
+    66.03,
+    20.0
+   ],
+   [
+    83.0,
+    51,
+    50.35,
+    36.86,
+    63.85,
+    20.0
+   ],
+   [
+    84.0,
+    47,
+    48.49,
+    35.23,
+    61.74,
+    20.0
+   ],
+   [
+    85.0,
+    45,
+    46.7,
+    33.68,
+    59.72,
+    20.0
+   ],
+   [
+    86.0,
+    44,
+    44.97,
+    32.18,
+    57.76,
+    20.0
+   ],
+   [
+    87.0,
+    44,
+    43.31,
+    30.75,
+    55.87,
+    19.44
+   ],
+   [
+    88.0,
+    42,
+    41.76,
+    29.42,
+    54.11,
+    19.03
+   ],
+   [
+    89.0,
+    41,
+    40.31,
+    28.17,
+    52.45,
+    19.32
+   ],
+   [
+    90.0,
+    38,
+    38.88,
+    26.95,
+    50.81,
+    19.48
+   ],
+   [
+    91.0,
+    38,
+    37.49,
+    25.76,
+    49.21,
+    19.58
+   ],
+   [
+    92.0,
+    36,
+    36.14,
+    24.62,
+    47.66,
+    20.0
+   ],
+   [
+    93.0,
+    36,
+    34.81,
+    23.49,
+    46.13,
+    20.0
+   ],
+   [
+    94.0,
+    34,
+    33.53,
+    22.42,
+    44.65,
+    18.97
+   ],
+   [
+    95.0,
+    34,
+    32.36,
+    21.44,
+    43.29,
+    20.0
+   ],
+   [
+    96.0,
+    33,
+    31.18,
+    20.44,
+    41.91,
+    20.0
+   ],
+   [
+    97.0,
+    33,
+    30.03,
+    19.49,
+    40.57,
+    20.0
+   ],
+   [
+    98.0,
+    33,
+    28.93,
+    18.58,
+    39.28,
+    20.0
+   ],
+   [
+    99.0,
+    33,
+    27.87,
+    17.71,
+    38.04,
+    18.65
+   ],
+   [
+    100.0,
+    32,
+    26.92,
+    16.92,
+    36.91,
+    18.44
+   ],
+   [
+    101.0,
+    32,
+    26.0,
+    16.17,
+    35.83,
+    19.79
+   ],
+   [
+    102.0,
+    30,
+    25.06,
+    15.41,
+    34.72,
+    19.4
+   ],
+   [
+    103.0,
+    28,
+    24.17,
+    14.69,
+    33.66,
+    18.3
+   ],
+   [
+    104.0,
+    25,
+    23.36,
+    14.03,
+    32.69,
+    19.22
+   ],
+   [
+    105.0,
+    24,
+    22.54,
+    13.37,
+    31.71,
+    20.0
+   ],
+   [
+    106.0,
+    22,
+    21.72,
+    12.71,
+    30.72,
+    20.0
+   ],
+   [
+    107.0,
+    21,
+    20.93,
+    12.08,
+    29.77,
+    20.0
+   ],
+   [
+    108.0,
+    21,
+    20.17,
+    11.48,
+    28.85,
+    19.97
+   ],
+   [
+    109.0,
+    21,
+    19.43,
+    10.9,
+    27.96,
+    19.65
+   ],
+   [
+    110.0,
+    21,
+    18.74,
+    10.36,
+    27.12,
+    19.52
+   ],
+   [
+    111.0,
+    20,
+    18.08,
+    9.842,
+    26.31,
+    19.0
+   ],
+   [
+    112.0,
+    19,
+    17.45,
+    9.357,
+    25.54,
+    19.91
+   ],
+   [
+    113.0,
+    18,
+    16.82,
+    8.871,
+    24.77,
+    20.0
+   ],
+   [
+    114.0,
+    17,
+    16.21,
+    8.404,
+    24.02,
+    20.0
+   ],
+   [
+    115.0,
+    17,
+    15.62,
+    7.957,
+    23.29,
+    19.33
+   ],
+   [
+    116.0,
+    17,
+    15.08,
+    7.546,
+    22.61,
+    19.14
+   ],
+   [
+    117.0,
+    17,
+    14.56,
+    7.156,
+    21.97,
+    20.0
+   ],
+   [
+    118.0,
+    16,
+    14.03,
+    6.763,
+    21.31,
+    19.32
+   ],
+   [
+    119.0,
+    16,
+    13.55,
+    6.4,
+    20.69,
+    19.89
+   ],
+   [
+    120.0,
+    16,
+    13.06,
+    6.041,
+    20.08,
+    19.29
+   ],
+   [
+    121.0,
+    15,
+    12.61,
+    5.709,
+    19.51,
+    19.84
+   ],
+   [
+    122.0,
+    14,
+    12.16,
+    5.381,
+    18.93,
+    20.0
+   ],
+   [
+    123.0,
+    14,
+    11.72,
+    5.064,
+    18.37,
+    19.63
+   ],
+   [
+    124.0,
+    14,
+    11.31,
+    4.768,
+    17.84,
+    20.0
+   ],
+   [
+    125.0,
+    14,
+    10.9,
+    4.478,
+    17.32,
+    19.4
+   ],
+   [
+    126.0,
+    14,
+    10.52,
+    4.21,
+    16.83,
+    20.0
+   ],
+   [
+    127.0,
+    14,
+    10.14,
+    3.945,
+    16.34,
+    20.0
+   ],
+   [
+    128.0,
+    14,
+    9.778,
+    3.692,
+    15.86,
+    20.0
+   ],
+   [
+    129.0,
+    14,
+    9.427,
+    3.45,
+    15.4,
+    20.0
+   ],
+   [
+    130.0,
+    14,
+    9.089,
+    3.219,
+    14.96,
+    20.0
+   ],
+   [
+    131.0,
+    14,
+    8.764,
+    2.998,
+    14.53,
+    19.53
+   ],
+   [
+    132.0,
+    14,
+    8.457,
+    2.792,
+    14.12,
+    19.21
+   ],
+   [
+    133.0,
+    14,
+    8.166,
+    2.598,
+    13.73,
+    18.51
+   ],
+   [
+    134.0,
+    14,
+    7.895,
+    2.419,
+    13.37,
+    20.0
+   ],
+   [
+    135.0,
+    14,
+    7.613,
+    2.235,
+    12.99,
+    19.48
+   ],
+   [
+    136.0,
+    13,
+    7.348,
+    2.064,
+    12.63,
+    18.75
+   ],
+   [
+    137.0,
+    13,
+    7.101,
+    1.906,
+    12.3,
+    18.77
+   ],
+   [
+    138.0,
+    13,
+    6.862,
+    1.754,
+    11.97,
+    19.56
+   ],
+   [
+    139.0,
+    13,
+    6.623,
+    1.604,
+    11.64,
+    20.0
+   ],
+   [
+    140.0,
+    12,
+    6.388,
+    1.458,
+    11.32,
+    20.0
+   ],
+   [
+    141.0,
+    11,
+    6.16,
+    1.318,
+    11.0,
+    20.0
+   ],
+   [
+    142.0,
+    11,
+    5.941,
+    1.186,
+    10.7,
+    20.0
+   ],
+   [
+    143.0,
+    10,
+    5.73,
+    1.059,
+    10.4,
+    19.19
+   ],
+   [
+    144.0,
+    10,
+    5.536,
+    0.9442,
+    10.13,
+    19.31
+   ],
+   [
+    145.0,
+    10,
+    5.348,
+    0.834,
+    9.862,
+    19.14
+   ],
+   [
+    146.0,
+    9,
+    5.166,
+    0.7288,
+    9.603,
+    19.46
+   ],
+   [
+    147.0,
+    9,
+    4.987,
+    0.6272,
+    9.347,
+    19.3
+   ],
+   [
+    148.0,
+    8,
+    4.817,
+    0.5316,
+    9.103,
+    20.0
+   ],
+   [
+    149.0,
+    8,
+    4.647,
+    0.4372,
+    8.856,
+    19.65
+   ],
+   [
+    150.0,
+    8,
+    4.485,
+    0.3491,
+    8.622,
+    19.48
+   ],
+   [
+    151.0,
+    8,
+    4.331,
+    0.2662,
+    8.396,
+    20.0
+   ],
+   [
+    152.0,
+    8,
+    4.178,
+    0.1852,
+    8.171,
+    19.67
+   ],
+   [
+    153.0,
+    8,
+    4.033,
+    0.1098,
+    7.957,
+    20.0
+   ],
+   [
+    154.0,
+    8,
+    3.891,
+    0.03691,
+    7.745,
+    20.0
+   ],
+   [
+    155.0,
+    8,
+    3.754,
+    0.015625,
+    7.54,
+    19.77
+   ],
+   [
+    156.0,
+    7,
+    3.623,
+    0.015625,
+    7.343,
+    19.58
+   ],
+   [
+    157.0,
+    7,
+    3.498,
+    0.015625,
+    7.154,
+    20.0
+   ],
+   [
+    158.0,
+    7,
+    3.375,
+    0.015625,
+    6.966,
+    20.0
+   ],
+   [
+    159.0,
+    7,
+    3.256,
+    0.015625,
+    6.784,
+    20.0
+   ],
+   [
+    160.0,
+    7,
+    3.142,
+    0.015625,
+    6.607,
+    20.0
+   ],
+   [
+    161.0,
+    6,
+    3.032,
+    0.015625,
+    6.436,
+    20.0
+   ],
+   [
+    162.0,
+    6,
+    2.925,
+    0.015625,
+    6.269,
+    20.0
+   ],
+   [
+    163.0,
+    5,
+    2.823,
+    0.015625,
+    6.108,
+    20.0
+   ],
+   [
+    164.0,
+    5,
+    2.724,
+    0.015625,
+    5.951,
+    19.12
+   ],
+   [
+    165.0,
+    5,
+    2.632,
+    0.015625,
+    5.805,
+    19.37
+   ],
+   [
+    166.0,
+    5,
+    2.543,
+    0.015625,
+    5.661,
+    18.53
+   ],
+   [
+    167.0,
+    5,
+    2.46,
+    0.015625,
+    5.528,
+    19.9
+   ],
+   [
+    168.0,
+    5,
+    2.375,
+    0.015625,
+    5.389,
+    19.44
+   ],
+   [
+    169.0,
+    5,
+    2.294,
+    0.015625,
+    5.256,
+    19.11
+   ],
+   [
+    170.0,
+    5,
+    2.217,
+    0.015625,
+    5.13,
+    18.37
+   ],
+   [
+    171.0,
+    5,
+    2.145,
+    0.015625,
+    5.011,
+    18.71
+   ],
+   [
+    172.0,
+    5,
+    2.076,
+    0.015625,
+    4.894,
+    19.55
+   ],
+   [
+    173.0,
+    5,
+    2.005,
+    0.015625,
+    4.776,
+    20.0
+   ],
+   [
+    174.0,
+    5,
+    1.935,
+    0.015625,
+    4.657,
+    20.0
+   ],
+   [
+    175.0,
+    5,
+    1.868,
+    0.015625,
+    4.542,
+    20.0
+   ],
+   [
+    176.0,
+    5,
+    1.803,
+    0.015625,
+    4.43,
+    19.3
+   ],
+   [
+    177.0,
+    5,
+    1.742,
+    0.015625,
+    4.326,
+    19.95
+   ],
+   [
+    178.0,
+    5,
+    1.682,
+    0.015625,
+    4.22,
+    19.84
+   ],
+   [
+    179.0,
+    5,
+    1.624,
+    0.015625,
+    4.118,
+    19.21
+   ],
+   [
+    180.0,
+    5,
+    1.57,
+    0.015625,
+    4.022,
+    18.53
+   ],
+   [
+    181.0,
+    5,
+    1.519,
+    0.015625,
+    3.932,
+    19.55
+   ],
+   [
+    182.0,
+    5,
+    1.468,
+    0.015625,
+    3.839,
+    20.0
+   ],
+   [
+    183.0,
+    4,
+    1.417,
+    0.015625,
+    3.747,
+    20.0
+   ],
+   [
+    184.0,
+    3,
+    1.368,
+    0.015625,
+    3.657,
+    20.0
+   ],
+   [
+    185.0,
+    3,
+    1.32,
+    0.015625,
+    3.57,
+    20.0
+   ],
+   [
+    186.0,
+    3,
+    1.275,
+    0.015625,
+    3.485,
+    19.54
+   ],
+   [
+    187.0,
+    3,
+    1.232,
+    0.015625,
+    3.404,
+    19.85
+   ],
+   [
+    188.0,
+    3,
+    1.189,
+    0.015625,
+    3.324,
+    20.0
+   ],
+   [
+    189.0,
+    3,
+    1.148,
+    0.015625,
+    3.246,
+    20.0
+   ],
+   [
+    190.0,
+    2,
+    1.109,
+    0.015625,
+    3.17,
+    20.0
+   ],
+   [
+    191.0,
+    2,
+    1.07,
+    0.015625,
+    3.096,
+    20.0
+   ],
+   [
+    192.0,
+    2,
+    1.033,
+    0.015625,
+    3.024,
+    20.0
+   ],
+   [
+    193.0,
+    2,
+    0.9977,
+    0.015625,
+    2.953,
+    20.0
+   ],
+   [
+    194.0,
+    2,
+    0.9633,
+    0.015625,
+    2.885,
+    20.0
+   ],
+   [
+    195.0,
+    2,
+    0.9301,
+    0.015625,
+    2.819,
+    19.59
+   ],
+   [
+    196.0,
+    1,
+    0.8988,
+    0.015625,
+    2.755,
+    19.28
+   ],
+   [
+    197.0,
+    1,
+    0.8689,
+    0.015625,
+    2.694,
+    19.35
+   ],
+   [
+    198.0,
+    1,
+    0.8399,
+    0.015625,
+    2.635,
+    18.84
+   ],
+   [
+    199.0,
+    1,
+    0.8127,
+    0.015625,
+    2.578,
+    18.28
+   ],
+   [
+    200.0,
+    1,
+    0.7874,
+    0.015625,
+    2.525,
+    19.91
+   ],
+   [
+    201.0,
+    1,
+    0.7604,
+    0.015625,
+    2.468,
+    19.82
+   ],
+   [
+    202.0,
+    1,
+    0.7346,
+    0.015625,
+    2.413,
+    19.25
+   ],
+   [
+    203.0,
+    1,
+    0.7102,
+    0.015625,
+    2.361,
+    18.48
+   ],
+   [
+    204.0,
+    1,
+    0.6876,
+    0.015625,
+    2.312,
+    19.46
+   ],
+   [
+    205.0,
+    1,
+    0.6646,
+    0.015625,
+    2.261,
+    18.92
+   ],
+   [
+    206.0,
+    1,
+    0.6431,
+    0.015625,
+    2.214,
+    19.87
+   ],
+   [
+    207.0,
+    1,
+    0.6212,
+    0.015625,
+    2.165,
+    20.0
+   ],
+   [
+    208.0,
+    1,
+    0.6,
+    0.015625,
+    2.117,
+    19.54
+   ],
+   [
+    209.0,
+    1,
+    0.5799,
+    0.015625,
+    2.072,
+    19.7
+   ],
+   [
+    210.0,
+    1,
+    0.5604,
+    0.015625,
+    2.027,
+    19.25
+   ],
+   [
+    211.0,
+    1,
+    0.542,
+    0.015625,
+    1.984,
+    20.0
+   ],
+   [
+    212.0,
+    1,
+    0.5235,
+    0.015625,
+    1.941,
+    20.0
+   ],
+   [
+    213.0,
+    1,
+    0.5056,
+    0.015625,
+    1.899,
+    20.0
+   ],
+   [
+    214.0,
+    1,
+    0.4884,
+    0.015625,
+    1.857,
+    19.0
+   ],
+   [
+    215.0,
+    1,
+    0.4725,
+    0.015625,
+    1.819,
+    19.66
+   ],
+   [
+    216.0,
+    1,
+    0.4566,
+    0.015625,
+    1.78,
+    20.0
+   ],
+   [
+    217.0,
+    1,
+    0.4411,
+    0.015625,
+    1.742,
+    19.46
+   ],
+   [
+    218.0,
+    1,
+    0.4264,
+    0.015625,
+    1.706,
+    20.0
+   ],
+   [
+    219.0,
+    1,
+    0.4119,
+    0.015625,
+    1.669,
+    20.0
+   ],
+   [
+    220.0,
+    1,
+    0.3979,
+    0.015625,
+    1.634,
+    20.0
+   ],
+   [
+    221.0,
+    1,
+    0.3844,
+    0.015625,
+    1.599,
+    20.0
+   ],
+   [
+    222.0,
+    1,
+    0.3713,
+    0.015625,
+    1.565,
+    20.0
+   ],
+   [
+    223.0,
+    1,
+    0.3587,
+    0.015625,
+    1.532,
+    20.0
+   ],
+   [
+    224.0,
+    1,
+    0.3465,
+    0.015625,
+    1.5,
+    19.64
+   ],
+   [
+    225.0,
+    1,
+    0.335,
+    0.015625,
+    1.469,
+    20.0
+   ],
+   [
+    226.0,
+    1,
+    0.3236,
+    0.015625,
+    1.438,
+    19.44
+   ],
+   [
+    227.0,
+    1,
+    0.313,
+    0.015625,
+    1.409,
+    19.22
+   ],
+   [
+    228.0,
+    1,
+    0.3028,
+    0.015625,
+    1.381,
+    19.69
+   ],
+   [
+    229.0,
+    1,
+    0.2927,
+    0.015625,
+    1.353,
+    19.46
+   ],
+   [
+    230.0,
+    1,
+    0.2831,
+    0.015625,
+    1.326,
+    19.51
+   ],
+   [
+    231.0,
+    1,
+    0.2737,
+    0.015625,
+    1.299,
+    19.14
+   ],
+   [
+    232.0,
+    1,
+    0.2648,
+    0.015625,
+    1.273,
+    19.57
+   ],
+   [
+    233.0,
+    1,
+    0.256,
+    0.015625,
+    1.247,
+    20.0
+   ],
+   [
+    234.0,
+    1,
+    0.2474,
+    0.015625,
+    1.222,
+    19.45
+   ],
+   [
+    235.0,
+    1,
+    0.2393,
+    0.015625,
+    1.198,
+    19.32
+   ],
+   [
+    236.0,
+    1,
+    0.2314,
+    0.015625,
+    1.174,
+    18.48
+   ],
+   [
+    237.0,
+    1,
+    0.2242,
+    0.015625,
+    1.152,
+    19.04
+   ],
+   [
+    238.0,
+    1,
+    0.2169,
+    0.015625,
+    1.13,
+    19.66
+   ],
+   [
+    239.0,
+    1,
+    0.2098,
+    0.015625,
+    1.107,
+    18.65
+   ],
+   [
+    240.0,
+    1,
+    0.2032,
+    0.015625,
+    1.086,
+    19.82
+   ],
+   [
+    241.0,
+    1,
+    0.1964,
+    0.015625,
+    1.065,
+    20.0
+   ],
+   [
+    242.0,
+    1,
+    0.1898,
+    0.015625,
+    1.043,
+    20.0
+   ],
+   [
+    243.0,
+    1,
+    0.1834,
+    0.015625,
+    1.022,
+    20.0
+   ],
+   [
+    244.0,
+    1,
+    0.1772,
+    0.015625,
+    1.002,
+    20.0
+   ],
+   [
+    245.0,
+    1,
+    0.1712,
+    0.015625,
+    0.9821,
+    20.0
+   ],
+   [
+    246.0,
+    1,
+    0.1655,
+    0.015625,
+    0.9626,
+    20.0
+   ],
+   [
+    247.0,
+    1,
+    0.1599,
+    0.015625,
+    0.9435,
+    19.92
+   ],
+   [
+    248.0,
+    1,
+    0.1545,
+    0.015625,
+    0.9249,
+    18.82
+   ],
+   [
+    249.0,
+    1,
+    0.1496,
+    0.015625,
+    0.9077,
+    19.33
+   ],
+   [
+    250.0,
+    1,
+    0.1448,
+    0.015625,
+    0.8904,
+    20.0
+   ],
+   [
+    251.0,
+    1,
+    0.1399,
+    0.015625,
+    0.8729,
+    20.0
+   ],
+   [
+    252.0,
+    1,
+    0.1352,
+    0.015625,
+    0.8558,
+    20.0
+   ],
+   [
+    253.0,
+    1,
+    0.1307,
+    0.015625,
+    0.8391,
+    19.64
+   ],
+   [
+    254.0,
+    1,
+    0.1264,
+    0.015625,
+    0.8231,
+    19.12
+   ],
+   [
+    255.0,
+    1,
+    0.1224,
+    0.015625,
+    0.8079,
+    19.37
+   ],
+   [
+    256.0,
+    1,
+    0.1184,
+    0.015625,
+    0.7928,
+    20.0
+   ],
+   [
+    257.0,
+    1,
+    0.1144,
+    0.015625,
+    0.7774,
+    20.0
+   ],
+   [
+    258.0,
+    1,
+    0.1106,
+    0.015625,
+    0.7624,
+    20.0
+   ],
+   [
+    259.0,
+    1,
+    0.1069,
+    0.015625,
+    0.7477,
+    20.0
+   ],
+   [
+    260.0,
+    1,
+    0.1033,
+    0.015625,
+    0.7333,
+    20.0
+   ],
+   [
+    261.0,
+    1,
+    0.09987,
+    0.015625,
+    0.7192,
+    19.2
+   ],
+   [
+    262.0,
+    1,
+    0.09666,
+    0.015625,
+    0.706,
+    19.71
+   ],
+   [
+    263.0,
+    1,
+    0.09348,
+    0.015625,
+    0.6926,
+    19.03
+   ],
+   [
+    264.0,
+    1,
+    0.09051,
+    0.015625,
+    0.6801,
+    18.77
+   ],
+   [
+    265.0,
+    1,
+    0.08766,
+    0.015625,
+    0.6679,
+    19.76
+   ],
+   [
+    266.0,
+    1,
+    0.08477,
+    0.015625,
+    0.6554,
+    20.0
+   ],
+   [
+    267.0,
+    1,
+    0.08194,
+    0.015625,
+    0.6429,
+    19.65
+   ],
+   [
+    268.0,
+    1,
+    0.07926,
+    0.015625,
+    0.631,
+    19.32
+   ],
+   [
+    269.0,
+    1,
+    0.07671,
+    0.015625,
+    0.6195,
+    17.6
+   ],
+   [
+    270.0,
+    1,
+    0.07445,
+    0.015625,
+    0.6092,
+    19.03
+   ],
+   [
+    271.0,
+    1,
+    0.07208,
+    0.015625,
+    0.5983,
+    19.57
+   ],
+   [
+    272.0,
+    1,
+    0.06973,
+    0.015625,
+    0.5873,
+    20.0
+   ],
+   [
+    273.0,
+    1,
+    0.06741,
+    0.015625,
+    0.5762,
+    19.64
+   ],
+   [
+    274.0,
+    1,
+    0.0652,
+    0.015625,
+    0.5656,
+    20.0
+   ],
+   [
+    275.0,
+    1,
+    0.06303,
+    0.015625,
+    0.5551,
+    20.0
+   ],
+   [
+    276.0,
+    1,
+    0.06094,
+    0.015625,
+    0.5447,
+    20.0
+   ],
+   [
+    277.0,
+    1,
+    0.05891,
+    0.015625,
+    0.5346,
+    20.0
+   ],
+   [
+    278.0,
+    1,
+    0.05696,
+    0.015625,
+    0.5247,
+    19.68
+   ],
+   [
+    279.0,
+    1,
+    0.05509,
+    0.015625,
+    0.5151,
+    19.64
+   ],
+   [
+    280.0,
+    1,
+    0.0533,
+    0.015625,
+    0.5058,
+    20.0
+   ],
+   [
+    281.0,
+    1,
+    0.05153,
+    0.015625,
+    0.4964,
+    19.98
+   ],
+   [
+    282.0,
+    1,
+    0.04982,
+    0.015625,
+    0.4873,
+    18.26
+   ],
+   [
+    283.0,
+    1,
+    0.04833,
+    0.015625,
+    0.4792,
+    18.97
+   ],
+   [
+    284.0,
+    1,
+    0.04681,
+    0.015625,
+    0.4708,
+    20.0
+   ],
+   [
+    285.0,
+    1,
+    0.04526,
+    0.015625,
+    0.4622,
+    20.0
+   ],
+   [
+    286.0,
+    1,
+    0.04376,
+    0.015625,
+    0.4537,
+    20.0
+   ],
+   [
+    287.0,
+    1,
+    0.04231,
+    0.015625,
+    0.4454,
+    20.0
+   ],
+   [
+    288.0,
+    1,
+    0.04091,
+    0.015625,
+    0.4373,
+    20.0
+   ],
+   [
+    289.0,
+    1,
+    0.03955,
+    0.015625,
+    0.4293,
+    20.0
+   ],
+   [
+    290.0,
+    1,
+    0.03824,
+    0.015625,
+    0.4215,
+    20.0
+   ],
+   [
+    291.0,
+    1,
+    0.03698,
+    0.015625,
+    0.4139,
+    20.0
+   ],
+   [
+    292.0,
+    1,
+    0.03576,
+    0.015625,
+    0.4064,
+    19.39
+   ],
+   [
+    293.0,
+    1,
+    0.03461,
+    0.015625,
+    0.3992,
+    19.53
+   ],
+   [
+    294.0,
+    1,
+    0.0335,
+    0.015625,
+    0.3922,
+    19.49
+   ],
+   [
+    295.0,
+    1,
+    0.03242,
+    0.015625,
+    0.3853,
+    19.53
+   ],
+   [
+    296.0,
+    1,
+    0.03137,
+    0.015625,
+    0.3785,
+    19.55
+   ],
+   [
+    297.0,
+    1,
+    0.03035,
+    0.015625,
+    0.3718,
+    18.36
+   ],
+   [
+    298.0,
+    1,
+    0.02943,
+    0.015625,
+    0.3657,
+    19.61
+   ],
+   [
+    299.0,
+    1,
+    0.02848,
+    0.015625,
+    0.3593,
+    19.51
+   ],
+   [
+    300.0,
+    1,
+    0.02757,
+    0.015625,
+    0.353,
+    20.0
+   ],
+   [
+    301.0,
+    1,
+    0.02666,
+    0.015625,
+    0.3466,
+    19.88
+   ],
+   [
+    302.0,
+    1,
+    0.02578,
+    0.015625,
+    0.3405,
+    18.9
+   ],
+   [
+    303.0,
+    1,
+    0.02498,
+    0.015625,
+    0.3347,
+    18.65
+   ],
+   [
+    304.0,
+    1,
+    0.02421,
+    0.015625,
+    0.3291,
+    17.81
+   ],
+   [
+    305.0,
+    1,
+    0.0235,
+    0.015625,
+    0.3239,
+    16.81
+   ],
+   [
+    306.0,
+    1,
+    0.02285,
+    0.015625,
+    0.3191,
+    17.0
+   ],
+   [
+    307.0,
+    1,
+    0.02221,
+    0.015625,
+    0.3143,
+    17.0
+   ],
+   [
+    308.0,
+    1,
+    0.02159,
+    0.015625,
+    0.3096,
+    17.0
+   ],
+   [
+    309.0,
+    1,
+    0.02099,
+    0.015625,
+    0.3049,
+    16.28
+   ],
+   [
+    310.0,
+    1,
+    0.02043,
+    0.015625,
+    0.3005,
+    15.26
+   ],
+   [
+    311.0,
+    1,
+    0.01992,
+    0.015625,
+    0.2965,
+    15.53
+   ],
+   [
+    312.0,
+    1,
+    0.01941,
+    0.015625,
+    0.2925,
+    7.81
+   ],
+   [
+    312.557,
+    0.015625,
+    0.01927,
+    0.015625,
+    0.2914,
     7.81
    ]
   ]

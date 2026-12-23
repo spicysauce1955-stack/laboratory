@@ -5,7 +5,8 @@
     "figure": "Figure",
     "table": "Table",
     "section": "Section",
-    "appendix": "Appendix"
+    "appendix": "Appendix",
+    "reads": "How to read it"
   },
   "charts": {
     "frame": "axes",
@@ -34,7 +35,8 @@
     "colorMap": {
       "Salad": 1,
       "Vast": 2,
-      "RunPod": 3
+      "RunPod": 3,
+      "Salad and Vast": 5
     }
   }
 }

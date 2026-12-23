@@ -7,10 +7,13 @@ Moves, wraps and structural labels only; no sentence or number of the content is
 2. "Contents" after the byline: every part, with its sections run in after it. Entries copy the
    headings' own number and title and are marked as cross-references (c-xref), so the build's
    number check skips them like any other generated reference.
-3. The summary's own text gets a right gutter holding its key figures (the key-figures section is
-   moved into the gutter).
-4. Figures: one caption under the chart, as the article's figures have: the label, the neutral
-   title, the headline and the caption text, then the source line.
+3. The front page is the conclusions: the list of `#conclusions` becomes the main points (each
+   item's verdict sentence as its lead, its Established / Likely / Open label as a badge, the
+   deciding number and consequence under it), with the key figures in the right gutter (the
+   summary's key-figures section, moved); the decisions table (`#conclusions-open`) follows.
+4. Figures: the finding (the headline) stays above the chart as the figure's lead line; one
+   caption under the chart, as the article's figures have: the label, the neutral title and the
+   caption text, then the source line.
 5. Time-series figures (x is minutes) are gathered per link group and section into a "lead"
    block (figures of one cluster side by side); genre.js puts the scrubber and the readout at its
    head. Without scripts the block is simply the figures.
@@ -201,6 +204,41 @@ def xref_entry(sec: Node, tag: str = "li") -> str:
             f'</span></a></{tag}>')
 
 
+VERDICTS = ("Established", "Likely", "Open")
+
+
+def points(sec: Node, prefix: str):
+    """The conclusions list as the front page's main points (structure only; no text is written).
+    Each item's bold verdict sentence is classed `<prefix>-verdict`, the rest of the item is
+    wrapped in `span.<prefix>-detail`, and the item carries its own label (the emphasised
+    Established / Likely / Open of its last sentence) as `data-verdict`, which the CSS prints
+    as the item's badge."""
+    lst = next((k for k in sec.elements() if k.tag == "ol" and k.has("c-list")), None)
+    if lst is None:
+        return None
+    add_class(lst, prefix + "-points")
+    for li in [k for k in lst.elements() if k.tag == "li"]:
+        strong = next((c for c in li.children if c.tag == "strong"), None)
+        if strong is None:
+            continue
+        add_class(strong, prefix + "-verdict")
+        rest = li.children[li.children.index(strong) + 1:]
+        wrap = el(f'<span class="{prefix}-detail"></span>')
+        for c in rest:
+            c.remove()
+            wrap.append(c)
+        li.append(wrap)
+        label = next((e for e in wrap.find_all(lambda n: n.tag == "em")
+                      if re.sub(r"<[^>]+>", "", e.html()).strip() in VERDICTS), None)
+        if label is not None:
+            add_class(label, prefix + "-label")
+            word = re.sub(r"<[^>]+>", "", label.html()).strip()
+            retag(li, "li", add_cls=prefix + "-pt", extra=f'data-verdict="{word}"')
+        else:
+            add_class(li, prefix + "-pt")
+    return lst
+
+
 TIME_X = re.compile(r"minute|hour|time|elapsed", re.I)
 
 
@@ -210,6 +248,8 @@ def transform(h: str, doc: dict) -> str:
     header = next((n for n in top if n.tag == "header" and n.has("c-titleblock")), None)
     parts = [n for n in top if is_sec(n, 1)]
     summary = next((s for s in parts if s.attrs.get("data-section") == "summary"), None)
+    conclusions = next((s for s in parts if s.attrs.get("data-section") == "conclusions"), None)
+    front = conclusions if conclusions is not None else summary
 
     # --- 4. figure captions
     for fig in root.find_all(lambda n: n.tag == "figure" and n.has("c-figure")):
@@ -230,17 +270,7 @@ def transform(h: str, doc: dict) -> str:
             t = re.sub(r"<[^>]+>", "", title.html()).strip()
             if t and t[-1] not in ".?!:":
                 title.append(Node(text='<span class="x-stop">.</span>'))
-        if hl is not None:
-            hl.remove()
-            span = Node("span", hl.start.replace("<p", "<span", 1), "</span>", attrs=hl.attrs)
-            for c in list(hl.children):
-                span.append(c)
-            add_class(span, "x-cap-headline")
-            t = re.sub(r"<[^>]+>", "", span.html()).strip()
-            if t and t[-1] not in ".?!:":
-                span.append(Node(text='<span class="x-stop">.</span>'))
-            pieces.append(span)
-        # caption: label, title, headline, then the caption's own text
+        # caption: label, title, then the caption's own text (the headline stays in the head)
         cap.children = []
         if label is not None:
             cap.append(label)
@@ -250,7 +280,12 @@ def transform(h: str, doc: dict) -> str:
         if ctext is not None:
             cap.append(Node(text=" "))
             cap.append(ctext)
-        head.remove()
+        if hl is None:
+            head.remove()
+        else:
+            for c in list(head.children):
+                if c is not hl:
+                    c.remove()
         if src is not None and src.index() < cap.index():
             src.remove()
             fig.insert(cap.index() + 1, src)
@@ -302,10 +337,14 @@ def transform(h: str, doc: dict) -> str:
                 retag(sc, sc.tag, extra='tabindex="0" role="region" aria-label="'
                       + (tf.attrs.get("data-label") or "Table") + '"')
 
-    # --- 3. summary gutter with the key figures
-    if summary is not None:
-        kf = next((s for s in summary.elements()
+    # --- 3. the front page: main points from the conclusions, key figures in the gutter
+    if conclusions is not None:
+        add_class(conclusions, "x-front")
+        points(conclusions, "x")
+    if front is not None:
+        kf = next((s for s in (summary.elements() if summary is not None else [])
                    if is_sec(s) and s.find(lambda n: n.tag == "dl" and n.has("c-keyfigures"))), None)
+        summary = front          # the section that gets the gutter
         hd = heading_of(summary)
         own = [c for c in summary.children if not (c.tag and (is_sec(c) or c is hd))]
         grid = el('<div class="x-with-gutter"></div>')
@@ -362,7 +401,11 @@ def transform(h: str, doc: dict) -> str:
     nav = el('<nav class="x-toc" id="contents" aria-labelledby="contents-h">'
              '<h2 class="x-toc-h" id="contents-h">Contents</h2>'
              f'<ol class="x-toc-list">{"".join(items)}</ol></nav>')
-    at = header.index() + 1 if header is not None else 0
+    # the contents list follows the conclusions, so the main points open the report
+    if conclusions is not None and conclusions.parent is root:
+        at = conclusions.index() + 1
+    else:
+        at = header.index() + 1 if header is not None else 0
     root.insert(at, nav)
     root.insert(at, Node(text="\n"))
     return root.html()

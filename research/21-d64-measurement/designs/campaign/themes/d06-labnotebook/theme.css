@@ -30,21 +30,26 @@
   --c-font-size: 13px;
   --c-tick-size: 12.5px;
   --c-line-width: 1.75px;
-  --c-observed: var(--blue);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (red (the pen)), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#195cc7, #5997ff);
+  --series-2: light-dark(#ce6d16, #df7d2d);
+  --series-3: light-dark(#339c6d, #45ac7b);
+  --series-4: light-dark(#bc1e31, #ce343f);
+  --series-5: light-dark(#8a9099, #89909a);
+  --series-6: light-dark(#2f3640, #d2d7de);
+  --series-7: light-dark(#6a717a, #9aa2ac);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#6a717a, #9aa2ac);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-observed-width: 2px;
-  --c-expected: var(--ink);
-  --c-band: var(--band);
   --c-ref: var(--ink2);
   --c-hist: light-dark(#c9cdd3, #4a4f57);
   /* one accent (blue) first; the rest muted, each slot also has its own marker and dash */
-  --series-1: var(--blue);
-  --series-2: light-dark(#1b1d21, #e6e8eb);
-  --series-3: light-dark(#a8571c, #e0995f);
-  --series-4: light-dark(#2d7a6b, #6cc0ad);
-  --series-5: light-dark(#86701f, #cdb45e);
-  --series-6: light-dark(#a33a4c, #e48797);
-  --series-7: light-dark(#7d838d, #8d939c);
-  --series-8: light-dark(#6c9ad6, #4f78b5);
 }
 
 * { box-sizing: border-box; }
@@ -194,14 +199,18 @@ h3.c-h { font-size: 17.5px; margin: 1.5em 0 .5em; }
 /* ---------------------------------------------------------------- figures */
 .c-figure { display: flex; flex-direction: column; margin: 22px 0 16px; }
 .c-figure > .c-chart { order: 1; }
-.c-figure > .c-fig-head { order: 2; margin: 10px 0 0; }
+/* the finding is written above the pasted chart, the entry's largest line; the figure label
+   and short title sit under the chart with the notes */
+.c-figure > .c-fig-head { display: contents; }
+.c-fig-headline { order: 0; }
+.c-fig-title { order: 2; }
 .c-figure > .c-fig-caption { order: 3; }
 .c-figure > .c-fig-source { order: 4; }
 .c-figure > .c-data { order: 5; }
-.c-fig-title { margin: 0; font-size: 15px; line-height: 1.5; }
+.c-fig-title { margin: 10px 0 0; font-size: 15px; line-height: 1.5; color: var(--ink2); }
 .c-fig-label-head { display: inline; font-weight: 600; }
 .c-fig-label-head::after { content: "."; }
-.c-fig-headline { margin: 2px 0 0; font-size: 15px; line-height: 1.5; }
+.c-fig-headline { margin: 0 0 10px; font-size: 18px; line-height: 1.35; font-weight: 600; color: var(--ink); }
 .c-fig-caption { margin: 4px 0 0; font-size: 15px; line-height: 1.5; }
 .c-fig-label-cap { display: none; }
 .c-fig-source { margin: 3px 0 0; font-size: 14px; line-height: 1.45; color: var(--ink2); }
@@ -266,3 +275,8 @@ h3.c-h { font-size: 17.5px; margin: 1.5em 0 .5em; }
   .c-footnotes { padding-left: 0; }
   .c-eq-body { font-size: 16px; }
 }
+
+/* reading aids: the notebook pastes the chart first; its notes follow in order (title, what it
+   shows, why it matters, caption) */
+.c-figure > .c-fig-reads, .c-figure > .c-fig-why { order: 2; font-size: 15px; line-height: 1.5; margin: 4px 0 0; }
+.c-figure > .c-fig-why .c-fig-note-label { color: var(--blue); }

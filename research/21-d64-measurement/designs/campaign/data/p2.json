@@ -597,6 +597,121 @@
    ]
   ]
  },
+ "p2_kernel_live": {
+  "note": "Figure view of p2_kernel_gains: the five live (in-task) ratios between runs, speed after a kernel change over speed before it on the same card and provider, with the bootstrap 95% interval over machines, each beside the paired one-box probe ratio of the same change (no interval drawn: one to two boxes; the probe rows of p2_kernel_gains keep their ranges). machines_from / machines_to: machines with a rate in the earlier and later run (live rows); boxes: boxes probed (benchmark rows). Kernel 1 mont32, 2 eo, 3 shoup, 4 shoup + lookup schedule (pipe on the 5080, pipe_csb_fence on the 3090).",
+  "columns": [
+   "change",
+   "series",
+   "ratio",
+   "lo",
+   "hi",
+   "machines_from",
+   "machines_to",
+   "boxes",
+   "source_row"
+  ],
+  "rows": [
+   [
+    "RTX 3090, Salad: kernel 2 → 4 (D4 → D5)",
+    "in real runs",
+    1.6987,
+    1.5917,
+    1.7513,
+    32,
+    28,
+    null,
+    "RTX 3090 Salad: new auto vs eo (D4 to D5)"
+   ],
+   [
+    "RTX 3090, Salad: kernel 2 → 4 (D4 → D5)",
+    "short benchmark on one box",
+    1.4827,
+    null,
+    null,
+    null,
+    null,
+    1,
+    "RTX 3090: new auto vs eo"
+   ],
+   [
+    "RTX 5080, Salad: kernel 2 → 3 (phase 1 → D2)",
+    "in real runs",
+    1.1648,
+    1.0815,
+    1.2603,
+    5,
+    37,
+    null,
+    "RTX 5080 Salad: shoup vs eo (P1 to D2)"
+   ],
+   [
+    "RTX 5080, Salad: kernel 2 → 3 (phase 1 → D2)",
+    "short benchmark on one box",
+    1.1579,
+    null,
+    null,
+    null,
+    null,
+    2,
+    "RTX 5080: shoup vs eo"
+   ],
+   [
+    "RTX 5080, Vast: kernel 2 → 3 (phase 1 → D2)",
+    "in real runs",
+    1.2453,
+    1.1425,
+    1.2809,
+    15,
+    11,
+    null,
+    "RTX 5080 Vast: shoup vs eo (P1 to D2)"
+   ],
+   [
+    "RTX 5080, Vast: kernel 2 → 3 (phase 1 → D2)",
+    "short benchmark on one box",
+    1.1579,
+    null,
+    null,
+    null,
+    null,
+    2,
+    "RTX 5080: shoup vs eo"
+   ],
+   [
+    "RTX 5080, Salad: kernel 3 → 4 (D4 → D5)",
+    "in real runs",
+    1.0421,
+    1.0036,
+    1.0872,
+    24,
+    32,
+    null,
+    "RTX 5080 Salad: pipe vs plain (D4 to D5)"
+   ],
+   [
+    "RTX 5080, Salad: kernel 3 → 4 (D4 → D5)",
+    "short benchmark on one box",
+    1.0441,
+    null,
+    null,
+    null,
+    null,
+    1,
+    "RTX 5080: new auto vs shoup"
+   ],
+   [
+    "RTX 5080, Salad: same kernel, D2 → D4 (control)",
+    "in real runs",
+    0.99463,
+    0.96091,
+    1.038,
+    37,
+    24,
+    null,
+    "RTX 5080 Salad: same kernel (D2 to D4)"
+   ]
+  ]
+ },
  "p2_probe_price": {
   "note": "Hardware probes (workstream A): machine $ per 2^40 tries on the eo kernel = billed $/h (fleet_state billed_dph; Salad = batch list price, assumed to be what Salad bills) / probe rate (full step, D=52, median of repeats) x 2^40 / 3600. Machine time only: no boot, idle or billing tail. Probe rates run 11-31% above sustained in-task rates (check-summary A2), so these overstate tries per $. One row per card, vendor and host. Source: facts/perf/data/kernel_probe_rates.csv (worktree hw-probe).",
   "columns": [
@@ -1014,6 +1129,161 @@
     18,
     11,
     0.22278
+   ]
+  ]
+ },
+ "p2_card_price_two_bases": {
+  "note": "Figure view of p2_card_price on two bases: while searching (in-task: $/h over the in-task rate, bootstrap 95% over machines) and machine time + one assumed tail (all rented time plus one assumed billing tail per machine: Salad 1,860 s, Vast 600 s; its interval is left out of the figure and kept in p2_card_price). Configurations in ascending cost while searching; kernel 2 eo, 3 shoup, 4 shoup + lookup schedule.",
+  "columns": [
+   "config",
+   "basis",
+   "usd_per_2p40",
+   "lo",
+   "hi",
+   "machines_rented",
+   "machines_with_rate",
+   "source_label"
+  ],
+  "rows": [
+   [
+    "RTX 3090, Salad, kernel 4 (D5)",
+    "while searching",
+    0.050114,
+    0.049085,
+    0.051293,
+    31,
+    28,
+    "3090 Salad, shoup+pipe_csb_fence (D5)"
+   ],
+   [
+    "RTX 3090, Salad, kernel 4 (D5)",
+    "machine time + one assumed tail",
+    0.072807,
+    null,
+    null,
+    31,
+    28,
+    "3090 Salad, shoup+pipe_csb_fence (D5)"
+   ],
+   [
+    "RTX 5090, Salad, kernel 3 (D4)",
+    "while searching",
+    0.062504,
+    0.058012,
+    0.066493,
+    18,
+    14,
+    "5090 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5090, Salad, kernel 3 (D4)",
+    "machine time + one assumed tail",
+    0.11935,
+    null,
+    null,
+    18,
+    14,
+    "5090 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 4 (D5)",
+    "while searching",
+    0.062564,
+    0.061162,
+    0.06396,
+    47,
+    32,
+    "5080 Salad, shoup+pipe (D5)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 4 (D5)",
+    "machine time + one assumed tail",
+    0.099761,
+    null,
+    null,
+    47,
+    32,
+    "5080 Salad, shoup+pipe (D5)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D4)",
+    "while searching",
+    0.063845,
+    0.061809,
+    0.06612,
+    30,
+    24,
+    "5080 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D4)",
+    "machine time + one assumed tail",
+    0.095979,
+    null,
+    null,
+    30,
+    24,
+    "5080 Salad, shoup+plain (D4)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D2)",
+    "while searching",
+    0.06484,
+    0.063463,
+    0.066248,
+    38,
+    37,
+    "5080 Salad, shoup+plain (D2)"
+   ],
+   [
+    "RTX 5080, Salad, kernel 3 (D2)",
+    "machine time + one assumed tail",
+    0.10365,
+    null,
+    null,
+    38,
+    37,
+    "5080 Salad, shoup+plain (D2)"
+   ],
+   [
+    "RTX 3090, Salad, kernel 2 (D4)",
+    "while searching",
+    0.083029,
+    0.080403,
+    0.08569,
+    34,
+    32,
+    "3090 Salad, eo+plain (D4)"
+   ],
+   [
+    "RTX 3090, Salad, kernel 2 (D4)",
+    "machine time + one assumed tail",
+    0.11556,
+    null,
+    null,
+    34,
+    32,
+    "3090 Salad, eo+plain (D4)"
+   ],
+   [
+    "RTX 5080, Vast, kernel 3 (D2)",
+    "while searching",
+    0.093251,
+    0.085225,
+    0.099792,
+    18,
+    11,
+    "5080 Vast, shoup+plain (D2)"
+   ],
+   [
+    "RTX 5080, Vast, kernel 3 (D2)",
+    "machine time + one assumed tail",
+    0.13919,
+    null,
+    null,
+    18,
+    11,
+    "5080 Vast, shoup+plain (D2)"
    ]
   ]
  },

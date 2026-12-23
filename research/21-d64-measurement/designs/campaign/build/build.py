@@ -30,7 +30,9 @@ KATEX_VER = "0.16.9"
 KATEX_CSS = f"https://cdnjs.cloudflare.com/ajax/libs/KaTeX/{KATEX_VER}/katex.min.css"
 KATEX_JS = f"https://cdnjs.cloudflare.com/ajax/libs/KaTeX/{KATEX_VER}/katex.min.js"
 DEFAULT_LABELS = {"figure": "Figure", "table": "Table", "section": "Section",
-                  "appendix": "Appendix", "equation": ""}
+                  "appendix": "Appendix", "equation": "",
+                  # run-in labels of a figure's "reads" and "why" sentences (theme.json may relabel)
+                  "reads": "What it shows", "why": "Why it matters"}
 
 # Figure types: (required roles, optional roles). x/y roles may also come from x.col / y.col.
 TYPES = {
@@ -274,7 +276,8 @@ def tex_fallback(tex: str) -> str:
 
 # ----------------------------------------------------------------------------- html helpers
 class _TextCollector(HTMLParser):
-    SKIP_CLASSES = {"c-fig-label", "c-tab-label", "c-secnum", "c-eq-num", "c-xref", "c-fn-ref"}
+    SKIP_CLASSES = {"c-fig-label", "c-tab-label", "c-secnum", "c-eq-num", "c-xref", "c-fn-ref",
+                    "c-fig-note-label"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -414,6 +417,194 @@ def figure_columns(spec: dict) -> list[str]:
     return out
 
 
+def _filtered_rows(spec: dict, d: dict) -> list[dict]:
+    cols = d["columns"]
+    rows = [dict(zip(cols, r)) for r in d["rows"]]
+    for f in spec.get("filter") or []:
+        if not isinstance(f, dict) or not f.get("col"):
+            continue
+        c = f["col"]
+
+        def keep(r, f=f, c=c):
+            v = r.get(c)
+            try:
+                if "eq" in f:
+                    return v == f["eq"]
+                if "ne" in f:
+                    return v != f["ne"]
+                if "in" in f:
+                    return v in f["in"]
+                if "nin" in f:
+                    return v not in f["nin"]
+                if "lt" in f:
+                    return v < f["lt"]
+                if "lte" in f:
+                    return v <= f["lte"]
+                if "gt" in f:
+                    return v > f["gt"]
+                if "gte" in f:
+                    return v >= f["gte"]
+                if "notnull" in f:
+                    return v is not None
+            except TypeError:
+                return False
+            return True
+        rows = [r for r in rows if keep(r)]
+    return rows
+
+
+def _names(spec: dict, values) -> set[str]:
+    """raw values and their display names (labels / series_labels), as strings"""
+    lab = spec.get("labels") or {}
+    sl = spec.get("series_labels") or {}
+    out = set()
+    for v in values:
+        if v is None:
+            continue
+        k = str(v) if not isinstance(v, float) or not v.is_integer() else str(int(v))
+        out.add(str(v))
+        out.add(k)
+        for m in (lab, sl):
+            if str(v) in m:
+                out.add(str(m[str(v)]))
+            if k in m:
+                out.add(str(m[k]))
+    return out
+
+
+SIDES = {"e", "ne", "se", "n", "s", "nw", "w", "sw"}
+
+
+def validate_reading_aids(spec: dict, d: dict | None, diag: "Diag", where: str) -> list[str]:
+    """Problems with the reading-aid fields (reads, why, zones, callouts, highlight, collapse,
+    labelled references, axis notes). Names are checked against the figure's filtered rows."""
+    fid, t = spec.get("id"), spec.get("type")
+    pr: list[str] = []
+    for k in ("reads", "why"):
+        v = spec.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, str) or not v.strip():
+            pr.append(f"figure {fid}: {k!r} must be a non-empty string (one sentence)")
+        elif re.search(r"[.!?]\s+[A-Z]", v.strip().rstrip(".")):
+            diag.warn(f"figure {fid}: {k!r} reads as more than one sentence", where)
+    for ax in ("x", "y", "aux_axis"):
+        a = spec.get(ax)
+        if isinstance(a, dict) and "note" in a and not (isinstance(a["note"], str) or a["note"] is False):
+            pr.append(f"figure {fid}: {ax}.note must be a string (\"\" or false = no note)")
+    if "direct_labels" in spec and (t != "lines" or not isinstance(spec["direct_labels"], bool)):
+        pr.append(f"figure {fid}: direct_labels is a true/false option of lines (false = legend)")
+    refs = spec.get("reference")
+    for r in (refs if isinstance(refs, list) else [refs]):
+        if isinstance(r, dict):
+            if r.get("kind") not in ("x", "y", "value", "slope"):
+                pr.append(f"figure {fid}: reference kind {r.get('kind')!r} (x, y, value or slope)")
+            if "label" in r and not isinstance(r["label"], str):
+                pr.append(f"figure {fid}: reference label must be a string")
+    zones = spec.get("zones")
+    if zones is not None:
+        if not isinstance(zones, list):
+            pr.append(f"figure {fid}: zones must be a list of {{axis, from, to, label}}")
+            zones = []
+        for i, z in enumerate(zones, 1):
+            if not isinstance(z, dict):
+                pr.append(f"figure {fid}: zone {i} must be an object")
+                continue
+            if z.get("axis", "value") not in ("x", "y", "value"):
+                pr.append(f"figure {fid}: zone {i} axis {z.get('axis')!r} (x, y or value)")
+            ends = [z.get("from"), z.get("to")]
+            ok_end = (lambda v: v is None or (isinstance(v, (int, float)) and not isinstance(v, bool))
+                      or (t == "timeline" and isinstance(v, str)))
+            if not all(ok_end(v) for v in ends) or all(v is None for v in ends):
+                pr.append(f"figure {fid}: zone {i} needs numeric from/to (null = the axis end"
+                          f"{'; ISO times on a timeline' if t == 'timeline' else ''})")
+            if "label" in z and not isinstance(z["label"], str):
+                pr.append(f"figure {fid}: zone {i} label must be a string")
+    rows = _filtered_rows(spec, d) if d is not None else None
+    rc = role_columns(spec)
+
+    def colvals(role):
+        cs = rc.get(role) or []
+        return [r.get(cs[0]) for r in rows] if rows is not None and len(cs) == 1 else []
+    ids = {
+        "rows": _names(spec, colvals("label") + colvals("category")),
+        "groups": _names(spec, colvals("group")),
+        "facets": _names(spec, colvals("facet")),
+        "series": _names(spec, colvals("series") + (colvals("stack") if len(rc.get("stack") or []) == 1 else [])),
+    }
+    if len(rc.get("y") or []) > 1:
+        ids["series"] |= _names(spec, rc["y"])
+    if len(rc.get("stack") or []) > 1:
+        ids["series"] |= _names(spec, rc["stack"])
+    anyname = set().union(*ids.values())
+    h = spec.get("highlight")
+    if h is not None and rows is not None:
+        if isinstance(h, (str, int, float)) and not isinstance(h, bool):
+            h = [h]
+        if isinstance(h, list):
+            for n in h:
+                if str(n) not in anyname:
+                    pr.append(f"figure {fid}: highlight {n!r} matches no series, row, group or facet "
+                              f"of the chart")
+        elif isinstance(h, dict):
+            for k, v in h.items():
+                kind = "rows" if k in ("rows", "categories", "labels") else k
+                if kind in ids:
+                    for n in (v if isinstance(v, list) else [v]):
+                        if str(n) not in ids[kind]:
+                            pr.append(f"figure {fid}: highlight {k} {n!r} matches nothing in the chart")
+                elif k == "range":
+                    if t != "histogram" or not (isinstance(v, list) and len(v) == 2
+                                                and all(isinstance(x, (int, float)) for x in v)):
+                        pr.append(f"figure {fid}: highlight range is [lo, hi] on a histogram")
+                elif k not in ("label", "others"):
+                    pr.append(f"figure {fid}: unknown highlight key {k!r} (series, rows, groups, "
+                              f"facets, range, label, others)")
+        else:
+            pr.append(f"figure {fid}: highlight must be a list of names or an object")
+    col = spec.get("collapse")
+    if col not in (None, False):
+        if t not in ("interval_dots", "bars") or not rc.get("group"):
+            pr.append(f"figure {fid}: collapse needs an interval_dots or bars figure with a group role")
+        else:
+            names = col.get("groups", True) if isinstance(col, dict) else col
+            if isinstance(names, (str, int)) and not isinstance(names, bool):
+                names = [names]
+            if isinstance(names, list):
+                for n in names:
+                    if str(n) not in ids["groups"]:
+                        pr.append(f"figure {fid}: collapse group {n!r} is not a group of the chart")
+            elif names is not True:
+                pr.append(f"figure {fid}: collapse is true, a list of groups or {{groups, label}}")
+    calls = spec.get("callouts")
+    if calls is not None:
+        if not isinstance(calls, list):
+            pr.append(f"figure {fid}: callouts must be a list")
+            calls = []
+        for i, c in enumerate(calls, 1):
+            if not isinstance(c, dict) or not isinstance(c.get("text"), str) or not c["text"].strip():
+                pr.append(f"figure {fid}: callout {i} needs a non-empty 'text'")
+                continue
+            if c.get("side") is not None and str(c["side"]).lower() not in SIDES:
+                pr.append(f"figure {fid}: callout {i} side {c['side']!r} (one of {', '.join(sorted(SIDES))})")
+            has_x = c.get("x") is not None
+            if t in ("interval_dots", "bars", "strip") and "label" not in c:
+                pr.append(f"figure {fid}: callout {i} needs 'label' (the row or category it points at)")
+            elif t in ("timeseries_band", "histogram") and not isinstance(c.get("x"), (int, float)):
+                pr.append(f"figure {fid}: callout {i} needs a numeric 'x'")
+            elif t == "lines" and not has_x and "series" not in c:
+                pr.append(f"figure {fid}: callout {i} needs 'x' or 'series'")
+            elif t in ("scatter", "timeline") and not has_x and "label" not in c:
+                pr.append(f"figure {fid}: callout {i} needs 'label' or 'x'")
+            if rows is not None and "label" in c and str(c["label"]) not in (ids["rows"] | ids["groups"]):
+                pr.append(f"figure {fid}: callout {i} label {c['label']!r} is not a row of the chart")
+            if rows is not None and "group" in c and str(c["group"]) not in ids["groups"]:
+                pr.append(f"figure {fid}: callout {i} group {c['group']!r} is not a group of the chart")
+            if rows is not None and "series" in c and str(c["series"]) not in ids["series"]:
+                pr.append(f"figure {fid}: callout {i} series {c['series']!r} is not a series of the chart")
+    return pr
+
+
 def validate_figure(spec: dict, data: Data, diag: Diag, where: str) -> list[str]:
     """Return a list of problems (also reported through diag)."""
     problems = []
@@ -447,6 +638,8 @@ def validate_figure(spec: dict, data: Data, diag: Diag, where: str) -> list[str]
             if c not in cols:
                 problems.append(f"figure {fid}: column {c!r} not in dataset {ds} "
                                 f"(has {', '.join(d['columns'])})")
+    if not problems:
+        problems += validate_reading_aids(spec, d, diag, where)
     for p in problems:
         diag.error(p, where)
     return problems
@@ -1103,9 +1296,11 @@ class Doc:
         headline = self.inline_md(spec.get("headline") or "", w)
         caption = self.inline_md(spec.get("caption") or "", w)
         source = self.inline_md(spec.get("source") or "", w)
+        reads = self.inline_md(spec.get("reads") or "", w) if isinstance(spec.get("reads"), str) else ""
+        why = self.inline_md(spec.get("why") or "", w) if isinstance(spec.get("why"), str) else ""
         fig.update({"title_html": title, "headline_html": headline, "caption_html": caption,
-                    "source_html": source, "type": spec.get("type"),
-                    "dataset": spec.get("dataset")})
+                    "source_html": source, "reads_html": reads, "why_html": why,
+                    "type": spec.get("type"), "dataset": spec.get("dataset")})
         for fid_ in spec.get("facts") or []:
             fig.setdefault("facts", []).append(fid_)
         extra = fig.get("extra_source_html")
@@ -1119,8 +1314,16 @@ class Doc:
             f'{html.escape(lab)}</span> <span class="c-fig-title-text">{title}</span></p>',
             f'<p class="c-fig-headline">{headline}</p>' if headline else "",
             "</header>",
+            # what it shows: between the title and the chart (a theme may move it into its caption)
+            (f'<p class="c-fig-reads"><span class="c-fig-note-label c-fig-reads-label">'
+             f'{html.escape(L.get("reads") or "")}</span> <span class="c-fig-reads-text">{reads}'
+             f'</span></p>') if reads else "",
             f'<div class="c-chart" data-figure="{attr(fid)}"><p class="c-chart-fallback">'
             f'Chart drawn by script.</p></div>',
+            # why it matters: right after the chart, before the caption's method detail
+            (f'<p class="c-fig-why"><span class="c-fig-note-label c-fig-why-label">'
+             f'{html.escape(L.get("why") or "")}</span> <span class="c-fig-why-text">{why}'
+             f'</span></p>') if why else "",
             f'<figcaption class="c-fig-caption" data-label="{attr(lab)}">'
             f'<span class="c-fig-label c-fig-label-cap">{html.escape(lab)}</span> '
             f'<span class="c-fig-caption-text">{caption}</span></figcaption>',
@@ -1398,6 +1601,10 @@ def doc_json(doc: Doc, meta: dict, data: Data) -> dict:
                      "title": strip_tags(R(f.get("title_html", ""))),
                      "headline": strip_tags(R(f.get("headline_html", ""))),
                      "caption": strip_tags(R(f.get("caption_html", ""))),
+                     "reads": strip_tags(R(f.get("reads_html", ""))),
+                     "why": strip_tags(R(f.get("why_html", ""))),
+                     "reads_html": R(f.get("reads_html", "")),
+                     "why_html": R(f.get("why_html", "")),
                      "source": strip_tags(R(f.get("source_html", ""))),
                      "link": spec.get("link"), "x_col": (spec.get("x") or {}).get("col"),
                      "problems": f.get("problems", [])})

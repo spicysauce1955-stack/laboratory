@@ -13,16 +13,22 @@
   --c-ink-2: var(--ink-2);
   --c-font: "Source Serif 4", Georgia, "Times New Roman", serif;
   /* one muted accent for expected, ink for observed */
-  --c-expected: light-dark(#3f6c96, #8fb2d6);
-  --c-band: light-dark(rgba(63, 108, 150, .16), rgba(143, 178, 214, .22));
-  --c-s1: light-dark(#3f6c96, #8fb2d6);
-  --c-s2: light-dark(#c2652c, #e08a55);
-  --c-s3: light-dark(#4f8f6d, #7cc19a);
-  --c-s4: light-dark(#8a6d1e, #d0b25a);
-  --c-s5: light-dark(#8e5b8c, #c79ac5);
-  --c-s6: light-dark(#3a8a8f, #7cc3c7);
-  --c-s7: light-dark(#6b6b6b, #a0a0a0);
-  --c-s8: light-dark(#a94442, #e08b89);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (plum), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#2c6fae, #579adc);
+  --series-2: light-dark(#b65e07, #c1681c);
+  --series-3: light-dark(#51a371, #5dae7c);
+  --series-4: light-dark(#83346d, #b15d97);
+  --series-5: light-dark(#8f8f8f, #8a8a8a);
+  --series-6: light-dark(#333333, #d6d5d0);
+  --series-7: light-dark(#707070, #a0a0a0);
+  --series-8: light-dark(#c2273d, #ec6a78);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
 }
 html { background: var(--bg); }
 body { margin: 0; padding: 0 16px; background: var(--bg); color: var(--ink);
@@ -79,12 +85,14 @@ p { margin: 0 0 .9rem; }
 
 /* figures */
 .c-figure { margin: 2rem 0; }
-.c-fig-head { margin: 0 0 .5rem; }
-.c-fig-title { margin: 0; font-weight: 600; font-size: 1rem; }
-.c-fig-headline { margin: .15rem 0 0; color: var(--ink-2); font-size: .95rem; }
+/* the finding (headline) leads the figure; the label and short title are the quiet line under it */
+.c-fig-head { margin: 0 0 .5rem; display: flex; flex-direction: column; }
+.c-fig-headline { order: 1; margin: 0; color: var(--ink); font-weight: 600; font-size: 1.12rem; line-height: 1.3; }
+.c-fig-title { order: 2; margin: .2rem 0 0; font-weight: 400; font-size: .9rem; color: var(--ink-2); }
+.c-fig-label-head { display: inline; }
+.c-fig-label-head::after { content: "."; }
+.c-fig-label-cap { display: none; }
 .c-fig-caption { font-size: .9rem; margin: .6rem 0 0; color: var(--ink); }
-.c-fig-label-cap { font-weight: 600; }
-.c-fig-label-cap::after { content: "."; }
 .c-data { font-size: .85rem; }
 
 /* equations */
@@ -106,3 +114,8 @@ p { margin: 0 0 .9rem; }
   .c-doc-title { font-size: 1.55rem; }
   h1.c-h { font-size: 1.35rem; }
 }
+
+/* reading aids: title -> what it shows -> chart -> why it matters */
+.c-fig-reads, .c-fig-why { font-size: .95rem; line-height: 1.5; color: var(--ink); }
+.c-fig-reads { margin: .3rem 0 .6rem; }
+.c-fig-why { margin: .55rem 0 .2rem; }

@@ -28,8 +28,8 @@
     "colorMap": {
       "Salad": 1,
       "Vast": 2,
-      "Salad+Vast": 3,
-      "RunPod": 4
+      "RunPod": 3,
+      "Salad and Vast": 5
     }
   }
 }

@@ -3,8 +3,10 @@
 Moves only; never changes text or numbers (the build compares the numbers):
 - front matter (title block + the unnumbered sections before section 1) and the body are
   wrapped separately, so the shell's contents list can sit between them (CSS order);
-- each figure's title and headline move into its caption, journal fashion:
-  "FIG. 7. Title. Caption. Headline." (the caption label is uppercased in CSS);
+- each figure keeps its finding (the headline) as the line above the chart, the most
+  prominent line of the figure; its label and short title move into the caption, journal
+  fashion: "FIG. 7. Title. What it shows: .... Caption." (the caption label is uppercased
+  in CSS); the "why it matters" sentence follows the caption as its own line;
 - tables are numbered in Roman numerals (labels and cross-references), as the journal does;
 - cross-references take the journal's forms: "Fig. 7", "Sec. 5.2", "Eq. (3)", spelled out
   ("Figure 7", "Section 5.2", "Equation (3)") at the start of a sentence.
@@ -61,12 +63,19 @@ _CAP = re.compile(
     r'(?P<body>.*?)(?P<end></figcaption>)', re.S)
 
 
+_READS = re.compile(r'<p class="c-fig-reads">(?P<inner>.*?)</p>\n?', re.S)
+_WHY = re.compile(r'<p class="c-fig-why">(?P<inner>.*?)</p>\n?', re.S)
+
+
 def _figure(m: re.Match) -> str:
     fig = m.group(0)
+    if not _HEAD.search(fig) or not _CAP.search(fig):
+        return fig
+    rd, wy = _READS.search(fig), _WHY.search(fig)
+    for x in sorted([x for x in (rd, wy) if x], key=lambda x: -x.start()):
+        fig = fig[:x.start()] + fig[x.end():]
     hd = _HEAD.search(fig)
     cap = _CAP.search(fig)
-    if not hd or not cap:
-        return fig
     title, head = hd.group("title"), hd.group("head")
     body = cap.group("body")
     if _needs_stop(body):
@@ -76,14 +85,20 @@ def _figure(m: re.Match) -> str:
     if _plain(title).strip():
         parts.append(f'<span class="j-cap-title{" j-stop" if _needs_stop(title) else ""}">'
                      f"{title}</span> ")
+    if rd:
+        parts.append(f'<span class="c-fig-reads j-cap-reads{" j-stop" if _needs_stop(rd.group("inner")) else ""}">'
+                     f'{rd.group("inner")}</span> ')
     parts.append(body)
-    if head and _plain(head).strip():
-        parts.append(f' <span class="j-cap-headline{" j-stop" if _needs_stop(head) else ""}">'
-                     f"{head}</span>")
     parts.append(cap.group("end"))
+    if wy:
+        parts.append(f'\n<p class="c-fig-why">{wy.group("inner")}</p>')
     new_cap = "".join(parts)
     fig = fig[:cap.start()] + new_cap + fig[cap.end():]
-    fig = fig[:hd.start()] + fig[hd.end():]
+    lead = ""
+    if head and _plain(head).strip():
+        lead = ('<header class="c-fig-head"><p class="c-fig-headline'
+                f'{" j-stop" if _needs_stop(head) else ""}">{head}</p></header>\n')
+    fig = fig[:hd.start()] + lead + fig[hd.end():]
     return fig
 
 

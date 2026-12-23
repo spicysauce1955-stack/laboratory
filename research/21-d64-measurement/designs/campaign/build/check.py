@@ -213,8 +213,27 @@ CHECK_JS = r"""
     if (svg) for (const m of svg.querySelectorAll('.c-mark')) {
       try { const b = m.getBBox(); if (b.width > 0 || b.height > 0) marks++; } catch (e) {}
     }
+    // chart labels (reference, zone, callout, direct labels): none may overlap another or leave
+    // the chart's width (STANDARD 10: readable at 400 px, nothing clipped)
+    const clash = [], clipped = [];
+    if (svg) {
+      const sr = svg.getBoundingClientRect();
+      const box = t => { const b = t.getBoundingClientRect(); return {x: b.left, y: b.top, w: b.width, h: b.height, t: t.textContent.trim().slice(0, 40), g: t.closest('.c-callout-g')}; };
+      const labs = Array.from(svg.querySelectorAll('.c-labels text, .c-direct-labels text')).map(box).filter(b => b.w > 0);
+      for (let i = 0; i < labs.length; i++) for (let j = i + 1; j < labs.length; j++) {
+        const a = labs[i], b = labs[j];
+        if (a.g && a.g === b.g) continue;
+        const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+        if (ox > 2 && oy > 3) clash.push(a.t + ' / ' + b.t);
+      }
+      for (const t of svg.querySelectorAll('text')) {
+        if (t.getAttribute('aria-hidden') === 'true') continue;
+        const b = t.getBoundingClientRect();
+        if (b.width > 0 && (b.left < sr.left - 1.5 || b.right > sr.right + 1.5)) clipped.push(t.textContent.trim().slice(0, 40));
+      }
+    }
     const r = f.getBoundingClientRect();
-    out.figures.push({id, error: err ? err.textContent : null, marks, missing: f.classList.contains('c-missing'),
+    out.figures.push({id, error: err ? err.textContent : null, marks, missing: f.classList.contains('c-missing'), clash, clipped,
       top: r.top + window.scrollY, left: r.left, width: r.width, height: r.height,
       state: (f.querySelector('.c-chart') || {}).getAttribute ? f.querySelector('.c-chart').getAttribute('data-state') : null});
   }
@@ -365,6 +384,11 @@ def check_config(cdp: CDP, url: str, width: int, theme: str, outdir: Path, shots
         if bad:
             res["fail"].append(f"{len(bad)} figure(s) not drawn: " + ", ".join(
                 f"{f['id']}" + (f" ({f['error'][:120]})" if f["error"] else "") for f in bad[:6]))
+        lab = [f for f in page["figures"] if f.get("clash") or f.get("clipped")]
+        if lab:
+            res["fail"].append(f"{len(lab)} figure(s) with colliding or clipped chart labels: " + ", ".join(
+                f"{f['id']} ({'; '.join((f.get('clash') or [])[:1] + [('clipped: ' + c) for c in (f.get('clipped') or [])[:1]])})"
+                for f in lab[:4]))
         if page["katexErrors"]:
             res["fail"].append(f"{len(page['katexErrors'])} KaTeX error(s)")
         if page["katexLoaded"] and page["mathDone"] < page["math"]:

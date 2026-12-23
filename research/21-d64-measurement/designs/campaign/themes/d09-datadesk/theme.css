@@ -29,17 +29,22 @@
   --c-hover: light-dark(rgba(0, 0, 0, .04), rgba(255, 255, 255, .06));
   --c-tip-bg: var(--bg);
   --c-tip-border: var(--rule);
-  --series-1: var(--red);
-  --series-2: var(--slate);
-  --series-3: var(--ink);
-  --series-4: light-dark(#a9b8c6, #4d6172);
-  --series-5: light-dark(#7d0f13, #f7a79f);
-  --series-6: light-dark(#8a8f94, #80868c);
-  --series-7: light-dark(#e58c8f, #8c2a24);
-  --series-8: light-dark(#2e3e4c, #cbd6e0);
-  --c-observed: var(--ink);
-  --c-expected: var(--slate);
-  --c-band: var(--band);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (red), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#0e6ab4, #4495e2);
+  --series-2: light-dark(#d37b0d, #da811b);
+  --series-3: light-dark(#49a46e, #50ab74);
+  --series-4: light-dark(#bb081a, #d22e30);
+  --series-5: light-dark(#8a9099, #89909a);
+  --series-6: light-dark(#2f3640, #d2d7de);
+  --series-7: light-dark(#6a717a, #9aa2ac);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#6a717a, #9aa2ac);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--muted);
   --c-hist: light-dark(#c7cfd6, #44505b);
   --c-font: var(--sans);
@@ -251,3 +256,9 @@ ol.c-list li::marker { font: 600 .9em var(--sans); color: var(--muted); }
   .c-keyfigures .c-kf { display: flex; flex-direction: column; }
   .d09-kf-lead { order: -1; margin-bottom: 4px; }
 }
+
+/* reading aids: "what it shows" is the chart's dek, "why it matters" its takeaway line */
+.c-fig-reads, .c-fig-why { max-width: 760px; font: 400 15px/1.45 var(--sans); color: var(--ink); }
+.c-fig-reads { margin: -4px 0 12px; }
+.c-fig-why { margin: 12px 0 0; }
+.c-fig-note-label { font-weight: 700; }

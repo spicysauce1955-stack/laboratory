@@ -2671,6 +2671,18 @@
   "basis": "derived",
   "source": "1 - P(0.6 <= W/E[W] < 1.8), key_seed 1"
  },
+ "en.d56.above_p95": {
+  "value": 3,
+  "unit": "runs",
+  "basis": "derived",
+  "source": "count of the eight D=56 runs (en.prior.*.pct, en.E*.pct) above the law's 95th percentile: P1-D56, D4, D5"
+ },
+ "en.d56.runs": {
+  "value": 8,
+  "unit": "runs",
+  "basis": "derived",
+  "source": "P1-D56, D2, D4, D5, E1-E4"
+ },
  "en.end.pooled_gamma_lo": {
   "value": 1.09398,
   "unit": "x bulk rate",

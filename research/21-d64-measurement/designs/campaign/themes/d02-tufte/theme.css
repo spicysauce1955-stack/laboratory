@@ -29,9 +29,22 @@
   --c-hover: light-dark(rgba(0, 0, 0, .04), rgba(255, 255, 255, .05));
   --c-tip-bg: var(--bg);
   --c-tip-border: var(--hair);
-  --c-observed: var(--ink);
-  --c-expected: var(--grey);
-  --c-band: var(--band);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (red), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#2b6ba3, #5696d1);
+  --series-2: light-dark(#d59149, #be7b32);
+  --series-3: light-dark(#458554, #589967);
+  --series-4: light-dark(#a01916, #b6322b);
+  --series-5: light-dark(#8f8f8f, #8a8a8a);
+  --series-6: light-dark(#333333, #d6d5d0);
+  --series-7: light-dark(#707070, #a0a0a0);
+  --series-8: light-dark(#8a3fa0, #c58ad6);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#707070, #a0a0a0);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: var(--grey);
   --c-font: var(--serif);
   --c-font-size: 13px;
@@ -40,14 +53,6 @@
   --c-observed-width: 1.1px;
   --c-hist: light-dark(#cfcfcf, #4a4a48);
   /* greys first, one accent, then muted inks; marker shape and dash carry identity too */
-  --series-1: light-dark(#333333, #d6d5d0);
-  --series-2: light-dark(#8a8a8a, #8f8e89);
-  --series-3: light-dark(#a3271b, #e0806f);
-  --series-4: light-dark(#4e6e8e, #8eaccb);
-  --series-5: light-dark(#94742f, #d0b071);
-  --series-6: light-dark(#b3b3b3, #62625f);
-  --series-7: light-dark(#5b7f5b, #93b893);
-  --series-8: light-dark(#7a5577, #c39ac0);
 }
 html { font-size: 18px; background: var(--bg); }
 body { margin: 0; padding: 0 16px; background: var(--bg); color: var(--ink); font-family: var(--serif);
@@ -138,7 +143,11 @@ h3.c-h { font-size: 1.12rem; margin: 1.8rem 0 .55rem; }
 
 /* ------------------------------------------------------------ figures */
 .c-figure { margin: 1.4rem 0 2rem; }
-.c-fig-head { display: none; }
+/* the finding leads the figure: an italic line above the chart, larger than the text; the
+   label and short title open the margin caption */
+.c-fig-head { display: block; margin: 0 0 .5rem; }
+.c-fig-headline { margin: 0; font-size: 1.16rem; line-height: 1.28; font-style: italic; color: var(--ink); }
+.c-figure.t-margin .c-fig-headline { font-size: 1rem; }
 .c-figure .c-chart { min-width: 0; }
 .c-figure.t-full { display: flex; flex-direction: column; width: 100%; }
 .c-figure.t-full, .c-tablefig.t-wide, .c-keyfigures, .t-contents, .c-appendix > h1.c-h { clear: both; }
@@ -249,3 +258,15 @@ h3.c-h { font-size: 1.12rem; margin: 1.8rem 0 .55rem; }
   .c-doc-title { font-size: 1.8rem; }
   h1.c-h { font-size: 1.55rem; }
 }
+
+/* reading aids: "what it shows" is in the margin caption after its title; "why it matters"
+   stays in the main column under the chart, in italic */
+.c-fig-note-label { font-variant: small-caps; letter-spacing: .03em; font-weight: 400; color: var(--ink); }
+.t-cap-reads.t-stop::after { content: "."; }
+.c-figure > .c-fig-why { font-style: italic; margin: .5rem 0 0; max-width: var(--main); }
+.c-figure > .c-fig-why .c-fig-note-label { font-style: normal; }
+/* where the caption sits under the chart (full-width and margin figures, narrow screens), the
+   sentence follows the caption (same order; the caption comes first in the markup) */
+.c-figure.t-full > .c-fig-why, .c-figure.t-margin > .c-fig-why { order: 2; }
+.c-figure.t-margin > .c-fig-why { font-size: .8rem; line-height: 1.38; }
+@media (max-width: 960px) { .c-figure > .c-fig-why, .c-figure.t-margin > .c-fig-why { order: 2; } }

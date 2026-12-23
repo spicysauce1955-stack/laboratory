@@ -5,7 +5,8 @@
     "figure": "Exhibit",
     "table": "Exhibit",
     "section": "Section",
-    "appendix": "Appendix"
+    "appendix": "Appendix",
+    "why": "Implication"
   },
   "charts": {
     "frame": "axes",
@@ -23,7 +24,8 @@
     "colorMap": {
       "Salad": 1,
       "Vast": 2,
-      "RunPod": 3
+      "RunPod": 3,
+      "Salad and Vast": 5
     }
   }
 }

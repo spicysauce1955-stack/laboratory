@@ -532,6 +532,44 @@ def main() -> None:
         "rows": rows,
     }
 
+    # ---------------------------------------------------------------- P2-F2 view: live vs benchmark
+    # The five live rows of p2_kernel_gains, each beside the benchmark (paired probe) ratio of the
+    # same kernel change; the same-kernel control has no benchmark. One group per change, because
+    # an interval_dots row holds one mark: rows "in real runs" and "short benchmark on one box".
+    kg_by = {x[0]: x for x in rows}
+    LIVE_VIEW = [  # (display change, live row of p2_kernel_gains, benchmark row or None)
+        ("RTX 3090, Salad: kernel 2 → 4 (D4 → D5)", "RTX 3090 Salad: new auto vs eo (D4 to D5)",
+         "RTX 3090: new auto vs eo"),
+        ("RTX 5080, Salad: kernel 2 → 3 (phase 1 → D2)", "RTX 5080 Salad: shoup vs eo (P1 to D2)",
+         "RTX 5080: shoup vs eo"),
+        ("RTX 5080, Vast: kernel 2 → 3 (phase 1 → D2)", "RTX 5080 Vast: shoup vs eo (P1 to D2)",
+         "RTX 5080: shoup vs eo"),
+        ("RTX 5080, Salad: kernel 3 → 4 (D4 → D5)", "RTX 5080 Salad: pipe vs plain (D4 to D5)",
+         "RTX 5080: new auto vs shoup"),
+        ("RTX 5080, Salad: same kernel, D2 → D4 (control)", "RTX 5080 Salad: same kernel (D2 to D4)",
+         None),
+    ]
+    lv_rows = []
+    for change, live, bench in LIVE_VIEW:
+        x = kg_by[live]
+        lv_rows.append([change, "in real runs", x[1], x[2], x[3], x[6], x[5], None, x[0]])
+        if bench:
+            b = kg_by[bench]
+            lv_rows.append([change, "short benchmark on one box", b[1], None, None, None, None, b[5],
+                            b[0]])
+    datasets["p2_kernel_live"] = {
+        "note": "Figure view of p2_kernel_gains: the five live (in-task) ratios between runs, speed after "
+                "a kernel change over speed before it on the same card and provider, with the bootstrap "
+                "95% interval over machines, each beside the paired one-box probe ratio of the same "
+                "change (no interval drawn: one to two boxes; the probe rows of p2_kernel_gains keep "
+                "their ranges). machines_from / machines_to: machines with a rate in the earlier and "
+                "later run (live rows); boxes: boxes probed (benchmark rows). Kernel 1 mont32, 2 eo, 3 shoup, "
+                "4 shoup + lookup schedule (pipe on the 5080, pipe_csb_fence on the 3090).",
+        "columns": ["change", "series", "ratio", "lo", "hi", "machines_from", "machines_to", "boxes",
+                    "source_row"],
+        "rows": lv_rows,
+    }
+
     # ---------------------------------------------------------------- probe price per card/vendor
     kp = read_csv(PERF + "/kernel_probe_rates.csv")
     hw = [x for x in kp if x["worktree"] == "hw-probe" and x["impl"] == "eo" and x["variant"] == "full"
@@ -589,6 +627,41 @@ def main() -> None:
         "columns": ["label", "basis", "usd_per_2p40", "lo", "hi", "machines_rented", "machines_with_rate",
                     "usd_per_h_median"],
         "rows": rows,
+    }
+
+    # ---------------------------------------------------------------- P2-F4 view: two bases
+    # p2_card_price on two bases, in plain words, configurations in ascending cost while searching;
+    # the tail basis carries no interval (its marks are drawn without whiskers).
+    CP_NAMES = {
+        "3090 Salad, shoup+pipe_csb_fence (D5)": "RTX 3090, Salad, kernel 4 (D5)",
+        "5090 Salad, shoup+plain (D4)": "RTX 5090, Salad, kernel 3 (D4)",
+        "5080 Salad, shoup+pipe (D5)": "RTX 5080, Salad, kernel 4 (D5)",
+        "5080 Salad, shoup+plain (D4)": "RTX 5080, Salad, kernel 3 (D4)",
+        "5080 Salad, shoup+plain (D2)": "RTX 5080, Salad, kernel 3 (D2)",
+        "3090 Salad, eo+plain (D4)": "RTX 3090, Salad, kernel 2 (D4)",
+        "5080 Vast, shoup+plain (D2)": "RTX 5080, Vast, kernel 3 (D2)",
+    }
+    CP_BASES = {"in-task": "while searching", "rented + 1 x assumed tail": "machine time + one assumed tail"}
+    intask = {x[0]: x[2] for x in rows if x[1] == "in-task"}
+    cp_order = sorted(intask, key=lambda k: intask[k])
+    if [CP_NAMES[k] for k in cp_order] != list(CP_NAMES.values()):
+        raise SystemExit("P2-F4 row order is not ascending cost while searching")
+    cp_rows = []
+    for lab in cp_order:
+        for x in rows:
+            if x[0] == lab and x[1] in CP_BASES:
+                tail = x[1] != "in-task"
+                cp_rows.append([CP_NAMES[lab], CP_BASES[x[1]], x[2], None if tail else x[3],
+                                None if tail else x[4], x[5], x[6], lab])
+    datasets["p2_card_price_two_bases"] = {
+        "note": "Figure view of p2_card_price on two bases: while searching (in-task: $/h over the "
+                "in-task rate, bootstrap 95% over machines) and machine time + one assumed tail "
+                "(all rented time plus one assumed billing tail per machine: Salad 1,860 s, Vast 600 s; "
+                "its interval is left out of the figure and kept in p2_card_price). Configurations in "
+                "ascending cost while searching; kernel 2 eo, 3 shoup, 4 shoup + lookup schedule.",
+        "columns": ["config", "basis", "usd_per_2p40", "lo", "hi", "machines_rented",
+                    "machines_with_rate", "source_label"],
+        "rows": cp_rows,
     }
 
     # ---------------------------------------------------------------- per-machine in-task rates
@@ -836,161 +909,154 @@ def main() -> None:
         "rows": rows,
     }
 
-    # ---------------------------------------------------------------- figures
-    figures = [
-        {"id": "P2-F1", "type": "lines", "dataset": "p2_kernel_rates",
-         "title": "Probe rate per card through the kernel versions",
-         "headline": "The two phase-2 kernel rounds lifted the probe rate of the RTX 3090 from 2^28.60 to "
-                     "2^29.12 tries/s and of the RTX 5080 from 2^29.39 to 2^29.66 tries/s",
-         "caption": "Full-step rate (2048-bit multiplication, hash, key check) measured by gpu_probe.py "
-                    "at D=52, median over probed boxes, whiskers min–max over boxes. Version 1 mont32 and "
-                    "2 eo are phase 1; 3 shoup and 4 shoup with the lookup schedule chosen per "
-                    "architecture are phase 2 (version 4 not probed on the RTX 4080 and 5090). Probe "
-                    "rates run 11–31% above sustained in-task rates.",
-         "source": "Data: facts/perf/data/kernel_rates_by_card.csv (perf/scripts/kernel_probes.py over "
-                   "every probe.json)",
-         "x": {"col": "version", "label": "Kernel version", "scale": "linear", "min": 1, "max": 4},
-         "y": {"label": "Probe rate", "unit": "tries/s", "scale": "pow2"},
-         "roles": {"x": "version", "y": "log2_rate", "series": "card", "lo": "log2_lo", "hi": "log2_hi"},
-         "labels": {"1": "mont32", "2": "eo", "3": "shoup", "4": "shoup + lookup"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F2", "type": "interval_dots", "dataset": "p2_kernel_gains",
-         "title": "Kernel gains: paired probe ratios and live in-task ratios",
-         "headline": "Live runs confirmed the large gains: the Salad RTX 3090 ran 1.70 times faster in D5 "
-                     "than in D4, and the Salad RTX 5080 1.16 times faster on shoup than on eo",
-         "caption": "Probe rows: ratio of two kernels timed on the same box, median over boxes, bar = "
-                    "min–max over boxes. Live rows: ratio of in-task medians over machines between two "
-                    "runs, bar = bootstrap 95% interval; these also carry any change of host population. "
-                    "Reference line at 1 (no change).",
-         "source": "Data: facts/perf/data/kernel_gains.csv, live_rate_changes.csv",
-         "x": {"label": "Ratio, later over earlier", "scale": "linear"},
-         "y": {"label": "Card and change"},
-         "roles": {"label": "label", "value": "ratio", "lo": "lo", "hi": "hi", "group": "kind",
-                   "reference": 1.0},
-         "filter": [], "reference": 1.0, "annotations": []},
-        {"id": "P2-F3", "type": "bars", "dataset": "p2_probe_price",
-         "title": "Machine dollars per 2^40 tries on the probe, by card and vendor (eo kernel)",
-         "headline": "On the probe the Salad RTX 5080, 3090 and 5090 were the cheapest per try, at "
-                     "$0.061 to $0.075 per 2^40 tries; the Vast cards cost $0.094 to $0.16",
-         "caption": "Billed $/h over the probe's full-step rate on the eo kernel, machine time only. Salad "
-                    "prices are the batch list price, assumed to be what Salad bills (no spend API). One "
-                    "box per card and vendor; probes read 11–31% above sustained in-task rates, so these "
-                    "are lower bounds on the in-task cost.",
-         "source": "Data: facts/perf/data/kernel_probe_rates.csv (worktree hw-probe)",
-         "x": {"label": "Card and vendor"},
-         "y": {"label": "Machine $ per 2^40 tries", "unit": "$", "scale": "linear", "min": 0},
-         "roles": {"label": "label", "value": "usd_per_2p40", "series": "vendor"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F4", "type": "bars", "dataset": "p2_card_price",
-         "title": "Dollars per 2^40 tries by card, vendor and kernel in D2, D4 and D5, on four bases",
-         "headline": "The Salad RTX 3090 on the new kernel was the cheapest on every basis: $0.050 per "
-                     "2^40 tries in-task, $0.057 on all rented time, $0.073 with the assumed tail",
-         "caption": "In-task = $/h over the in-task rate; all rented time = machine $ over tries searched "
-                    "(boot, idle, dead launches and the cut-off at the goal included); then plus one or "
-                    "two times the assumed billing tail (Salad 1,860 s, Vast 600 s per machine). Bars: "
-                    "bootstrap 95% intervals over machines. Salad $/h assumed = list price.",
-         "source": "Data: facts/perf/data/card_value.csv, converted from $ per 10^12 by x 1.0995",
-         "x": {"label": "Card, vendor, kernel (run)"},
-         "y": {"label": "$ per 2^40 tries", "unit": "$", "scale": "linear", "min": 0},
-         "roles": {"label": "label", "value": "usd_per_2p40", "lo": "lo", "hi": "hi", "series": "basis"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F5", "type": "strip", "dataset": "p2_machine_rates",
-         "title": "In-task rate of each machine in D2, D4 and D5",
-         "headline": "Machines of one card and vendor differed by 4–12% (coefficient of variation); the "
-                     "spread is between boxes, not over time",
-         "caption": "One dot per machine with at least one verified task: the median in-task rate of its "
-                    "tasks. One machine's tasks agree to within 0.1%.",
-         "source": "Data: facts/perf/data/card_rates_per_machine.csv",
-         "x": {"label": "Run, card, vendor, kernel"},
-         "y": {"label": "In-task rate", "unit": "tries/s", "scale": "pow2"},
-         "roles": {"category": "category", "value": "log2_rate", "series": "provider"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F6", "type": "strip", "dataset": "p2_boot",
-         "title": "Boot time of each machine in D1–D5, rent to ready",
-         "headline": "Median boots were 106–132 s on Salad and 89–168 s on Vast; the slowest ready boot "
-                     "took 1,659 s",
-         "caption": "One dot per machine that became ready; machines never ready are left out (D1 5, D2 4, "
-                    "D3 8, D4 1, D5 1). Ready times are read on the loop's status polls.",
-         "source": "Data: facts/perf/data/machines.csv (fleet_state.json rented_at, ready_at)",
-         "x": {"label": "Run and vendor"},
-         "y": {"label": "Rent to ready", "unit": "s", "scale": "log2"},
-         "roles": {"category": "category", "value": "boot_s", "series": "provider"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F7", "type": "timeseries_band", "dataset": "p2_solved_t",
-         "title": "Groups solved against the goal clock, D2, D4 and D5, with the expected count for the "
-                  "tries searched",
-         "headline": "D2 tracked the law to the end; D4 and D5 fell below it in their last groups, "
-                     "finishing at 1.60 and 1.69 times the mean tries",
-         "caption": "Observed: referee acceptances (live/log.jsonl). Expected: the sum over the 1,024 "
-                    "groups of 1 − exp(−W m_g / 2^56) at the fleet's cumulative tries W (minute bins; "
-                    "17–27% of W estimated for attempts without a result; not calibrated). Band: ±1.96 "
-                    "standard deviations of the solved count given W.",
-         "source": "Data: worktrees/{d2-run,d4-run,d5-run}/runs/<id>/live/log.jsonl; "
-                   "facts/perf/data/fleet_per_minute.csv",
-         "x": {"col": "minute", "label": "Minutes since version 0", "scale": "linear"},
-         "y": {"label": "Groups solved", "scale": "linear", "min": 0, "max": 1024},
-         "roles": {"x": "minute", "observed": "observed", "expected": "expected", "lo": "band_lo",
-                   "hi": "band_hi", "facet": "run"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F8", "type": "lines", "dataset": "p2_fleet_rate",
-         "title": "Fleet try rate per minute, D2, D4 and D5",
-         "headline": "D4 opened at about 2^34.3 tries/s on old-kernel RTX 3090s and reached D2's rate only "
-                     "after the optimiser swapped them; D5 started near 2^34.6",
-         "caption": "Tries searched per minute over 60 s, log2 scale, whole minutes before the goal (the "
-                    "partial minute the goal fell in is left out). Searched tries include the estimate for "
-                    "attempts without a result.",
-         "source": "Data: facts/perf/data/fleet_per_minute.csv",
-         "x": {"col": "minute", "label": "Minutes since version 0", "scale": "linear"},
-         "y": {"label": "Fleet rate", "unit": "tries/s", "scale": "pow2"},
-         "roles": {"x": "minute", "y": "log2_rate", "series": "run"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F9", "type": "interval_dots", "dataset": "p2_time_expected",
-         "title": "Run time against the time simulated for each fleet",
-         "headline": "D2 finished at the 59th percentile of its simulated time; D4 and D5 at the 99th",
-         "caption": "Simulated: expected goal-clock time for the fleet each run actually had (ramp "
-                    "included, calibrated per run, 50,000 draws), bar = 5th–95th percentile. Observed: "
-                    "version 0 to the 1,024th acceptance. No run had a completion-time projection made "
-                    "before it started.",
-         "source": "Data: facts/stats/data/luck_runtime_quantiles.csv",
-         "x": {"label": "Minutes", "scale": "linear", "min": 0},
-         "y": {"label": "Run"},
-         "roles": {"label": "run", "value": "minutes", "lo": "lo", "hi": "hi", "group": "kind"},
-         "filter": [], "reference": None, "annotations": []},
-        {"id": "P2-F10", "type": "bars", "dataset": "p2_costs",
-         "title": "Phase-2 spend by workstream and run",
-         "headline": "D1–D5 took $63.15 of phase 2's $67.34; $18.17 of the total is an assumed Salad "
-                     "billing tail",
-         "caption": "Accounted dollars: machine time (billed $/h × rental time; Salad price assumed = batch "
-                    "list) plus the assumed billing tail per machine (Salad 1,860 s, Vast 600 s, RunPod "
-                    "300 s). Equal to the manifests' spent_usd.",
-         "source": "Data: facts/build/scripts/money_split.out, tail_split.out",
-         "x": {"label": "Workstream or run"},
-         "y": {"label": "Accounted $", "unit": "$", "scale": "linear", "min": 0},
-         "roles": {"label": "label", "value": "usd", "stack": "component"},
-         "filter": [], "reference": None, "annotations": []},
-    ]
-
-    FIG_FACTS = {
-        "P2-F1": ["p2.kr.3090_v2_log2", "p2.kr.3090_v4_log2", "p2.kr.5080_v2_log2", "p2.kr.5080_v4_log2", "p2.kg.probe_above_lo", "p2.kg.probe_above_hi", "p2.probe.D", "p2.modulus_bits"],
-        "P2-F2": ["p2.live.salad3090_new", "p2.live.salad5080_shoup"],
-        "P2-F3": ["p2.pp.5080_salad_usd40", "p2.pp.5090_salad_usd40", "p2.pp.4070ti_vast_usd40", "p2.pp.5070ti_vast_usd40", "p2.kg.probe_above_lo", "p2.kg.probe_above_hi"],
-        "P2-F4": ["p2.cp.d5_3090_salad.intask", "p2.cp.d5_3090_salad.rented", "p2.cp.d5_3090_salad.tail1", "p2.salad_tail_s", "p2.vast_tail_s", "p2.to40"],
-        "P2-F5": ["p2.rate.machine_cv_lo", "p2.rate.machine_cv_hi", "p2.rate.task_cv_max"],
-        "P2-F6": ["p2.boot.d1_salad_med", "p2.boot.d2_salad_med", "p2.boot.d3_vast_med", "p2.boot.d2_vast_med", "p2.boot.d5_salad_max", "p2.d1.never_ready", "p2.d2.never_ready", "p2.d3.never_ready", "p2.d4.never_ready", "p2.d5.never_ready"],
-        "P2-F7": ["p2.d4.tries_over_EW", "p2.d5.tries_over_EW", "p2.d4.est_share_pct", "p2.d2.est_share_pct", "p2.law.N", "p2.z95"],
-        "P2-F8": ["p2.d4.log2_rate_after_ramp", "p2.d5.log2_rate_after_ramp"],
-        "P2-F9": ["p2.d2.sim_pct", "p2.d4.sim_pct", "p2.d5.sim_pct", "p2.sim_draws", "p2.law.N"],
-        "P2-F10": ["p2.ws.d.accounted", "p2.spend.accounted", "p2.spend.tail_salad", "p2.salad_tail_s", "p2.vast_tail_s", "p2.runpod_tail_s"],
-    }
-    for f in figures:
-        f["facts"] = FIG_FACTS[f["id"]]
-
     # ---------------------------------------------------------------- facts
+    # built before the figures: every number a figure draws as text is read from a fact
     build_facts(params, perf_runs, lq, obs_check, datasets)
     for fid in list(FACTS):
         f_ = FACTS[fid]
         if f_["unit"] == "fraction" and isinstance(f_["value"], (int, float)) and fid + "_pct" not in FACTS:
             fact(fid + "_pct", f_["value"] * 100, "%", f_["basis"], f_["source"] + " (x 100)")
+
+    def fv(fid):
+        return FACTS[fid]["value"]
+
+    # fix round 2c (R6): P2-F4's lead annotations must be the lead between the dots it draws
+    for b, fid_b in (("intask", "d5_intask"), ("tail1", "d5_tail1")):
+        a3090, a5080 = fv(f"p2.cp.d5_3090_salad.{b}"), fv(f"p2.cp.d5_5080_salad.{b}")
+        fact(f"p2.lead3090.{fid_b}", 100 * (1 - a3090 / a5080), "%", "derived",
+             f"1 - p2.cp.d5_3090_salad.{b} / p2.cp.d5_5080_salad.{b} (D5 as run, card_value.csv)")
+
+    def f3(fid):
+        return f"{fv(fid):.3f}"
+
+    def f2(fid):
+        return f"{fv(fid):.2f}"
+
+    def pct(fid):
+        return f"{fv(fid):g}%"
+
+    # ---------------------------------------------------------------- figures
+    # review/figures-plan.md sections 5.5 and 5.6; P2-F1, F3, F5-F10 were cut (their numbers are in
+    # P2-T4, P2-T7, P2-T9, P2-T10, P2-T15 and the new P2-T17).
+    g3090 = LIVE_VIEW[0][0]
+    gctl = LIVE_VIEW[4][0]
+    for (change, _, _), key, ratio_fid in zip(LIVE_VIEW, (
+            "salad3090_new", "salad5080_shoup", "vast5080_shoup", "salad5080_pipe", "salad5080_same"), (
+            "p2.kg.auto_3090_ratio", "p2.kg.shoup_eo_5080_ratio", "p2.kg.shoup_eo_5080_ratio",
+            "p2.kg.pipe_5080_ratio", None)):
+        lr = [x for x in lv_rows if x[0] == change and x[1] == "in real runs"][0]
+        br = [x for x in lv_rows if x[0] == change and x[1] != "in real runs"]
+        if abs(lr[2] - fv(f"p2.live.{key}")) > 5e-4 or (ratio_fid and abs(br[0][2] - fv(ratio_fid)) > 5e-4):
+            raise SystemExit(f"p2_kernel_live does not match the facts for {key}")
+    cp3090 = "RTX 3090, Salad, kernel 4 (D5)"
+    figures = [
+        {"id": "P2-F2", "type": "interval_dots", "dataset": "p2_kernel_live",
+         "title": "Speed gained by each kernel change, live and benchmarked",
+         "headline": f"In real runs kernel 4 made the Salad RTX 3090 {f2('p2.live.salad3090_new')} times faster",
+         "reads": "Each group is one card's speed while searching after a kernel change ÷ before it, from one "
+                  "D=56 run to the next (phase 1, then phase 2's D2, D4 and D5), in real runs with a 95% "
+                  "range and as the short one-box benchmark predicted it.",
+         "why": "Conclusion 6: the 3090's cheap tries rest on this real gain, larger than the benchmark "
+                "predicted and possibly helped by a change of hosts, while the Salad RTX 5080 control did not "
+                "move.",
+         "caption": f"Kernel 1 = mont32, 2 = eo, 3 = shoup, 4 = shoup + lookup (pipe, pipe_csb_fence); the "
+                    f"Salad RTX 3090 had {fv('p2.live.salad3090_new_n_from')} machines with a rate in D4 and "
+                    f"{fv('p2.live.salad3090_new_n_to')} in D5.",
+         "source": "Data: phase-1 and phase-2 D=56 runs, each card's median rate over its machines while "
+                   "searching (bootstrap 95% over machines); kernel probes, paired on one box",
+         "x": {"col": "ratio", "label": "Speed after ÷ speed before, same card and provider",
+               "scale": "linear", "min": 0.9, "max": 1.8},
+         "y": {"label": "Card, provider and kernel change"},
+         "roles": {"label": "series", "value": "ratio", "lo": "lo", "hi": "hi", "series": "series",
+                   "group": "change"},
+         "colors": {"in real runs": 4, "short benchmark on one box": 6},
+         "highlight": {"groups": [g3090], "label": "the RTX 3090's change", "others": "other changes"},
+         "reference": [{"kind": "value", "value": 1, "label": "no change"}],
+         "callouts": [
+             {"label": "in real runs", "group": g3090,
+              "text": f"{f2('p2.live.salad3090_new')} ({f2('p2.live.salad3090_new_lo')}–"
+                      f"{f2('p2.live.salad3090_new_hi')}); benchmark predicted {f2('p2.kg.auto_3090_ratio')}"},
+             {"label": "in real runs", "group": gctl,
+              "text": f"control: {f2('p2.live.salad5080_same')} ({f2('p2.live.salad5080_same_lo')}–"
+                      f"{f2('p2.live.salad5080_same_hi')})"},
+         ],
+         "table_columns": ["machines_from", "machines_to", "boxes"],
+         "column_labels": {"change": "Card, provider, kernel change", "series": "Measured",
+                           "ratio": "Speed after ÷ before", "lo": "95% low", "hi": "95% high",
+                           "machines_from": "Machines before", "machines_to": "Machines after",
+                           "boxes": "Boxes (benchmark)"},
+         "filter": []},
+        {"id": "P2-F4", "type": "interval_dots", "dataset": "p2_card_price_two_bases",
+         "title": "Cost per try by card, provider and kernel, phase 2",
+         "headline": f"At 2^22 keys the Salad RTX 3090 gave the cheapest tries: ${f3('p2.cp.d5_3090_salad.intask')} "
+                     f"per 2^40",
+         "reads": "Each group is one card, provider and kernel in one phase-2 D=56 run (D2, D4 or D5): its "
+                  "first row is the cost per 2^40 tries while searching, with its 95% range, and its second "
+                  "is the cost on machine time + one assumed billing tail per machine.",
+         "why": "Conclusion 6: the 3090's lead held in D5, but a model of multi-day runs shrinks it and "
+                "Salad's quota counts machines, so the D=64 solve fills it with RTX 5080s, which do more per "
+                "slot.",
+         "caption": f"Bootstrap 95% over machines; tail = {fv('p2.salad_tail_s'):,} s per Salad and "
+                    f"{fv('p2.vast_tail_s'):,} s per Vast machine after its delete, and Salad's $/h its "
+                    f"list price (both assumed).",
+         "source": "Data: phase-2 runs D2, D4 and D5, billed $/h over each machine's rate while searching "
+                   "or over its tries searched (audited fact base); converted from $ per 10^12 tries by × 1.0995",
+         "x": {"col": "usd_per_2p40", "label": "Cost per 2^40 tries", "unit": "$", "scale": "linear", "min": 0},
+         "y": {"label": "Card, provider and kernel"},
+         "roles": {"label": "basis", "value": "usd_per_2p40", "lo": "lo", "hi": "hi", "series": "basis",
+                   "group": "config"},
+         "colors": {"while searching": 4, "machine time + one assumed tail": 6},
+         "highlight": {"groups": [cp3090], "label": "RTX 3090, kernel 4 (D5)",
+                       "others": "other cards and kernels"},
+         "reference": None,
+         "callouts": [
+             {"label": "while searching", "group": cp3090,
+              "text": f"${f3('p2.cp.d5_3090_salad.intask')} ({f3('p2.cp.d5_3090_salad.intask_lo')}–"
+                      f"{f3('p2.cp.d5_3090_salad.intask_hi')}): {fv('p2.lead3090.d5_intask'):.0f}% below "
+                      f"the RTX 5080 in D5"},
+             {"label": "machine time + one assumed tail", "group": cp3090,
+              "text": f"${f3('p2.cp.d5_3090_salad.tail1')}: {fv('p2.lead3090.d5_tail1'):.0f}% below the "
+                      f"RTX 5080's ${f3('p2.cp.d5_5080_salad.tail1')}"},
+             {"label": "while searching", "group": "RTX 3090, Salad, kernel 2 (D4)",
+              "text": f"${f3('p2.cp.d4_3090_salad.intask')} on kernel 2"},
+         ],
+         "table_columns": ["machines_rented", "machines_with_rate"],
+         "column_labels": {"config": "Card, provider, kernel (run)", "basis": "Basis",
+                           "usd_per_2p40": "$ per 2^40 tries", "lo": "95% low", "hi": "95% high",
+                           "machines_rented": "Machines rented", "machines_with_rate": "Machines with a rate"},
+         "filter": []},
+    ]
+
+    FIG_FACTS = {
+        "P2-F2": ["p2.live.salad3090_new", "p2.live.salad3090_new_lo", "p2.live.salad3090_new_hi",
+                  "p2.live.salad3090_new_n_from", "p2.live.salad3090_new_n_to", "p2.kg.auto_3090_ratio",
+                  "p2.live.salad5080_shoup", "p2.live.salad5080_shoup_lo", "p2.live.salad5080_shoup_hi",
+                  "p2.kg.shoup_eo_5080_ratio", "p2.live.vast5080_shoup", "p2.live.vast5080_shoup_lo",
+                  "p2.live.vast5080_shoup_hi", "p2.live.salad5080_pipe", "p2.live.salad5080_pipe_lo",
+                  "p2.live.salad5080_pipe_hi", "p2.kg.pipe_5080_ratio", "p2.live.salad5080_same",
+                  "p2.live.salad5080_same_lo", "p2.live.salad5080_same_hi"],
+        "P2-F4": ["p2.cp.d5_3090_salad.intask", "p2.cp.d5_3090_salad.intask_lo", "p2.cp.d5_3090_salad.intask_hi",
+                  "p2.cp.d5_3090_salad.machines_rate", "p2.cp.d5_3090_salad.tail1", "p2.lead3090.d5_intask",
+                  "p2.lead3090.d5_tail1", "p2.cp.d5_5080_salad.intask", "p2.cp.d5_5080_salad.tail1",
+                  "p2.lead3090.tail0", "p2.lead3090.tail1", "p2.lead3090.tail2", "p2.churn.ratio",
+                  "p2.cp.d4_3090_salad.intask", "p2.salad_tail_s",
+                  "p2.vast_tail_s", "p2.to40", "p2.law.log2_K"],
+    }
+    # the cut figures' facts stay published: other parts and the text may cite them
+    RETIRED_FIG_FACTS = [
+        "p2.kr.3090_v2_log2", "p2.kr.3090_v4_log2", "p2.kr.5080_v2_log2", "p2.kr.5080_v4_log2",
+        "p2.kg.probe_above_lo", "p2.kg.probe_above_hi", "p2.probe.D", "p2.modulus_bits",
+        "p2.pp.5080_salad_usd40", "p2.pp.5090_salad_usd40", "p2.pp.4070ti_vast_usd40", "p2.pp.5070ti_vast_usd40",
+        "p2.cp.d5_3090_salad.rented", "p2.rate.machine_cv_lo", "p2.rate.machine_cv_hi", "p2.rate.task_cv_max",
+        "p2.boot.d1_salad_med", "p2.boot.d2_salad_med", "p2.boot.d3_vast_med", "p2.boot.d2_vast_med",
+        "p2.boot.d5_salad_max", "p2.d1.never_ready", "p2.d2.never_ready", "p2.d3.never_ready",
+        "p2.d4.never_ready", "p2.d5.never_ready", "p2.d4.tries_over_EW", "p2.d5.tries_over_EW",
+        "p2.d4.est_share_pct", "p2.d2.est_share_pct", "p2.law.N", "p2.z95", "p2.d4.log2_rate_after_ramp",
+        "p2.d5.log2_rate_after_ramp", "p2.d2.sim_pct", "p2.d4.sim_pct", "p2.d5.sim_pct", "p2.sim_draws",
+        "p2.ws.d.accounted", "p2.spend.accounted", "p2.spend.tail_salad", "p2.runpod_tail_s",
+    ]
+    for f in figures:
+        f["facts"] = FIG_FACTS[f["id"]]
 
     # ---------------------------------------------------------------- write
     def dump(name, obj):
@@ -1002,7 +1068,11 @@ def main() -> None:
     dump("p2-runs.json", runs_json)
     # keep the facts the phase-2 text and figures cite (all of them if the text is absent)
     # (any content file may cite a p2 fact, and build_cmp.py reads some by name)
-    used = {x for f in figures for x in f["facts"]}
+    used = {x for f in figures for x in f["facts"]} | set(RETIRED_FIG_FACTS)
+    prev_path = os.path.join(HERE, "p2-facts.json")
+    if os.path.exists(prev_path):  # never drop a published fact id: other parts cite them by name
+        with open(prev_path, encoding="utf-8") as f:
+            used |= set(json.load(f))
     cpath = os.path.join(HERE, "..", "content", "30-phase2.md")
     if os.path.exists(cpath):
         import glob
@@ -1011,11 +1081,13 @@ def main() -> None:
             with open(path, encoding="utf-8") as f:
                 for m in re.finditer(r"<!-- facts: (.*?) -->", f.read(), re.S):
                     ids = {x.strip() for x in re.split(r"[,\s]+", m.group(1)) if x.strip()}
-                    used |= {x for x in ids if x.startswith("p2.") or path == cpath}
+                    # only p2 ids: the phase-2 text also cites other parts' facts
+                    used |= {x for x in ids if x.startswith("p2.")}
         cmp_path = os.path.join(HERE, "build_cmp.py")
         if os.path.exists(cmp_path):
             with open(cmp_path, encoding="utf-8") as f:
-                used |= set(re.findall(r'"(p2\.[A-Za-z0-9_.]+)"', f.read()))
+                used |= {x for x in re.findall(r'"(p2\.[A-Za-z0-9_.]+)"', f.read())
+                         if not x.endswith(".json")}  # file names are not fact ids
         missing = sorted(used - set(FACTS))
         if missing:
             raise SystemExit(f"cited facts not built: {missing}")
@@ -1644,6 +1716,9 @@ def build_facts(params, perf_runs, lq, obs_check, datasets) -> None:  # noqa: C9
         fact(key, g, "G tries/s", "measured", s_)
         fact(key + "_log2", lg, "log2 tries/s", "derived", s_)
         fact(key + "_n", n_, "boxes", "measured", s_)
+        if n_ > 1:  # P2-T17's range over boxes
+            fact(key + "_log2_lo", lglo, "log2 tries/s", "derived", s_ + " (min over boxes)")
+            fact(key + "_log2_hi", lghi, "log2 tries/s", "derived", s_ + " (max over boxes)")
     # probe price facts
     for row in datasets["p2_probe_price"]["rows"]:
         lab, usd40, vend, card, dph, g, lg, prun = row

@@ -17,7 +17,9 @@
     "fontSize": 13,
     "colorMap": {
       "Salad": 1,
-      "Vast": 2
+      "Vast": 2,
+      "RunPod": 3,
+      "Salad and Vast": 5
     }
   }
 }

@@ -31,20 +31,25 @@
   --c-tick-size: 12.5px;
   --c-line-width: 1.5px;
   --c-observed-width: 1.5px;
-  --c-observed: var(--blue);
-  --c-expected: light-dark(#4a4a4a, #b5b5b2);
-  --c-band: light-dark(#e1e1e1, #343534);
+  /* colour roles, fixed across the ten themes (review/figures-plan.md section 3):
+     1 Salad (blue), 2 Vast (orange), 3 RunPod (green), 4 the accent (purple), 5 Salad and Vast
+     (mid neutral), 6 secondary marks (dark neutral), 7 the law as a series (grey, dashed), 8 warning.
+     Slots 1-4 pass the dataviz palette validator all-pairs on both surfaces. */
+  --series-1: light-dark(#376fc0, #619aef);
+  --series-2: light-dark(#c05e05, #d67229);
+  --series-3: light-dark(#268e5d, #3fa270);
+  --series-4: light-dark(#75358f, #a05fbb);
+  --series-5: light-dark(#8a9099, #89909a);
+  --series-6: light-dark(#2f3640, #d2d7de);
+  --series-7: light-dark(#6a717a, #9aa2ac);
+  --series-8: light-dark(#c2273d, #ec6a78);
+  --c-warn: var(--series-8);
+  --c-observed: var(--c-ink);
+  --c-expected: light-dark(#6a717a, #9aa2ac);
+  --c-band: light-dark(rgba(0, 0, 0, .09), rgba(255, 255, 255, .13));
   --c-ref: light-dark(#707070, #8a8a87);
   --c-hist: light-dark(#c4c4c4, #555654);
   /* greyscale and blues only; shapes and dashes carry identity as well (charts.js) */
-  --series-1: light-dark(#1d3e6c, #8eb2e3);
-  --series-2: light-dark(#8a8a8a, #8d8d8a);
-  --series-3: light-dark(#1b1b1b, #e3e3e1);
-  --series-4: light-dark(#5f84bb, #5579ab);
-  --series-5: light-dark(#5a5a5a, #b9b9b6);
-  --series-6: light-dark(#9fb6d6, #34557f);
-  --series-7: light-dark(#b4b4b4, #5f5f5d);
-  --series-8: light-dark(#34567f, #c6d6ee);
 }
 html { background: var(--bg); }
 body { margin: 0; background: var(--bg); color: var(--ink);
@@ -191,7 +196,10 @@ h2.c-h + .c-section > h3.c-h, h2.c-h + h3.c-h { margin-top: 1rem; }
 .c-fig-label-cap { font-weight: 600; }
 .c-fig-label-cap::after { content: "."; }
 .c-fig-title-text.tr-stop::after, .c-fig-headline.tr-stop::after { content: "."; }
-.c-fig-headline { margin: 0; }
+/* the finding leads the figure: a condensed bold line above the chart with a rule under it;
+   "Figure n." and the short title open the caption below */
+.c-fig-head { margin: 0 0 .6rem; padding-bottom: .35rem; border-bottom: 1px solid var(--rule); }
+.c-fig-headline { margin: 0; font-family: var(--cond); font-weight: 600; font-size: 1.14rem; line-height: 1.3; color: var(--ink); }
 .c-fig-source { font-size: .84rem; line-height: 1.45; color: var(--ink2); margin: .3rem 0 0; overflow-wrap: anywhere; }
 .c-data { margin: .45rem 0 0; font-size: .86rem; }
 .c-data > summary { font-family: var(--cond); color: var(--ink2); font-size: .86rem; }
@@ -255,3 +263,12 @@ h2.c-h + .c-section > h3.c-h, h2.c-h + h3.c-h { margin-top: 1rem; }
   .tr-lists .tr-n { min-width: 4.9em; }
   .tr-kf-table td.c-kf-quantity { white-space: normal; }
 }
+
+/* reading aids: "what it shows" runs in after the caption's title; "why it matters" is its own
+   line under the caption */
+.c-fig-caption .c-fig-reads.tr-stop::after { content: "."; }
+.c-figure > .c-fig-why { font-size: .92rem; line-height: 1.47; margin: .4rem 0 0; color: var(--ink); }
+.c-fig-note-label { font-weight: 600; }
+
+/* the head steps aside while a figure or table starts under it (genre.js) */
+.tr-rh.c-head-clear { visibility: hidden; }

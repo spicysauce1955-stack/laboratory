@@ -143,6 +143,12 @@
   "basis": "derived",
   "source": "part total / cap"
  },
+ "cmp.cost.p1.runs_share_of_cap": {
+  "value": 0.42460000000000003,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
+ },
  "cmp.cost.p2.machine": {
   "value": 45.38,
   "unit": "USD",
@@ -196,6 +202,12 @@
   "unit": "fraction",
   "basis": "derived",
   "source": "part total / cap"
+ },
+ "cmp.cost.p2.runs_share_of_cap": {
+  "value": 0.673368,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
  },
  "cmp.cost.en.machine": {
   "value": 44.34636858048687,
@@ -251,6 +263,12 @@
   "basis": "derived",
   "source": "part total / cap"
  },
+ "cmp.cost.en.runs_share_of_cap": {
+  "value": 0.7040112114771653,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
+ },
  "cmp.cost.d64.machine": {
   "value": 70.986,
   "unit": "USD",
@@ -304,6 +322,12 @@
   "unit": "fraction",
   "basis": "derived",
   "source": "part total / cap"
+ },
+ "cmp.cost.d64.runs_share_of_cap": {
+  "value": 0.20115,
+  "unit": "fraction",
+  "basis": "derived",
+  "source": "the phase's runs (machine time + assumed tails) / cap"
  },
  "cmp.cost.droplet1": {
   "value": 0.12,
@@ -430,6 +454,18 @@
   "unit": "USD",
   "basis": "derived",
   "source": "parts' totals if Salad's tail were twice the assumed 1,860 s"
+ },
+ "cmp.cost.salad_tail_x0_runs": {
+  "value": 217.40788691108872,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "every run's spend if Salad billed no tail: cmp.cost.runs - cmp.cost.salad_tail"
+ },
+ "cmp.cost.salad_tail_x2_runs": {
+  "value": 331.4657535777554,
+  "unit": "USD",
+  "basis": "derived",
+  "source": "every run's spend if Salad's tail were twice the assumed 1,860 s: cmp.cost.runs + cmp.cost.salad_tail"
  },
  "cmp.cost.droplets": {
   "value": 0.20894999999999997,
@@ -586,6 +622,12 @@
   "unit": "x",
   "basis": "derived",
   "source": "2^(p1.d56.salad_rate_log2 - p1.run5.vast_rate_log2)"
+ },
+ "cmp.rate.5080.mont32_to_eo_vast": {
+  "value": 1.1282603397935396,
+  "unit": "x",
+  "basis": "derived",
+  "source": "2^(p1.d56.vast_rate_log2 - p1.run5.vast_rate_log2); same vendor, different hosts"
  },
  "cmp.rate.5080.d5_to_b5_salad": {
   "value": 0.9904511859878764,

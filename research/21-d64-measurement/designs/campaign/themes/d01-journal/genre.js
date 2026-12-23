@@ -142,9 +142,19 @@ function label(hd) {
   return [num, t ? t.textContent.trim() : hd.textContent.trim()];
 }
 var cur = null, on = false, ticking = false;
+var blocks = Array.prototype.slice.call(document.querySelectorAll('figure.c-figure, figure.c-tablefig'));
+root.style.setProperty('--rh-h', rh.offsetHeight + 'px');
 function update() {
   ticking = false;
   var show = contents ? contents.getBoundingClientRect().bottom < 0 : window.scrollY > 600;
+  // never over the top of a figure or table: step aside while one starts under the head
+  if (show) {
+    var band = rh.offsetHeight + 4;
+    for (var k = 0; k < blocks.length; k++) {
+      var bt = blocks[k].getBoundingClientRect().top;
+      if (bt > -4 && bt < band) { show = false; break; }
+    }
+  }
   if (show !== on) {
     on = show;
     rh.classList.toggle('j-on', on);

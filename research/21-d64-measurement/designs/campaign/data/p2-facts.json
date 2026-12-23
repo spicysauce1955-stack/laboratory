@@ -587,6 +587,12 @@
   "basis": "derived",
   "source": "facts/perf/data/run_summary.csv row run=D1 tail_usd / accounted_usd (x 100)"
  },
+ "p2.d1.tail_vast": {
+  "value": 0.2524,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-195857-f9f1d7"
+ },
  "p2.d1.tasks": {
   "value": 150,
   "unit": "tasks",
@@ -821,11 +827,23 @@
   "basis": "assumed",
   "source": "facts/perf/data/run_summary.csv row run=D2 tail_usd"
  },
+ "p2.d2.tail_salad": {
+  "value": 2.945,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-203415-f5e513"
+ },
  "p2.d2.tail_share_pct": {
   "value": 24.9966,
   "unit": "%",
   "basis": "derived",
   "source": "facts/perf/data/run_summary.csv row run=D2 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d2.tail_vast": {
+  "value": 0.6323,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-203415-f5e513"
  },
  "p2.d2.tasks": {
   "value": 400,
@@ -935,6 +953,12 @@
   "basis": "measured",
   "source": "facts/perf/data/run_summary.csv row run=D3 loop_clock_min"
  },
+ "p2.d3.machine": {
+  "value": 1.27447,
+  "unit": "$",
+  "basis": "derived",
+  "source": "facts/perf/data/run_summary.csv row run=D3 machine_usd"
+ },
  "p2.d3.model_cdf": {
   "value": 0.0761408,
   "unit": "fraction",
@@ -983,11 +1007,23 @@
   "basis": "measured",
   "source": "worktrees/d2-run/runs/20261221-203500-3967d2/manifest.json started_at"
  },
+ "p2.d3.tail_salad": {
+  "value": 0.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-203500-3967d2"
+ },
  "p2.d3.tail_share_pct": {
   "value": 49.9855,
   "unit": "%",
   "basis": "derived",
   "source": "facts/perf/data/run_summary.csv row run=D3 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d3.tail_vast": {
+  "value": 1.2737,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-203500-3967d2"
  },
  "p2.d3.tasks": {
   "value": 100,
@@ -1264,6 +1300,12 @@
   "unit": "%",
   "basis": "derived",
   "source": "facts/perf/data/run_summary.csv row run=D4 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d4.tail_vast": {
+  "value": 0.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261221-231839-20e3bf"
  },
  "p2.d4.task_min_3090": {
   "value": 55,
@@ -1564,6 +1606,12 @@
   "unit": "%",
   "basis": "derived",
   "source": "facts/perf/data/run_summary.csv row run=D5 tail_usd / accounted_usd (x 100)"
+ },
+ "p2.d5.tail_vast": {
+  "value": 0.0,
+  "unit": "$",
+  "basis": "assumed",
+  "source": "facts/build/scripts/tail_split.out row run_id=20261222-015309-78a1a8"
  },
  "p2.d5.tasks": {
   "value": 280,
@@ -3137,11 +3185,77 @@
   "basis": "projected",
   "source": "research/20-live-tasks/phase2-report.md:140"
  },
+ "p2.kr.3090_v1_log2": {
+  "value": 28.0819,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 mont32"
+ },
+ "p2.kr.3090_v1_log2_hi": {
+  "value": 28.1359,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 mont32 (max over boxes)"
+ },
+ "p2.kr.3090_v1_log2_lo": {
+  "value": 28.0272,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 mont32 (min over boxes)"
+ },
+ "p2.kr.3090_v1_n": {
+  "value": 6,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 mont32"
+ },
  "p2.kr.3090_v2_log2": {
   "value": 28.597,
   "unit": "log2 tries/s",
   "basis": "derived",
   "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 eo"
+ },
+ "p2.kr.3090_v2_log2_hi": {
+  "value": 28.6525,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 eo (max over boxes)"
+ },
+ "p2.kr.3090_v2_log2_lo": {
+  "value": 28.5412,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 eo (min over boxes)"
+ },
+ "p2.kr.3090_v2_n": {
+  "value": 6,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 eo"
+ },
+ "p2.kr.3090_v3_log2": {
+  "value": 28.3286,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup"
+ },
+ "p2.kr.3090_v3_log2_hi": {
+  "value": 28.3406,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup (max over boxes)"
+ },
+ "p2.kr.3090_v3_log2_lo": {
+  "value": 28.3056,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup (min over boxes)"
+ },
+ "p2.kr.3090_v3_n": {
+  "value": 4,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup"
  },
  "p2.kr.3090_v4_log2": {
   "value": 29.1237,
@@ -3149,17 +3263,311 @@
   "basis": "derived",
   "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup + pipe_csb_fence"
  },
+ "p2.kr.3090_v4_n": {
+  "value": 1,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 3090 shoup + pipe_csb_fence"
+ },
+ "p2.kr.4080_v1_log2": {
+  "value": 28.5361,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 mont32"
+ },
+ "p2.kr.4080_v1_log2_hi": {
+  "value": 28.5418,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 mont32 (max over boxes)"
+ },
+ "p2.kr.4080_v1_log2_lo": {
+  "value": 28.5304,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 mont32 (min over boxes)"
+ },
+ "p2.kr.4080_v1_n": {
+  "value": 2,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 mont32"
+ },
+ "p2.kr.4080_v2_log2": {
+  "value": 29.0467,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 eo"
+ },
+ "p2.kr.4080_v2_log2_hi": {
+  "value": 29.0543,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 eo (max over boxes)"
+ },
+ "p2.kr.4080_v2_log2_lo": {
+  "value": 29.0392,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 eo (min over boxes)"
+ },
+ "p2.kr.4080_v2_n": {
+  "value": 2,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 eo"
+ },
+ "p2.kr.4080_v3_log2": {
+  "value": 29.3496,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 shoup"
+ },
+ "p2.kr.4080_v3_n": {
+  "value": 1,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4080 shoup"
+ },
+ "p2.kr.4090_v1_log2": {
+  "value": 29.2718,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 mont32"
+ },
+ "p2.kr.4090_v1_log2_hi": {
+  "value": 29.3008,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 mont32 (max over boxes)"
+ },
+ "p2.kr.4090_v1_log2_lo": {
+  "value": 29.1122,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 mont32 (min over boxes)"
+ },
+ "p2.kr.4090_v1_n": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 mont32"
+ },
+ "p2.kr.4090_v2_log2": {
+  "value": 29.788,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 eo"
+ },
+ "p2.kr.4090_v2_log2_hi": {
+  "value": 29.8177,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 eo (max over boxes)"
+ },
+ "p2.kr.4090_v2_log2_lo": {
+  "value": 29.6263,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 eo (min over boxes)"
+ },
+ "p2.kr.4090_v2_n": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 eo"
+ },
+ "p2.kr.4090_v3_log2": {
+  "value": 30.1019,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 shoup"
+ },
+ "p2.kr.4090_v3_log2_hi": {
+  "value": 30.1149,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 shoup (max over boxes)"
+ },
+ "p2.kr.4090_v3_log2_lo": {
+  "value": 29.9161,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 shoup (min over boxes)"
+ },
+ "p2.kr.4090_v3_n": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 shoup"
+ },
+ "p2.kr.4090_v4_log2": {
+  "value": 30.3229,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 shoup + pipe_fence"
+ },
+ "p2.kr.4090_v4_n": {
+  "value": 1,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 4090 shoup + pipe_fence"
+ },
+ "p2.kr.5080_v1_log2": {
+  "value": 29.0061,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 mont32"
+ },
+ "p2.kr.5080_v1_log2_hi": {
+  "value": 29.1341,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 mont32 (max over boxes)"
+ },
+ "p2.kr.5080_v1_log2_lo": {
+  "value": 28.9826,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 mont32 (min over boxes)"
+ },
+ "p2.kr.5080_v1_n": {
+  "value": 6,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 mont32"
+ },
  "p2.kr.5080_v2_log2": {
   "value": 29.3883,
   "unit": "log2 tries/s",
   "basis": "derived",
   "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 eo"
  },
+ "p2.kr.5080_v2_log2_hi": {
+  "value": 29.4792,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 eo (max over boxes)"
+ },
+ "p2.kr.5080_v2_log2_lo": {
+  "value": 29.3661,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 eo (min over boxes)"
+ },
+ "p2.kr.5080_v2_n": {
+  "value": 6,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 eo"
+ },
+ "p2.kr.5080_v3_log2": {
+  "value": 29.5753,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup"
+ },
+ "p2.kr.5080_v3_log2_hi": {
+  "value": 29.5864,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup (max over boxes)"
+ },
+ "p2.kr.5080_v3_log2_lo": {
+  "value": 29.4014,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup (min over boxes)"
+ },
+ "p2.kr.5080_v3_n": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup"
+ },
  "p2.kr.5080_v4_log2": {
   "value": 29.6586,
   "unit": "log2 tries/s",
   "basis": "derived",
   "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup + pipe"
+ },
+ "p2.kr.5080_v4_log2_hi": {
+  "value": 29.6685,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup + pipe (max over boxes)"
+ },
+ "p2.kr.5080_v4_log2_lo": {
+  "value": 29.6487,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup + pipe (min over boxes)"
+ },
+ "p2.kr.5080_v4_n": {
+  "value": 2,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5080 shoup + pipe"
+ },
+ "p2.kr.5090_v1_log2": {
+  "value": 30.0052,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 mont32"
+ },
+ "p2.kr.5090_v1_log2_hi": {
+  "value": 30.0338,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 mont32 (max over boxes)"
+ },
+ "p2.kr.5090_v1_log2_lo": {
+  "value": 29.5955,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 mont32 (min over boxes)"
+ },
+ "p2.kr.5090_v1_n": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 mont32"
+ },
+ "p2.kr.5090_v2_log2": {
+  "value": 30.3887,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 eo"
+ },
+ "p2.kr.5090_v2_log2_hi": {
+  "value": 30.4134,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 eo (max over boxes)"
+ },
+ "p2.kr.5090_v2_log2_lo": {
+  "value": 29.9235,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 eo (min over boxes)"
+ },
+ "p2.kr.5090_v2_n": {
+  "value": 3,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 eo"
+ },
+ "p2.kr.5090_v3_log2": {
+  "value": 30.589,
+  "unit": "log2 tries/s",
+  "basis": "derived",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 shoup"
+ },
+ "p2.kr.5090_v3_n": {
+  "value": 1,
+  "unit": "boxes",
+  "basis": "measured",
+  "source": "facts/perf/data/kernel_rates_by_card.csv RTX 5090 shoup"
  },
  "p2.law.K_million": {
   "value": 4.19481,
@@ -3220,6 +3628,18 @@
   "unit": "log2 keys",
   "basis": "derived",
   "source": "facts/stats/claims.csv row M1"
+ },
+ "p2.lead3090.d5_intask": {
+  "value": 19.8996,
+  "unit": "%",
+  "basis": "derived",
+  "source": "1 - p2.cp.d5_3090_salad.intask / p2.cp.d5_5080_salad.intask (D5 as run, card_value.csv)"
+ },
+ "p2.lead3090.d5_tail1": {
+  "value": 27.0186,
+  "unit": "%",
+  "basis": "derived",
+  "source": "1 - p2.cp.d5_3090_salad.tail1 / p2.cp.d5_5080_salad.tail1 (D5 as run, card_value.csv)"
  },
  "p2.lead3090.tail0": {
   "value": 20.5,

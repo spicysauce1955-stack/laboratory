@@ -14,6 +14,11 @@ numbers, cross-references, dates, times, run ids, commit hashes, numbers glued t
 (RTX3090, R-M16, D2, b2-rtx5080), card models after "RTX", "#30", and text in code and math
 (unless --include-code / --include-math). The list is for the fact check: an unmatched number
 is not necessarily wrong (it may be a count in prose, or derived in the text).
+
+Text drawn inside the charts is checked too, in the section that places the figure (context
+starts "[chart ID]"): axis titles and notes, reference-line and zone labels, callouts,
+annotations, legend names of observed / expected / band and of a highlight, and the collapse
+label. A figure's "reads" and "why" sentences are in doc.html and are checked as text.
 """
 from __future__ import annotations
 
@@ -28,7 +33,52 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_CLASSES = {"c-fig-label", "c-tab-label", "c-secnum", "c-eq-num", "c-xref", "c-fn-ref",
-                "c-fn-back", "c-chart-fallback"}
+                "c-fn-back", "c-chart-fallback", "c-fig-note-label"}
+POW = re.compile(r"(?<![\w.^\\])(\d+|[A-Za-z])\^(\{[^{}]*\}|[−-]?\d+(?:\.\d+)?|[A-Za-z](?![A-Za-z0-9]))")
+
+
+def chart_texts(spec: dict) -> list[str]:
+    """Every string a figure spec makes charts.js draw (numbers in them are checked too)."""
+    out: list[str] = []
+
+    def add(v):
+        if isinstance(v, str) and v.strip():
+            out.append(v)
+    for ax in ("x", "y", "aux_axis"):
+        a = spec.get(ax)
+        if isinstance(a, dict):
+            add(a.get("label"))
+            add(a.get("note"))
+    refs = spec.get("reference")
+    for r in (refs if isinstance(refs, list) else [refs]):
+        if isinstance(r, dict):
+            add(r.get("label"))
+    for k in ("zones", "callouts", "annotations"):
+        for z in spec.get(k) or []:
+            if isinstance(z, dict):
+                add(z.get("label") if k == "zones" else z.get("text"))
+    for k in ("observed_label", "expected_label", "band_label"):
+        add(spec.get(k))
+    h = spec.get("highlight")
+    if isinstance(h, dict):
+        add(h.get("label"))
+        add(h.get("others"))
+    c = spec.get("collapse")
+    if isinstance(c, dict) and isinstance(c.get("label"), str):
+        add(re.sub(r"\{\w+\}", "", c["label"]))
+    return out
+
+
+def text_runs(t: str) -> list[tuple[str, bool]]:
+    """split 2^40 into the base and an exponent run, as the rendered text has them"""
+    runs, last = [], 0
+    for m in POW.finditer(t):
+        runs.append((t[last:m.start()] + m.group(1), False))
+        e = m.group(2)
+        runs.append((e[1:-1] if e.startswith("{") else e, True))
+        last = m.end()
+    runs.append((t[last:], False))
+    return [r for r in runs if r[0]]
 VOID = {"br", "img", "hr", "meta", "link", "input", "wbr", "col", "source", "area"}
 
 
@@ -85,6 +135,7 @@ class Collector(HTMLParser):
         self.in_heading = False
         self.heading_text: list[str] = []
         self.include_code, self.include_math = include_code, include_math
+        self.figure_sections: dict[str, str] = {}
 
     def handle_starttag(self, tag, attrs):
         if tag in VOID:
@@ -99,6 +150,8 @@ class Collector(HTMLParser):
             skip = True
         exp = "c-pow" in cls or (tag == "sup" and "c-fn-ref" not in cls)
         self.stack.append((tag, skip, exp))
+        if tag == "figure" and "c-figure" in cls and a.get("data-figure"):
+            self.figure_sections.setdefault(a["data-figure"], self.section[0])
         if tag == "section" and a.get("data-section"):
             self.sec_stack.append((a.get("data-section"), a.get("data-number") or "", ""))
             self.section = self.sec_stack[-1]
@@ -177,6 +230,26 @@ def main(argv=None):
             by_sec[sec] = []
             order.append(sec)
         by_sec[sec].append((text, exp))
+    # text drawn inside the charts, in the section that places the figure
+    specs = {}
+    for fp in sorted(args.data.glob("*-figures.json")):
+        try:
+            for sp in json.loads(fp.read_text()):
+                if isinstance(sp, dict) and sp.get("id"):
+                    specs[sp["id"]] = sp
+        except Exception:  # noqa: BLE001
+            continue
+    for fid, sec in col.figure_sections.items():
+        texts = chart_texts(specs.get(fid) or {})
+        if not texts:
+            continue
+        if sec not in by_sec:
+            by_sec[sec] = []
+            order.append(sec)
+        for t in texts:
+            by_sec[sec].append((f" [chart {fid}] ", False))
+            by_sec[sec].extend(text_runs(t))
+            by_sec[sec].append((" ", False))
     total = unmatched_n = 0
     report = []
     for sec in order:

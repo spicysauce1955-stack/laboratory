@@ -7,16 +7,20 @@
    "w_over_ew",
    "law_lo",
    "law_hi",
-   "percentile"
+   "percentile",
+   "set",
+   "group"
   ],
   "rows": [
    [
-    "P1",
+    "P1-D56",
     "Phases 1–2: effective tries, calibrated, partly estimated",
     1.438,
     0.73466,
     1.44817,
-    97.34
+    97.34,
+    "Earlier runs (studied because three ended slowly)",
+    "Four earlier runs (calibrated work, 4–26% estimated)"
    ],
    [
     "D2",
@@ -24,7 +28,9 @@
     1.005,
     0.73466,
     1.44817,
-    58.82
+    58.82,
+    "Earlier runs (studied because three ended slowly)",
+    "Four earlier runs (calibrated work, 4–26% estimated)"
    ],
    [
     "D4",
@@ -32,7 +38,9 @@
     1.559,
     0.73466,
     1.44817,
-    98.84
+    98.84,
+    "Earlier runs (studied because three ended slowly)",
+    "Four earlier runs (calibrated work, 4–26% estimated)"
    ],
    [
     "D5",
@@ -40,7 +48,9 @@
     1.53,
     0.73466,
     1.44817,
-    98.61
+    98.61,
+    "Earlier runs (studied because three ended slowly)",
+    "Four earlier runs (calibrated work, 4–26% estimated)"
    ],
    [
     "E1",
@@ -48,7 +58,9 @@
     1.05508,
     0.734463,
     1.4483,
-    68.5641
+    68.5641,
+    "Pre-registered runs E1–E4",
+    "Pre-registered runs E1–E4 (work measured)"
    ],
    [
     "E2",
@@ -56,7 +68,9 @@
     0.834765,
     0.735333,
     1.44635,
-    16.5541
+    16.5541,
+    "Pre-registered runs E1–E4",
+    "Pre-registered runs E1–E4 (work measured)"
    ],
    [
     "E3",
@@ -64,7 +78,9 @@
     0.77121,
     0.73533,
     1.44677,
-    5.82435
+    5.82435,
+    "Pre-registered runs E1–E4",
+    "Pre-registered runs E1–E4 (work measured)"
    ],
    [
     "E4",
@@ -72,7 +88,9 @@
     0.806581,
     0.734872,
     1.44746,
-    11.117
+    11.117,
+    "Pre-registered runs E1–E4",
+    "Pre-registered runs E1–E4 (work measured)"
    ]
   ]
  },
@@ -282,6 +300,91 @@
     1.0681,
     194,
     209.057
+   ]
+  ]
+ },
+ "en_detection_test": {
+  "note": "EN-F2 view: measure 1 (matches found / expected, tries x K / 2^56) as tested: the pre-registered pooled bin with 50 or fewer groups open, E1-E4 pooled by bin (both from en_detection_all, every stat line of every attempt, Garwood 95%), and the fact base's earlier runs on verified tasks with 3-50 groups open (facts/stats/data/detection_by_bin.csv; its other bins are in en_detection_bins). series: one colour for every row.",
+  "columns": [
+   "group",
+   "label",
+   "ratio",
+   "lo",
+   "hi",
+   "observed",
+   "expected",
+   "series"
+  ],
+  "rows": [
+   [
+    "The pre-registered test",
+    "E1–E4, 50 or fewer groups open",
+    1.01611,
+    1.00009,
+    1.03233,
+    15327,
+    15084.0,
+    "matches found ÷ expected"
+   ],
+   [
+    "E1–E4 by groups open",
+    "more than 200",
+    0.989811,
+    0.966772,
+    1.01326,
+    7009,
+    7081.15,
+    "matches found ÷ expected"
+   ],
+   [
+    "E1–E4 by groups open",
+    "51–200",
+    0.992219,
+    0.967776,
+    1.01712,
+    6253,
+    6302.04,
+    "matches found ÷ expected"
+   ],
+   [
+    "E1–E4 by groups open",
+    "11–50",
+    1.02376,
+    0.996057,
+    1.05204,
+    5175,
+    5054.89,
+    "matches found ÷ expected"
+   ],
+   [
+    "E1–E4 by groups open",
+    "3–10",
+    1.02071,
+    0.996391,
+    1.04548,
+    6686,
+    6550.33,
+    "matches found ÷ expected"
+   ],
+   [
+    "E1–E4 by groups open",
+    "1–2",
+    0.996328,
+    0.963431,
+    1.03006,
+    3466,
+    3478.78,
+    "matches found ÷ expected"
+   ],
+   [
+    "Earlier runs (verified tasks only)",
+    "3–50 groups open",
+    0.928,
+    0.802,
+    1.0681,
+    194,
+    209.057,
+    "matches found ÷ expected"
    ]
   ]
  },
